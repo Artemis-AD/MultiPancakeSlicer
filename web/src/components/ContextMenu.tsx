@@ -7,6 +7,7 @@ import { ActionMenu, type MenuEntry as Item } from './Menu';
 import { canAddPlate, deletePlate, editPlateName } from '../plater/plates';
 import { supportFinsEligibility } from '../plater/supportFins';
 import { SlotChip, slotsOf } from './SlotChip';
+import { setKeepOriginal } from '../simplify/ui';
 
 const HANDY = [['Orca Cube'], ['OrcaSliced Combo'], ['Orca Badge'], ['Orca Tolerance Test'], ['3DBenchy'], ['Cali Cat'], ['Autodesk FDM Test'], ['Voron Cube'],
   ['Stanford Bunny'], ['Orca String Hell']] as const;
@@ -72,6 +73,10 @@ export default function ContextMenu() {
     { label: 'Clone', shortcut: 'Ctrl+K', action: () => setState({ appDialog: 'clone' }), disabled: !editable || !!o.project, tip: 'Make copies of the selected objects' },
     ...(!all ? [{ label: 'Fix Model', action: () => void import('../plater/meshOps').then((m) => m.fixModel(o.id)), disabled: !editable || !!o.project || !!o.volumes?.length }] : []),
     ...(!all ? [{ label: 'Simplify Model', action: () => setState({ appDialog: 'simplify' }), disabled: !editable || !!o.project || !!o.volumes?.length }] : []),
+    ...(!all && o.simplification && o.simplification.trianglesAfter < o.simplification.trianglesBefore ? [{
+      label: o.simplification.kept === 'original' ? 'Use Simplified Mesh' : 'Use Original Mesh',
+      action: () => void setKeepOriginal(o.id, o.simplification?.kept !== 'original'),
+      disabled: !editable || !!o.project || !!o.native || !!o.volumes?.length }] : []),
     ...(!all ? [{ label: hasFins ? 'Regenerate Support Fins' : 'Generate Support Fins',
       action: () => void import('../plater/supportFins').then((m) => m.generateSupportFins(o.id)),
       disabled: !editable || !!finsReason || !s.api || !!s.api.mock,
