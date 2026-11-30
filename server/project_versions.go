@@ -293,7 +293,7 @@ func (st *workspaceStore) storeHistory(w http.ResponseWriter, d *workspaceData, 
 	p.Versions = x
 	d.Projects[id] = p
 	if err := st.save(d); err != nil {
-		workspaceFailure(w, 507, "versions_write_failed", "Uh-oh, couldn't save the version history ("+storageCause(err)+").", "retry_storage", 0)
+		workspaceFailure(w, storageStatus(err), "versions_write_failed", "Uh-oh, couldn't save the version history ("+storageCause(err)+").", "retry_storage", 0)
 		return false
 	}
 	return true
@@ -467,7 +467,7 @@ func (s *Server) versionRoutes(mux *http.ServeMux) {
 		view := j.View()
 		root := filepath.Join(st.root, "versions")
 		if err := os.MkdirAll(root, 0700); err != nil {
-			workspaceFailure(w, 507, "slice_copy_failed", "Uh-oh, couldn't keep the slice with this version.", "retry_storage", 0)
+			workspaceFailure(w, storageStatus(err), "slice_copy_failed", "Uh-oh, couldn't keep the slice with this version ("+storageCause(err)+").", "retry_storage", 0)
 			return
 		}
 		var pending string
@@ -481,7 +481,7 @@ func (s *Server) versionRoutes(mux *http.ServeMux) {
 			err = errors.Join(copyKeptSlice(j.Dir, pending), atomicJobFile(filepath.Join(pending, "record.json"), view.Slice), atomicJobFile(filepath.Join(pending, "request.json"), request))
 		}
 		if err != nil {
-			workspaceFailure(w, 507, "slice_copy_failed", "Uh-oh, couldn't keep the slice with this version.", "retry_storage", 0)
+			workspaceFailure(w, storageStatus(err), "slice_copy_failed", "Uh-oh, couldn't keep the slice with this version ("+storageCause(err)+").", "retry_storage", 0)
 			return
 		}
 		version(w, r, func(d *workspaceData, id string, x *versionIndex, v *projectVersion) {
@@ -497,7 +497,7 @@ func (s *Server) versionRoutes(mux *http.ServeMux) {
 					err = errors.Join(os.MkdirAll(filepath.Dir(target), 0700), os.Rename(pending, target), syncWorkspaceDirectory(filepath.Dir(target)))
 				}
 				if err != nil {
-					workspaceFailure(w, 507, "slice_copy_failed", "Uh-oh, couldn't keep the slice with this version.", "retry_storage", 0)
+					workspaceFailure(w, storageStatus(err), "slice_copy_failed", "Uh-oh, couldn't keep the slice with this version ("+storageCause(err)+").", "retry_storage", 0)
 					return
 				}
 			}

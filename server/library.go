@@ -1107,7 +1107,7 @@ func (s *Server) libraryRoutes(mux *http.ServeMux) {
 		putReceipt(e.Operations, in.OperationID, libraryReceipt{Digest: digest, Revision: revision + 1}, func(r libraryReceipt) uint64 { return r.Seq },
 			func(r libraryReceipt, seq uint64) libraryReceipt { r.Seq = seq; return r })
 		if err := l.write(e); err != nil {
-			libraryFailure(w, 507, "library_write_failed", "Uh-oh, couldn't save profiles! Free up a little storage and try again.", "retry_storage", revision)
+			libraryFailure(w, storageStatus(err), "library_write_failed", "Uh-oh, couldn't save profiles ("+storageCause(err)+").", "retry_storage", revision)
 			return
 		}
 		s.reconcileConnections(in.Document, "library save")

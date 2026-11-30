@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"runtime"
 	"strings"
+	"syscall"
 )
 
 type failureText struct {
@@ -25,6 +28,21 @@ func newFailure(code string, args ...any) failure {
 		return failure{Error: strings.ReplaceAll(code, "_", " "), Code: code}
 	}
 	return failure{Error: fmt.Sprintf(t.Text, args...), Code: code, Step: t.Step}
+}
+
+func storageFull(err error) bool {
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		return true
+	}
+	var errno syscall.Errno
+	return runtime.GOOS == "windows" && errors.As(err, &errno) && (errno == 39 || errno == 112 || errno == 1295)
+}
+
+func storageStatus(err error) int {
+	if storageFull(err) {
+		return http.StatusInsufficientStorage
+	}
+	return http.StatusInternalServerError
 }
 
 func fail(w http.ResponseWriter, status int, code string, args ...any) {
