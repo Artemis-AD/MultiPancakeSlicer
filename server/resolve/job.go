@@ -736,7 +736,11 @@ func nozzleValues(machine *Preset, sources []*Preset, nozzles []Nozzle) map[stri
 		out[key] = must(json.Marshal(list))
 	}
 	each("nozzle_diameter", func(n Nozzle) string { return strconv.FormatFloat(n.Diameter, 'f', -1, 64) })
-	if list := ConfigList(machine.Config["max_layer_height"]); len(list) == len(nozzles) {
+	list := ConfigList(machine.Config["max_layer_height"])
+	if merged := ConfigList(out["max_layer_height"]); len(merged) == len(list) {
+		list = merged
+	}
+	if len(list) == len(nozzles) {
 		next, changed := slices.Clone(list), false
 		for i, n := range nozzles {
 			if !SameMm(n.Diameter, sources[i].Nozzle) {
