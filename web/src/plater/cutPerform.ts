@@ -69,7 +69,7 @@ export async function performCut() {
       if (!f) continue;
       const geometry = await loadMesh(f.file);
       const centre = new THREE.Vector3(...geometry.userData.sourceCentre as [number, number, number]);
-      const piece: PlateObject = { ...o, project: undefined, id: newId(), name: f.file.name.replace(/\.stl$/, ''), source: f.file, geometry, rotX: side === 'upper' && c.flipUpper ? 180 : 0, rotY: 0,
+      const piece: PlateObject = { ...o, project: undefined, id: newId(), name: f.file.name.replace(/\.stl$/, ''), source: f.file, geometry, simplification: undefined, rotX: side === 'upper' && c.flipUpper ? 180 : 0, rotY: 0,
         scale: [1, 1, 1], settings: { ...o.settings }, instances: [] };
       for (const i of o.instances) {
         const m = instanceMatrix(o, i).multiply(objectMatrix(o).invert()).multiply(new THREE.Matrix4().makeTranslation(centre.x, centre.y, centre.z));
@@ -116,7 +116,7 @@ async function cutToParts(o: PlateObject, files: { piece: Piece; file: File }[],
   const lower = await load('lower'), upper = await load('upper');
   const box = new THREE.Box3().setFromBufferAttribute(lower.geometry.attributes.position as THREE.BufferAttribute).applyMatrix4(lower.toWorld);
   const at = box.getCenter(new THREE.Vector3());
-  const base: PlateObject = { ...o, project: undefined, id: newId(), name: o.name.replace(/\.(stl|obj)$/i, ''), source: lower.f.file, geometry: lower.geometry,
+  const base: PlateObject = { ...o, project: undefined, id: newId(), name: o.name.replace(/\.(stl|obj)$/i, ''), source: lower.f.file, geometry: lower.geometry, simplification: undefined,
     rotX: 0, rotY: 0, scale: [1, 1, 1], settings: { ...o.settings }, volumes: undefined, paint: undefined, layerProfile: undefined,
     instances: [{ ...inst, id: newId(), x: at.x, y: at.y, z: 0 }] };
   const [geometry, back] = centred(upper.geometry);

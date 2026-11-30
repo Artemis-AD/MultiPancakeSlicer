@@ -62,7 +62,7 @@ export async function partsToObjects(id: number) {
     const g = v.geometry.clone().applyMatrix4(volumeWorld(o, inst, v));
     const at = new THREE.Box3().setFromBufferAttribute(g.attributes.position as THREE.BufferAttribute);
     const file = new File([stl(g)], `${v.name}.stl`, { type: 'model/stl' });
-    objects.push({ ...o, id: newId(), name: v.name, geometry: await loadMesh(file, undefined, !v.paint), source: file, rotX: 0, rotY: 0, scale: [1, 1, 1], volumes: undefined,
+    objects.push({ ...o, id: newId(), name: v.name, geometry: await loadMesh(file), source: file, rotX: 0, rotY: 0, scale: [1, 1, 1], volumes: undefined, simplification: undefined,
       extruder: v.extruder || o.extruder, settings: { ...o.settings, ...v.settings }, paint: v.paint, layerProfile: undefined, units: undefined,
       instances: [{ id: newId(), x: (at.min.x + at.max.x) / 2, y: (at.min.y + at.max.y) / 2, rotZ: 0, z: 0 }] });
   }
@@ -87,9 +87,9 @@ export function replaceFile(id: number) {
   pickFiles('.stl,.STL,.obj,.OBJ', async (files) => {
     const file = files[0];
     try {
-      const geometry = await loadMesh(file);
+      const geometry = await loadMesh(file, undefined, true);
       const s = getState();
-      replace('Replace with 3D file', s.objects.map((x) => (x.id === id ? { ...x, geometry, source: file, paint: undefined, layerProfile: undefined } : x)));
+      replace('Replace with 3D file', s.objects.map((x) => (x.id === id ? { ...x, geometry, source: file, simplification: geometry.userData.simplification, paint: undefined, layerProfile: undefined } : x)));
     } catch (e) {
       toast('objectops_failed', { detail: e instanceof Error ? e.message : String(e) });
     }

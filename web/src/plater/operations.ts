@@ -67,7 +67,7 @@ async function splitObject(o: PlateObject): Promise<PlateObject[]> {
       const c = box.getCenter(new Vector3());
       return { ...i, id: newId(), x: c.x, y: c.y, z: 0 };
     });
-    result.push({ ...o, id: newId(), name, source, geometry, rotX: 0, rotY: 0, scale: [1, 1, 1], instances, settings: { ...o.settings } });
+    result.push({ ...o, id: newId(), name, source, geometry, simplification: undefined, rotX: 0, rotY: 0, scale: [1, 1, 1], instances, settings: { ...o.settings } });
   }
   return result;
 }
@@ -90,7 +90,7 @@ async function splitParts(o: PlateObject): Promise<PlateObject[]> {
     return { id: newId(), name: `${base}_${k + 2}`, type: 'part', geometry,
       matrix: new Matrix4().makeTranslation(...centre(g).sub(c0).toArray()).multiply(back).elements, extruder: 0, settings: {} };
   });
-  const next: PlateObject = { ...o, geometry: pieces[0], source: files[0], volumes, paint: undefined };
+  const next: PlateObject = { ...o, geometry: pieces[0], source: files[0], simplification: undefined, volumes, paint: undefined };
   return [{ ...next, instances: o.instances.map((i) => {
     const before = c0.clone().applyMatrix4(instanceMatrix(o, i)), after = new Vector3().applyMatrix4(instanceMatrix(next, i));
     return { ...i, x: i.x + before.x - after.x, y: i.y + before.y - after.y, z: (i.z ?? 0) + before.z - after.z };

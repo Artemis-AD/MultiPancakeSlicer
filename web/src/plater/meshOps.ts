@@ -42,7 +42,7 @@ const run = async (o: PlateObject, operation: 'repair' | 'simplify', fields: Rec
 function replace(o: PlateObject, file: File, geometry: THREE.BufferGeometry, name: string) {
   const c = new THREE.Vector3(...(geometry.userData.sourceCentre as [number, number, number] ?? [0, 0, 0]));
   geometry.computeBoundingBox();
-  const next = { ...o, geometry, source: file, paint: undefined };
+  const next = { ...o, geometry, source: file, simplification: undefined, paint: undefined };
   next.instances = o.instances.map((i) => {
     const was = geometry.boundingBox!.clone().applyMatrix4(instanceMatrix(o, i).multiply(new THREE.Matrix4().makeTranslation(c.x, c.y, c.z)));
     const now = instanceBox({ ...next, instances: [i] }, i);

@@ -122,7 +122,7 @@ function setBvh(geo: THREE.BufferGeometry, m: { bvh: Bvh; ms: number }) {
   geo.userData.bvhMs = m.ms;
 }
 
-export async function loadMesh(file: File, progress?: (pct: number) => void, simplify = true): Promise<THREE.BufferGeometry> {
+export async function loadMesh(file: File, progress?: (pct: number) => void, simplify = false): Promise<THREE.BufferGeometry> {
   await threeReady;
   return new Promise((resolve, reject) => {
     let geo: THREE.BufferGeometry | null = null;
