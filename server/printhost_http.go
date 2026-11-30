@@ -134,6 +134,36 @@ func hostClient(ctx context.Context, p *PrinterConfig, base *url.URL) (*http.Cli
 	return client, nil
 }
 
+func moonrakerAnswers(ctx context.Context, p *PrinterConfig, base *url.URL) bool {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	client, err := hostClient(ctx, p, base)
+	if err != nil {
+		return false
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", base.JoinPath("server/info").String(), nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		return true
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return false
+	}
+	var info struct {
+		Result *struct {
+			Klippy *string `json:"klippy_state"`
+		} `json:"result"`
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&info) == nil && info.Result != nil && info.Result.Klippy != nil
+}
+
 func limitSendBuffer(conn net.Conn) {
 	if tcp, ok := conn.(*net.TCPConn); ok {
 		tcp.SetWriteBuffer(128 << 10)

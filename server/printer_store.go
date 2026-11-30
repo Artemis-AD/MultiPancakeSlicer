@@ -291,6 +291,15 @@ func (s *Server) editConfig(ctx context.Context, body *connectionEdit, sp stored
 			return nil, err
 		}
 	}
+	if body.Kind == "moonraker" && u.Scheme == "http" && u.Port() == "" && !moonrakerAnswers(ctx, p, u) {
+		alt := &url.URL{Scheme: "http", Host: net.JoinHostPort(u.Hostname(), "7125")}
+		if moonrakerAnswers(ctx, p, alt) {
+			sp.URL = alt.String()
+			if p, err = st.config(sp); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return p, nil
 }
 
