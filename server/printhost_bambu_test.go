@@ -91,7 +91,7 @@ func TestBambuProjectFileRequestPaths(t *testing.T) {
 		{"P1S", "P1S", "", filename, "file:///sdcard/" + filename},
 		{"A1", "A1", "", filename, "file:///sdcard/" + filename},
 		{"X1 Carbon", "X1 Carbon", "", filename, "file:///sdcard/" + filename},
-		{"H2D Pro", "H2D Pro", "094001", filename, "file:///sdcard/" + filename},
+		{"H2D Pro", "H2D Pro", "094001", "ftp:///" + filename, "ftp:///" + filename},
 		{"unknown", "", "000001", filename, "file:///sdcard/" + filename},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

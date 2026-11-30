@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"math"
 	"strconv"
 	"strings"
@@ -64,7 +65,15 @@ func (l *bambuList[T]) UnmarshalJSON(raw []byte) error {
 		*l = nil
 		return nil
 	}
-	return json.Unmarshal(raw, (*[]T)(l))
+	return bambuDecode(raw, (*[]T)(l))
+}
+
+func bambuDecode(raw []byte, v any) error {
+	var typeErr *json.UnmarshalTypeError
+	if err := json.Unmarshal(raw, v); err != nil && !errors.As(err, &typeErr) {
+		return err
+	}
+	return nil
 }
 
 func bambuNumber(raw json.RawMessage) *float64 {
@@ -84,7 +93,7 @@ func bambuNozzleType(code string) (string, string) {
 	case "hardened_steel", "stainless_steel", "tungsten_carbide", "brass":
 		return code, "Standard"
 	case "E3D":
-		return code, "E3D High Flow"
+		return code, "High Flow"
 	}
 	if len(code) < 4 {
 		return "", ""

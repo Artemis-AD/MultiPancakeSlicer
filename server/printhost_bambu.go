@@ -403,7 +403,7 @@ func bambuProjectFileRequest(u *upload, sequence, name, plate, md5sum string) ma
 	}
 	file, startURI := u.filename, "file:///sdcard/"+u.filename
 	switch model {
-	case "H2D", "P2S":
+	case "H2D", "H2D Pro", "H2S", "H2C", "X2D", "P2S":
 		startURI = "ftp:///" + u.filename
 		file = startURI
 	}
@@ -677,7 +677,7 @@ func bambuModel(product, code string) string {
 	return map[string]string{
 		"N1": "A1 mini", "N2S": "A1", "C11": "P1P", "C12": "P1S", "C13": "X1E", "BL-P001": "X1 Carbon", "BL-P002": "X1", "O1D": "H2D",
 		"030": "A1 mini", "039": "A1", "01S": "P1P", "01P": "P1S", "00M": "X1 Carbon", "00W": "X1", "03W": "X1E", "094": "H2D",
-		"N7": "P2S", "22E": "P2S",
+		"N7": "P2S", "22E": "P2S", "O1E": "H2D Pro", "O1S": "H2S", "O1C": "H2C", "O1C2": "H2C", "N6": "X2D", "N9": "A2L",
 	}[code]
 }
 
@@ -923,7 +923,7 @@ func amsBambu(ctx context.Context, p *PrinterConfig, secret string) ([]AMSTray, 
 		var message struct {
 			Print *bambuReport `json:"print"`
 		}
-		if json.Unmarshal(mqttPayload(kind, body), &message) != nil || message.Print == nil {
+		if bambuDecode(mqttPayload(kind, body), &message) != nil || message.Print == nil {
 			continue
 		}
 		if trays := message.Print.trays(); trays != nil {
@@ -971,7 +971,7 @@ func monitorBambu(ctx context.Context, p *PrinterConfig, secret string, publish 
 		raw, _ := json.Marshal(state)
 		var report bambuReport
 		r := bambuHeard{full: message.Print["msg"] == float64(0)}
-		if json.Unmarshal(raw, &report) == nil && report.State != "" {
+		if bambuDecode(raw, &report) == nil && report.State != "" {
 			st := report.status()
 			publish(st)
 			r.status = &st
