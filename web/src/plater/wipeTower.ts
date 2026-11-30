@@ -1,3 +1,4 @@
+import { appUrl } from '../app-url';
 import * as THREE from 'three';
 import { responseError } from '../api/access';
 import { effectiveConfig, getState, setState, subscribeStore, type State, type WipeTowerEstimate } from '../state/store';
@@ -41,7 +42,7 @@ async function estimate() {
   try {
     const fd = await plateForm(s, 'wipe-tower');
     fd.append('priority', 'low');
-    const response = await postJob(fd, '/api/jobs', { quiet: true });
+    const response = await postJob(fd, appUrl('/api/jobs'), { quiet: true });
     if (!response.ok) throw await responseError(response);
     const { id } = await response.json() as { id: string };
     try {

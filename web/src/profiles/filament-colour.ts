@@ -1,3 +1,4 @@
+import { appUrl } from '../app-url';
 import type { Config } from '../api/types';
 import { getState, type State } from '../state/store';
 import { editSetup } from '../printers/device-slots';
@@ -42,7 +43,7 @@ export async function applySlotColour(slot: number, colour: string, printer = ge
   const s = getState(), value = hex(colour), target = slotAt(s, printer, slot), connection = s.printerConnections.connections.find((c) => c.printer === printer);
   if (!value) throw new Error('Pick a color first.');
   if (connection?.kind === 'bambu-lan' && reportedTray(s, slot, printer)) {
-    const r = await mutation(`/api/printer-connections/${encodeURIComponent(printer)}/tray`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    const r = await mutation(appUrl(`/api/printer-connections/${encodeURIComponent(printer)}/tray`), { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ slot: target?.tray, colour: value, filament: target?.filament ?? '' }) });
     if (!r.ok) throw await responseError(r);
     return undefined;

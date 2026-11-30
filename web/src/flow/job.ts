@@ -1,3 +1,4 @@
+import { appUrl } from '../app-url';
 import type { Api } from '../api/client';
 import type { JobStatus, ProgressEvent } from '../api/types';
 import { mutation, responseError } from '../api/access';
@@ -196,7 +197,7 @@ export function followJob(api: Api, tracked: TrackedJob, options: {
     try {
       if (api.mock) await api.cancel(current.id);
       else {
-        const r = await mutation(`/api/jobs/${encodeURIComponent(current.id)}/cancel`, { method: 'POST' });
+        const r = await mutation(appUrl(`/api/jobs/${encodeURIComponent(current.id)}/cancel`), { method: 'POST' });
         const acknowledged = await r.json() as CanonicalJobStatus;
         if (alive() && acknowledged.id === current.id) {
           m.send({ type: 'CANCEL_ACK', status: acknowledged });
@@ -224,7 +225,7 @@ export function followJob(api: Api, tracked: TrackedJob, options: {
       finally { clearTimeout(timeout); }
       if (stopped) return;
       if (existing && jobTerminal(jobLifecycle(existing))) {
-        const r = await mutation(`/api/jobs/${encodeURIComponent(current.id)}/retry`, {
+        const r = await mutation(appUrl(`/api/jobs/${encodeURIComponent(current.id)}/retry`), {
           method: 'POST', headers: { 'Idempotency-Key': `retry-${current.id}` },
         });
         if (!r.ok) throw await responseError(r);

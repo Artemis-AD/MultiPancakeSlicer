@@ -1,3 +1,4 @@
+import { appUrl } from '../app-url';
 import { mutation, responseError } from '../api/access';
 import { getState } from '../state/store';
 import type { AnyRecord, RecordKind } from './records';
@@ -21,7 +22,7 @@ export interface ImportRow {
 export async function planImport(files: File[]): Promise<ImportRow[]> {
   const body = new FormData();
   for (const f of files) body.append('file', f, f.name);
-  const r = await mutation('/api/library/import', { method: 'POST', body }, false, undefined, undefined, true);
+  const r = await mutation(appUrl('/api/library/import'), { method: 'POST', body }, false, undefined, undefined, true);
   if (!r.ok) throw await responseError(r);
   return ((await r.json()) as { rows: ImportRow[] }).rows;
 }
@@ -32,7 +33,7 @@ export async function applyImport(rows: ImportRow[]): Promise<{ profiles: number
   }));
   const problems: string[] = [];
   if (records.some((r) => r.exportedPrinter)) {
-    const response = await mutation('/api/library/import/resolve', {
+    const response = await mutation(appUrl('/api/library/import/resolve'), {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(records),
     }, false, undefined, undefined, true);
     if (!response.ok) throw await responseError(response);
@@ -66,7 +67,7 @@ type ExportBody = { kind: ExportKind; ids: string[] } | { kind: 'preset'; target
 export async function exportProfiles(body: ExportBody): Promise<void> {
   const s = getState(), selection = body.kind === 'current' ? { selection: { printer: s.printer, print: s.process, filaments: slotFilaments(s), slots: slotIds(s).map((slot) => slot ?? ''), layerHeight: 0,
     project: { machine: s.dirty.machine, process: s.dirty.process, filaments: slotFilaments(s).map((id) => s.filamentEdits[id] ?? {}) } } } : {};
-  const r = await mutation('/api/library/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, ...selection, printer: s.printer }) });
+  const r = await mutation(appUrl('/api/library/export'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, ...selection, printer: s.printer }) });
   if (!r.ok) throw await responseError(r);
   const name = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') ?? '')?.[1] ?? 'profiles.zip';
   const url = URL.createObjectURL(await r.blob());
@@ -91,7 +92,7 @@ export interface ProjectSettings {
 export async function decodeProjectSettings(file: File): Promise<ProjectSettings> {
   const body = new FormData();
   body.append('file', file, file.name.toLowerCase().endsWith('.3mf') ? file.name : `${file.name}.3mf`);
-  const r = await mutation('/api/library/import', { method: 'POST', body }, false, undefined, undefined, true);
+  const r = await mutation(appUrl('/api/library/import'), { method: 'POST', body }, false, undefined, undefined, true);
   if (!r.ok) throw await responseError(r);
   const project = ((await r.json()) as { projects: ProjectSettings[] }).projects[0];
   if (!project) throw new Error('Hmm, we couldn\'t find a project inside that file.');

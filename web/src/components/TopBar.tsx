@@ -1,3 +1,4 @@
+import { appUrl } from '../app-url';
 import { openUrlImport } from '../url-import';
 import { openLibrary } from '../navigation';
 import { preloadable } from '../preloadable';
@@ -176,7 +177,7 @@ export function TopBar() {
           { label: 'Keyboard shortcuts', shortcut: '?', action: () => setState({ appDialog: 'shortcuts' }), tip: 'Show the list of keyboard shortcuts' },
         ]}];
   return <header className="topbar compact-topbar">
-    <div className="topbar-project-context"><MenuButton className="app-menu-button" label="Application menu" items={appItems}><img src="/logo.svg" width={20} height={20} alt="" draggable={false}/><Caret className="app-menu-caret"/></MenuButton>
+    <div className="topbar-project-context"><MenuButton className="app-menu-button" label="Application menu" items={appItems}><img src={appUrl('/logo.svg')} width={20} height={20} alt="" draggable={false}/><Caret className="app-menu-caret"/></MenuButton>
     <button type="button" className="menu-title projects-button" onClick={showProjects}>Projects</button>
     <Menu title="File" items={fileItems}/>
     {update && <button type="button" className="update-pill" aria-label={`Update available: v${update.version}`} onClick={() => openUpdate(update)}><span>Update</span></button>}

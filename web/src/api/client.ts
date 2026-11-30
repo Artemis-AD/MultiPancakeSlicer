@@ -1,3 +1,4 @@
+import { appUrl } from '../app-url';
 import { submissionHeaders } from '../flow/submission';
 import { bootstrapAccessToken, failureCode, mutation, responseError } from './access';
 import { attachFiles, postJob } from './blobs';
@@ -68,14 +69,14 @@ const realApi: Api = {
     if (req.calib) { fd.append('calib', req.calib); fd.append('calib_params', req.calib_params ?? ''); if (req.calib_head) fd.append('calib_head', req.calib_head); }
     if (req.preview_budget !== undefined) fd.append('budget', String(req.preview_budget));
     const overlay = req.preview_budget !== undefined || !!req.plan_tops;
-    const url = req.plan_tops ? '/api/top-surfaces/plan' : req.preview_budget !== undefined ? '/api/patch-preview' : '/api/jobs';
+    const url = req.plan_tops ? appUrl('/api/top-surfaces/plan') : req.preview_budget !== undefined ? appUrl('/api/patch-preview') : appUrl('/api/jobs');
     const j = await json<{ id: string }>(await postJob(fd, url, { headers: submissionHeaders(req), retry: !overlay, signal, quiet: overlay }));
     return j.id;
   },
   status(id) {
     let pending = statusRequests.get(id);
     if (!pending) {
-      pending = fetch(`/api/jobs/${id}?request=0`).then((r) => json<JobStatus>(r)).finally(() => statusRequests.delete(id));
+      pending = fetch(appUrl(`/api/jobs/${id}?request=0`)).then((r) => json<JobStatus>(r)).finally(() => statusRequests.delete(id));
       statusRequests.set(id, pending);
     }
     return pending;
@@ -153,10 +154,10 @@ const realApi: Api = {
     };
   },
   async cancel(id) {
-    await (await mutation(`/api/jobs/${id}`, { method: 'DELETE' })).text();
+    await (await mutation(appUrl(`/api/jobs/${id}`), { method: 'DELETE' })).text();
   },
-  downloadUrl: (id) => `/api/jobs/${id}/download`,
-  movesUrl: (id) => `/api/jobs/${id}/moves`,
+  downloadUrl: (id) => appUrl(`/api/jobs/${id}/download`),
+  movesUrl: (id) => appUrl(`/api/jobs/${id}/moves`),
 };
 
 

@@ -1,3 +1,4 @@
+import { appUrl } from '../app-url';
 import { mutation, type ApiError } from './access';
 import { sha256 } from '../sha256';
 
@@ -26,7 +27,7 @@ async function upload(blobs: Map<string, Blob>, signal?: AbortSignal, onUpload?:
     for (let next = queue.shift(); next; next = queue.shift()) {
       const [sum, blob] = next;
       if (signal?.aborted) throw new Error('Slicing canceled');
-      await mutation(`/api/blobs/${sum}`, { method: 'PUT', body: blob }, false, signal, (f) => { sent.set(sum, f * blob.size); report(); });
+      await mutation(appUrl(`/api/blobs/${sum}`), { method: 'PUT', body: blob }, false, signal, (f) => { sent.set(sum, f * blob.size); report(); });
       sent.set(sum, blob.size);
       present.add(sum);
       report();
@@ -39,7 +40,7 @@ export async function attachFiles(fd: FormData, files: JobFile[], signal?: Abort
   const blobs = new Map(sums.map((sum, i) => [sum, files[i].blob]));
   const unknown = [...blobs.keys()].filter((sum) => !present.has(sum));
   if (unknown.length) {
-    const r = await mutation('/api/blobs/missing', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sha256: unknown }) });
+    const r = await mutation(appUrl('/api/blobs/missing'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sha256: unknown }) });
     const { missing } = await r.json() as { missing: string[] };
     for (const sum of unknown) if (!missing.includes(sum)) present.add(sum);
     await upload(new Map(missing.map((sum) => [sum, blobs.get(sum)!])), signal, onUpload);
@@ -49,7 +50,7 @@ export async function attachFiles(fd: FormData, files: JobFile[], signal?: Abort
   formFiles.set(fd, blobs);
 }
 
-export async function postJob(fd: FormData, url = '/api/jobs', init: { headers?: HeadersInit; retry?: boolean; signal?: AbortSignal; quiet?: boolean } = {}) {
+export async function postJob(fd: FormData, url = appUrl('/api/jobs'), init: { headers?: HeadersInit; retry?: boolean; signal?: AbortSignal; quiet?: boolean } = {}) {
   const post = () => mutation(url, { method: 'POST', headers: init.headers, body: fd }, init.retry, init.signal, undefined, init.quiet);
   try {
     return await post();

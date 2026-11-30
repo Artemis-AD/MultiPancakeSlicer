@@ -1,3 +1,4 @@
+import { appUrl } from '../app-url';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { SEP } from '../separator';
 import { openLibrary } from '../navigation';
@@ -124,7 +125,7 @@ function AllJobs({ runningId, version, collapse }: { runningId?: string; version
   const [pages, setPages] = useState<{ sends: History[]; total: number }>({ sends: [], total: 0 }), [count, setCount] = useState(HISTORY_PAGE), [error, setError] = useState('');
   useEffect(() => {
     const abort = new AbortController();
-    void fetch(`/api/printer-sends?limit=${count}`, { signal: abort.signal }).then(async (r) => {
+    void fetch(appUrl(`/api/printer-sends?limit=${count}`), { signal: abort.signal }).then(async (r) => {
       if (!r.ok) throw await responseError(r);
       const body = await r.json() as { sends: History[]; total: number }; if (!abort.signal.aborted) { setPages(body); setError(''); }
     }).catch((e: unknown) => { if (!abort.signal.aborted) setError(e instanceof Error ? e.message : 'Couldn\'t load print history'); });
@@ -168,7 +169,7 @@ function DevicePanel({ connection, model, cover, status, live }: { connection: P
   useEffect(() => {
     const abort = new AbortController();
     setHistoryLoaded(false);
-    void fetch(`/api/printer-sends?printer=${encodeURIComponent(connection.printer)}`, { signal: abort.signal }).then(async (r) => {
+    void fetch(appUrl(`/api/printer-sends?printer=${encodeURIComponent(connection.printer)}`), { signal: abort.signal }).then(async (r) => {
       if (!r.ok) throw await responseError(r);
       const body = await r.json() as { sends: History[] }; if (!abort.signal.aborted) { setHistory(body.sends); setHistoryError(''); setHistoryLoaded(true); }
     }).catch((e: unknown) => { if (!abort.signal.aborted) { setHistoryError(e instanceof Error ? e.message : 'Couldn\'t load recent prints'); setHistoryLoaded(true); } });
@@ -245,7 +246,7 @@ function DevicePanel({ connection, model, cover, status, live }: { connection: P
       </div>
       <div className="device-status">
         <section className="device-job" aria-label="Print job">
-          {status?.job?.thumbnail && !thumbnailFailed && <div className="device-job-art"><img src={status.job.thumbnail} alt={`Plate ${status.job.plate}`} onError={() => failThumbnail(true)} /></div>}
+          {status?.job?.thumbnail && !thumbnailFailed && <div className="device-job-art"><img src={appUrl(status.job.thumbnail)} alt={`Plate ${status.job.plate}`} onError={() => failThumbnail(true)} /></div>}
           <div className="device-job-content">
             <strong className="device-job-name">{waiting ? <Skeleton width={'45%'} height={16} style={{ margin: '3px 0' }}/> : filename ? jobName(filename) : 'No active print'}</strong>
             <span className="device-job-state">{status?.job && filename && <span>Plate {status.job.plate}</span>}<span className="status-text" data-tone={tone}>{phrase}</span>{!canStop && live && end.reason && <span>{end.reason}</span>}</span>

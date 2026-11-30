@@ -32,6 +32,7 @@ type Config struct {
 	SupportFinsElectron   bool
 	JobRoot               string
 	StaticDir             string
+	BasePath              string
 	MaxJobs               int
 	JobTimeout            time.Duration
 	JobTTL                time.Duration
@@ -95,6 +96,7 @@ func parseConfig() Config {
 	flag.BoolVar(&c.SupportFinsElectron, "support-fins-electron", envBool("ORCA_WEB_SUPPORT_FINS_ELECTRON"), "use Electron's Node-compatible runtime without a process address-space cap")
 	flag.StringVar(&c.JobRoot, "job-root", env("ORCA_WEB_JOB_ROOT", filepath.Join(os.TempDir(), "orca-webapp-jobs")), "scratch directory for job files (ORCA_WEB_JOB_ROOT)")
 	flag.StringVar(&c.StaticDir, "static", env("ORCA_WEB_STATIC", "web/dist"), "static front end to serve at / when it exists (ORCA_WEB_STATIC)")
+	flag.StringVar(&c.BasePath, "base-path", env("ORCA_WEB_BASE_PATH", ""), "path prefix a reverse proxy forwards without stripping, such as /slicer; requests without it are still served (ORCA_WEB_BASE_PATH)")
 	flag.IntVar(&c.MaxJobs, "max-jobs", envInt("ORCA_WEB_MAX_JOBS", 2), "slices running at once; more jobs queue (ORCA_WEB_MAX_JOBS)")
 	flag.DurationVar(&c.JobTimeout, "job-timeout", envDuration("ORCA_WEB_JOB_TIMEOUT", 15*time.Minute), "wall-clock limit of one slice; 0 disables (ORCA_WEB_JOB_TIMEOUT)")
 	flag.DurationVar(&c.JobTTL, "job-ttl", envDuration("ORCA_WEB_JOB_TTL", 2*time.Hour), "finished job retention; 0 disables automatic expiry (ORCA_WEB_JOB_TTL)")

@@ -1,3 +1,4 @@
+import { appUrl } from '../app-url';
 import { Skeleton } from '../components/Skeleton';
 import { savePreferences, usePreference } from '../saved-preferences';
 import { ProfileLibraryNotice } from '../components/ProfileLibraryNotice';
@@ -52,7 +53,7 @@ import { removeFromLibrary, undoRemoval } from '../flow/library-removal';
 
 const TYPES: [PresetType, string][] = [['machine', 'Printers'], ['filament', 'Filaments'], ['process', 'Print settings']];
 const first = (value: unknown) => String(Array.isArray(value) ? value[0] ?? '' : value ?? '');
-const coverOf = (vendor: string, model: string) => vendor && model ? `/profiles/${encodeURIComponent(vendor)}/${encodeURIComponent(model)}_cover.png` : undefined;
+const coverOf = (vendor: string, model: string) => vendor && model ? appUrl(`/profiles/${encodeURIComponent(vendor)}/${encodeURIComponent(model)}_cover.png`) : undefined;
 
 interface Item { base?:ProfileBase; key: string; name: string; mine: boolean; changed: number; slot?: number; record?: ProfileRecord; note: string; vendor: string; model:string; nozzle: string; nozzleSizes?: string[]; material: string; family?: string; cover?: string|null;reason?: string; problem?: string; meta?: string; fullName?: string; child?: boolean; config: Config; variants?: Item[]; catalog?: CatalogModel | CatalogEntry; loaded?: string; remaining?: number | null; pinned?: boolean }
 const COMMON_MATERIALS = ['PLA', 'PETG', 'ABS', 'ASA', 'TPU'];

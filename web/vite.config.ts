@@ -13,7 +13,8 @@ import { devBuildSwitch } from './dev-build-switch.ts';
 import { devServiceWorkerReset } from './dev-sw-reset.ts';
 import { fileURLToPath } from 'node:url';
 
-export default defineConfig(({ mode }) => ({
+export default defineConfig(({ mode, command }) => ({
+  base: command === 'build' ? './' : '/',
   plugins: [...(mode === 'demo' ? [demoBuild()] : []), devServiceWorkerReset(), devCompression(), devBuildSwitch(), devStartup(), buildStartup(), react(), orcaAssets(), optionAssets(), bambuChecks(), bundleReport(), licenceNotices(), ...(mode === 'demo' ? [] : [buildCompression()])],
   worker: { format: 'es', plugins: () => [...(mode === 'demo' ? [demoBuild()] : []), optionAssets(false), licenceNotices(false)] },
   server: {

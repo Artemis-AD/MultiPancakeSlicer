@@ -1,3 +1,4 @@
+import { appUrl } from '../app-url';
 import * as THREE from 'three';
 import { unzip, strFromU8 } from 'fflate';
 import type { Config } from '../api/types';
@@ -128,7 +129,7 @@ export async function explodeProject(file: File): Promise<{ settings: Config; pl
     const objects = (record.objects ?? []) as Json[];
     const files: Record<string, Blob> = {};
     await Promise.all(objects.flatMap((o) => (o.volumes as Json[]).map(async (v) => {
-      const r = await fetch(`/api/jobs/${id}/exploded/${encodeURIComponent(String(v.file))}`);
+      const r = await fetch(appUrl(`/api/jobs/${id}/exploded/${encodeURIComponent(String(v.file))}`));
       if (!r.ok) throw await responseError(r);
       files[String(v.file)] = new File([await r.blob()], String(v.file));
     })));

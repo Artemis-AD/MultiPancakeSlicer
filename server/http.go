@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -151,11 +152,64 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, "unknown_api_endpoint") })
 	mux.HandleFunc("GET /api/boot", s.getBoot)
 	mux.HandleFunc("POST /api/slot-offer", s.postSlotOffer)
-	mux.Handle("/", spaFiles(c.StaticDir, c.Resources, s.bootScript))
+	mux.Handle("/", spaFiles(c.StaticDir, c.Resources, s.indexPage))
 	if c.Metrics {
 		mux.HandleFunc("GET /metrics", s.metrics)
 	}
-	return gzipJSON(s.middleware(revalidate(mux)))
+	return underBasePath(c.BasePath, gzipJSON(s.middleware(revalidate(mux))))
+}
+
+func underBasePath(base string, next http.Handler) http.Handler {
+	base = "/" + strings.Trim(base, "/")
+	if base == "/" {
+		return next
+	}
+	strip := http.StripPrefix(base, next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == base:
+			target := base + "/"
+			if r.URL.RawQuery != "" {
+				target += "?" + r.URL.RawQuery
+			}
+			http.Redirect(w, r, target, http.StatusPermanentRedirect)
+		case strings.HasPrefix(r.URL.Path, base+"/"):
+			strip.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), cookiePathKey{}, base+"/")))
+		default:
+			next.ServeHTTP(w, r)
+		}
+	})
+}
+
+type cookiePathKey struct{}
+
+func requestCookiePath(r *http.Request) string {
+	if p, _ := r.Context().Value(cookiePathKey{}).(string); p != "" {
+		return p
+	}
+	return "/"
+}
+
+func pageBase(p string) string {
+	clean := path.Clean("/" + p)
+	if strings.HasSuffix(p, "/") && clean != "/" {
+		clean += "/"
+	}
+	return strings.Repeat("../", strings.Count(clean, "/")-1)
+}
+
+func (s *Server) indexPage(r *http.Request, page []byte) []byte {
+	script, base := s.bootScript(r), pageBase(r.URL.EscapedPath())
+	if script == nil && base == "" {
+		return nil
+	}
+	if script != nil {
+		page = withBoot(page, script)
+	}
+	if base != "" {
+		page = bytes.Replace(page, []byte("<head>"), []byte(`<head><base href="`+base+`">`), 1)
+	}
+	return page
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
@@ -1057,7 +1111,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func spaFiles(dir, resources string, boot func(*http.Request) []byte) http.Handler {
+func spaFiles(dir, resources string, page func(*http.Request, []byte) []byte) http.Handler {
 	cache := &staticCache{files: map[string]staticEntry{}}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -1101,7 +1155,7 @@ func spaFiles(dir, resources string, boot func(*http.Request) []byte) http.Handl
 			http.NotFound(w, r)
 			return
 		}
-		cache.serve(w, r, file, st, boot)
+		cache.serve(w, r, file, st, page)
 	})
 }
 

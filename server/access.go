@@ -66,8 +66,8 @@ func loopbackHost(host string) bool {
 	return err == nil && ip.Unmap().IsLoopback()
 }
 
-func setAccessCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
-	http.SetCookie(w, &http.Cookie{Name: accessCookie, Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true,
+func setAccessCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int, path string) {
+	http.SetCookie(w, &http.Cookie{Name: accessCookie, Value: value, Path: path, MaxAge: maxAge, HttpOnly: true,
 		SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")})
 }
 
@@ -87,11 +87,17 @@ func (s *Server) saveAccess(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, "access_token_wrong")
 		return
 	}
-	setAccessCookie(w, r, s.accessProof(), 400*24*3600)
+	setAccessCookie(w, r, s.accessProof(), 400*24*3600, requestCookiePath(r))
 	w.WriteHeader(204)
 }
 
 func (s *Server) forgetAccess(w http.ResponseWriter, r *http.Request) {
-	setAccessCookie(w, r, "", -1)
+	current := requestCookiePath(r)
+	setAccessCookie(w, r, "", -1, current)
+	if base := strings.TrimSuffix("/"+strings.Trim(s.cfg.BasePath, "/"), "/") + "/"; base != current {
+		setAccessCookie(w, r, "", -1, base)
+	} else if current != "/" {
+		setAccessCookie(w, r, "", -1, "/")
+	}
 	w.WriteHeader(204)
 }

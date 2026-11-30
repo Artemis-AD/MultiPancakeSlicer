@@ -1,3 +1,4 @@
+import { appUrl } from './app-url';
 import { useSyncExternalStore } from 'react';
 import { version } from '../package.json';
 import { readHealth } from './api/health';
@@ -15,7 +16,7 @@ const json = (path: string) => fetch(path).then((r) => (r.ok ? r.json() : null))
 function load() {
   if (asked) return;
   asked = true;
-  void Promise.all([json('/api/about'), readHealth(1500).then((r) => (r.ok ? r.json() : null)).catch(() => null)]).then(([about, health]) => {
+  void Promise.all([json(appUrl('/api/about')), readHealth(1500).then((r) => (r.ok ? r.json() : null)).catch(() => null)]).then(([about, health]) => {
     const manifest = (health as { artifact_manifest?: { backend?: string; source_sha?: string } } | null)?.artifact_manifest;
     info = { state: about ? 'ready' : 'failed', about: about ?? undefined, engine: manifest?.backend, engineSha: manifest?.source_sha };
     listeners.forEach((l) => l());

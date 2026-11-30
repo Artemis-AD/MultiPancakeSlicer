@@ -1,3 +1,4 @@
+import { appUrl } from '../app-url';
 import { openUrlImport } from '../url-import';
 import { NoticeLog } from './NoticeLog';
 import { More } from './kit';
@@ -54,7 +55,7 @@ const GLYPH_BOX: Record<string, [number, number, number, number, number]> = {
 export function ToolGlyph({ name, size }: { name: string; size: number }) {
   const [vb, x, y, w, h] = GLYPH_BOX[name] ?? [40, 4, 4, 31, 31], side = Math.max(w, h);
   const at = (start: number) => (vb === side ? 0 : (100 * start) / (vb - side));
-  return <span className="tool-glyph" aria-hidden style={{ width: size, height: size, ['--glyph' as string]: `url("/images/${name}.svg")`,
+  return <span className="tool-glyph" aria-hidden style={{ width: size, height: size, ['--glyph' as string]: `url("${appUrl(`/images/${name}.svg`)}")`,
     ['--glyph-size' as string]: `${(100 * vb) / side}%`, ['--glyph-at' as string]: `${at(x + w / 2 - side / 2)}% ${at(y + h / 2 - side / 2)}%` }} />;
 }
 const menuGlyph = (name: string) => <ToolGlyph name={name} size={16} />;

@@ -1,3 +1,4 @@
+import { appUrl } from '../app-url';
 import type { Config } from '../api/types';
 import { sameValue } from '../state/value-equality';
 import { getState, toast, type State } from '../state/store';
@@ -66,7 +67,7 @@ async function sliceable(next: PrinterRecord) {
   const slots = next.slots.filter((slot) => slot.filament);
   const request = { printer: next.id, print: s.process, filaments: slots.map((slot) => slot.filament), usedSlots: slots.map((_, i) => i + 1), layerHeight: null, project: {} };
   const reason = async (drafts?: object) => {
-    const r = await fetch('/api/resolve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...request, ...(drafts ? { drafts } : {}) }) });
+    const r = await fetch(appUrl('/api/resolve'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...request, ...(drafts ? { drafts } : {}) }) });
     if (!r.ok) return null;
     const answer = await r.json() as ResolveResponse, status = [answer.printer.status, answer.print.status].find((x) => !x.ok);
     return status && !status.ok && status.code === 'unresolved' ? status.message : null;

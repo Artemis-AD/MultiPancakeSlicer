@@ -1,3 +1,4 @@
+import { appUrl } from '../app-url';
 import { useEffect, useRef, useState } from 'react';
 import { responseError } from '../api/access';
 import { Icon } from '../components/Icon';
@@ -77,10 +78,10 @@ export function DeviceCamera({ printer, cover, light, lightLabel, cameraLabel, b
   useEffect(() => {
     const abort = new AbortController();
     setLoading(true); setCameras([]); setError(''); select('');
-    void fetch(`/api/printer-connections/${encodeURIComponent(printer)}/camera`, { signal: abort.signal }).then(async (r) => {
+    void fetch(appUrl(`/api/printer-connections/${encodeURIComponent(printer)}/camera`), { signal: abort.signal }).then(async (r) => {
       if (!r.ok) throw await responseError(r);
       const result = await r.json() as { cameras: Camera[] };
-      if (!abort.signal.aborted) { setCameras(result.cameras); select(result.cameras[0]?.id ?? ''); }
+      if (!abort.signal.aborted) { setCameras(result.cameras.map((c) => ({ ...c, url: appUrl(c.url) }))); select(result.cameras[0]?.id ?? ''); }
     }).catch((e: unknown) => { if (!abort.signal.aborted) setError(e instanceof Error ? e.message : 'Camera unavailable'); }).finally(() => { if (!abort.signal.aborted) setLoading(false); });
     return () => abort.abort();
   }, [printer, attempt]);

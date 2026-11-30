@@ -1,3 +1,4 @@
+import { appUrl } from './app-url';
 import { serviceAnswered } from './api/access';
 import { librarySync } from './flow/library-sync';
 import { pageId as id, tabTopic } from './tabs';
@@ -27,7 +28,7 @@ function close() { if (current) { current.source.close(); clearInterval(current.
 function open() {
   if (role !== 'leader') return;
   close();
-  const source = new EventSource('/api/events');
+  const source = new EventSource(appUrl('/api/events'));
   let heard = Date.now();
   const lost = () => {
     if (current?.source !== source) return;

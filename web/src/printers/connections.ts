@@ -1,3 +1,4 @@
+import { appUrl } from '../app-url';
 import { onLiveEvent } from '../live-events';
 import { mutation, responseError } from '../api/access';
 import { getState, setState } from '../state/store';
@@ -60,7 +61,7 @@ export function followConnections() {
 }
 
 const json = (method: string, body?: object): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
-const path = (printer: string, rest = '') => `/api/printer-connections/${encodeURIComponent(printer)}${rest}`;
+const path = (printer: string, rest = '') => appUrl(`/api/printer-connections/${encodeURIComponent(printer)}${rest}`);
 async function call<T>(url: string, init: RequestInit, quiet = false): Promise<T> {
   const r = await mutation(url, init, false, undefined, undefined, quiet);
   if (!r.ok) throw await responseError(r);
@@ -80,8 +81,8 @@ export interface Discovered {
 export const saveConnection = (printer: string, edit: ConnectionEdit) => call<PrinterConnection>(path(printer), json('PUT', edit));
 export const removeConnection = (printer: string) => call<void>(path(printer), json('DELETE'));
 export const adoptConnection = (printer: string, id: string, name: string) => call<PrinterConnection>(path(printer, '/adopt'), json('POST', { id, name }));
-export const testConnection = (printer: string, edit: ConnectionEdit) => call<ConnectionTest>('/api/printer-connections/test', json('POST', { ...edit, printer }));
-export const discoverPrinters = () => call<{ printers: Discovered[]; notes: string[] }>('/api/printer-connections/discover', json('POST'));
+export const testConnection = (printer: string, edit: ConnectionEdit) => call<ConnectionTest>(appUrl('/api/printer-connections/test'), json('POST', { ...edit, printer }));
+export const discoverPrinters = () => call<{ printers: Discovered[]; notes: string[] }>(appUrl('/api/printer-connections/discover'), json('POST'));
 export const controlPrinter = (printer: string, action: 'stop' | 'pause' | 'resume') => call<void>(path(printer, '/control'), json('POST', { action }));
 export const controlDevice = (printer: string, command: { control: 'fan' | 'chamber' | 'nozzle' | 'bed' | 'speed' | 'light'; fan?: string; extruder?: number; value: number }) => call<void>(path(printer, '/device'), json('POST', command), true);
 export const readTrays = (printer: string) => call<{ trays: Tray[] }>(path(printer, '/ams'), json('POST'), true).then((r) => r.trays ?? []);
@@ -91,7 +92,7 @@ export interface SendPlanSlot {
   expected: { type?: string; color?: string }; reported?: { type?: string; color?: string };
 }
 export async function readSendPlan(job: string, printer: string): Promise<SendPlanSlot[]> {
-  const r = await fetch(`/api/jobs/${encodeURIComponent(job)}/send/plan?printer=${encodeURIComponent(printer)}`, { cache: 'no-store' });
+  const r = await fetch(appUrl(`/api/jobs/${encodeURIComponent(job)}/send/plan?printer=${encodeURIComponent(printer)}`), { cache: 'no-store' });
   if (!r.ok) throw await responseError(r);
   return ((await r.json()) as { slots: SendPlanSlot[] }).slots;
 }

@@ -1,3 +1,4 @@
+import { appUrl } from '../app-url';
 import { noticeText } from '../notice-codes';
 import { sessionId } from './session';
 export type AccessNotice = { status: number; message: string };
@@ -13,11 +14,11 @@ export function accessNotice(value: AccessNotice | null) {
   listeners.forEach((listener) => listener());
 }
 export async function saveAccessToken(value: string) {
-  const response = await fetch('/api/access', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: value.trim() }) });
+  const response = await fetch(appUrl('/api/access'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: value.trim() }) });
   if (!response.ok) throw await responseError(response);
 }
 export async function forgetAccessToken() {
-  const response = await fetch('/api/access', { method: 'DELETE' });
+  const response = await fetch(appUrl('/api/access'), { method: 'DELETE' });
   if (!response.ok) throw await responseError(response);
 }
 let bootstrapping: Promise<unknown> = Promise.resolve();

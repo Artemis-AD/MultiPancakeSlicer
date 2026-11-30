@@ -1,3 +1,4 @@
+import { appUrl } from '../app-url';
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import type { PrinterPreset } from '../state/store';
@@ -110,7 +111,7 @@ export function buildBed(machine: PrinterPreset | undefined, onReady: () => void
   const customModel = String(machine?.config.bed_custom_model ?? '');
   const customTexture = String(machine?.config.bed_custom_texture ?? '');
   if (customModel || machine?.bed_model) {
-    void loadStl(customModel ? bedAsset(customModel) : `/profiles/${vendor}/${machine!.bed_model}`).then((g) => {
+    void loadStl(customModel ? bedAsset(customModel) : appUrl(`/profiles/${vendor}/${machine!.bed_model}`)).then((g) => {
       if (!g) return;
       g.computeBoundingBox();
       const bb = g.boundingBox!;
@@ -132,7 +133,7 @@ export function buildBed(machine: PrinterPreset | undefined, onReady: () => void
     });
   }
   if (customTexture || machine?.bed_texture) {
-    void loadSvgTexture(customTexture ? bedAsset(customTexture) : `/profiles/${vendor}/${machine!.bed_texture}`).then((t) => {
+    void loadSvgTexture(customTexture ? bedAsset(customTexture) : appUrl(`/profiles/${vendor}/${machine!.bed_texture}`)).then((t) => {
       if (!t) return;
       texMat.map = t;
       texMat.color.set(0xffffff);

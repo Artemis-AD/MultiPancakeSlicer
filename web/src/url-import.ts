@@ -1,3 +1,4 @@
+import { appUrl } from './app-url';
 import { useSyncExternalStore } from 'react';
 import { jsonWrite, serviceRequest } from './persist/service';
 import { mutation } from './api/access';
@@ -45,7 +46,7 @@ function uniqueFiles(files: UrlFile[]) {
 }
 
 async function requestFiles(url: string, signal: AbortSignal, file?: UrlFile) {
-  const response = await mutation('/api/imports/url', {
+  const response = await mutation(appUrl('/api/imports/url'), {
     ...jsonWrite('POST', { url, ...(file ? { fileUrl: file.url, name: file.name } : {}) }), signal,
   }, false, signal, undefined, true);
   const result = await response.json() as { sourceUrl: string; files: UrlFile[] };
@@ -54,7 +55,7 @@ async function requestFiles(url: string, signal: AbortSignal, file?: UrlFile) {
 }
 async function assetFile(asset: UrlFile, signal: AbortSignal, current: () => boolean): Promise<File> {
   if (!asset.key || !asset.sha256) throw new Error('Oops! The server couldn\'t save the downloaded model file.');
-  const response = await serviceRequest(`/api/assets/${encodeURIComponent(asset.key)}`, { signal });
+  const response = await serviceRequest(appUrl(`/api/assets/${encodeURIComponent(asset.key)}`), { signal });
   if (!response) throw new Error('Oops! The downloaded model file couldn\'t be found.');
   let blob: Blob;
   if (response.body && asset.size) {

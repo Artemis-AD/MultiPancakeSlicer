@@ -1,3 +1,4 @@
+import { appUrl } from '../app-url';
 import type { Config } from '../api/types';
 import { createMachine } from './fsm';
 import { getState, setState, subscribeStore, toast } from '../state/store';
@@ -99,7 +100,7 @@ let servedFor = served?.project ?? null;
 export async function documentOffer(doc: { printer?: string; filamentEdits?: Record<string, Config>; projectSlotValues?: (Config | null)[] | null } & Parameters<typeof documentStrip>[0]): Promise<SlotOffer | Error | null> {
   const strip = documentStrip(doc);
   if (!strip) return null;
-  return serviceJson<SlotOfferWire>('/api/slot-offer', jsonWrite('POST', { printer: doc.printer || getState().printer, strip,
+  return serviceJson<SlotOfferWire>(appUrl('/api/slot-offer'), jsonWrite('POST', { printer: doc.printer || getState().printer, strip,
     values: doc.projectSlotValues ?? [], edits: doc.filamentEdits ?? {} })).then(answered).catch((e: unknown) => e instanceof Error ? e : new Error(String(e)));
 }
 export function settleOffer(o: SlotOffer | Error | null): void {
@@ -122,7 +123,7 @@ export function offerStrip(strip: Strip | null, values: (Config | undefined)[] =
     if (!strip) { projectSlots.send({ type: 'NONE' }); return; }
     const s = getState();
     let plan: SlotOffer;
-    try { plan = answered(await serviceJson<SlotOfferWire>('/api/slot-offer', jsonWrite('POST', { printer: s.printer, strip, values: values.map((v) => v ?? null), edits: s.filamentEdits }))); }
+    try { plan = answered(await serviceJson<SlotOfferWire>(appUrl('/api/slot-offer'), jsonWrite('POST', { printer: s.printer, strip, values: values.map((v) => v ?? null), edits: s.filamentEdits }))); }
     catch (e) { if (!cancelled) projectSlots.send({ type: 'FAIL', error: e instanceof Error ? e.message : String(e) }); return; }
     if (cancelled) return;
     if (id && dismissed(id)) projectSlots.send({ type: 'DISMISS' });
