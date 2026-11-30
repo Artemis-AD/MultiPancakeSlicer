@@ -59,7 +59,11 @@ jobs:
 
       - name: Install build tools (macOS)
         if: steps.engine.outputs.hit == 'false' && runner.os == 'macOS'
-        run: brew install automake texinfo libtool pkgconf nasm ninja xz ccache
+        run: |
+          brew install automake texinfo libtool pkgconf nasm ninja xz ccache
+          python3 -m venv "$RUNNER_TEMP/cmake-venv"
+          "$RUNNER_TEMP/cmake-venv/bin/pip" install --quiet 'cmake<4.3'
+          "$RUNNER_TEMP/cmake-venv/bin/python" -c 'import cmake; print(cmake.CMAKE_BIN_DIR)' >> "$GITHUB_PATH"
       - name: Install build tools (Linux)
         if: steps.engine.outputs.hit == 'false' && runner.os == 'Linux'
         run: |
