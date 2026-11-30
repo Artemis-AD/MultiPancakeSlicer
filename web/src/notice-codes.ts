@@ -124,6 +124,7 @@ export const NOTICES = {
   profileeditor_failed: { kind: 'error', text: (p: { detail: Param }) => `${p.detail}` },
   removedelsewhere_failed: { kind: 'error', text: (p: { detail: Param }) => `${p.detail}` },
   cant_undo_because_printer: { kind: 'error', text: () => `Can't undo because that printer was removed from your library.` },
+  cant_undo_nozzle_changed: { kind: 'error', text: () => `Can't undo because that printer changed after the nozzle was switched.` },
   nozzle_restored: { kind: 'info', text: (p: { name: Param }) => `${p.name}: nozzle restored` },
   nozzle_switch_failed_2: { kind: 'error', text: (p: { detail: Param }) => `${p.detail}` },
   plate_setup_failed: { kind: 'error', text: (p: { detail: Param }) => `${p.detail}` },
