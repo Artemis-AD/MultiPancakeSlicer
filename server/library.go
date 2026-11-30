@@ -1220,8 +1220,13 @@ func (l *libraryStore) deviceDefaults(doc map[string]json.RawMessage) error {
 		if len(nozzles) > 0 {
 			variant = nozzles[0].Variant
 		}
-		if n := l.extruders(variant); variant != "" && len(nozzles) != n {
-			return fmt.Errorf("%s: the printer has %d nozzles, its record lists %d", stringValue(p["name"]), n, len(nozzles))
+		for i, n := range nozzles {
+			if n.Variant == "" {
+				continue
+			}
+			if want := l.extruders(n.Variant); want != len(nozzles) {
+				return fmt.Errorf("%s: nozzle %d uses a variant for %d nozzles, its record lists %d", stringValue(p["name"]), i+1, want, len(nozzles))
+			}
 		}
 		if stringValue(p["swap"]) == "" {
 			mode, _ := l.swap(variant)

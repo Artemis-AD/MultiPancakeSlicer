@@ -747,17 +747,47 @@ func nozzleValues(machine *Preset, sources []*Preset, nozzles []Nozzle) map[stri
 			out["max_layer_height"] = must(json.Marshal(next))
 		}
 	}
-	if nozzles[0].Volume != "" {
-		each("nozzle_volume_type", func(n Nozzle) string { return n.Volume })
+	column := func(list []string, i int) (string, bool) {
+		if len(list) == len(nozzles) {
+			if i < len(list) {
+				return list[i], true
+			}
+			return "", false
+		}
+		for col, id := range ids {
+			if n, _ := strconv.Atoi(id); n == i+1 && col < len(list) {
+				return list[col], true
+			}
+		}
+		return "", false
 	}
-	if nozzles[0].Type != "" {
-		each("extruder_type", func(n Nozzle) string { return n.Type })
+	declared := func(key, dflt string, get func(Nozzle) (string, bool)) {
+		if !slices.ContainsFunc(nozzles, func(n Nozzle) bool { _, ok := get(n); return ok }) {
+			return
+		}
+		merged, base := ConfigList(out[key]), ConfigList(machine.Config[key])
+		list := make([]string, len(nozzles))
+		for i, n := range nozzles {
+			if v, ok := get(n); ok {
+				list[i] = v
+			} else if v, ok := column(merged, i); ok {
+				list[i] = v
+			} else if v, ok := column(base, i); ok {
+				list[i] = v
+			} else {
+				list[i] = dflt
+			}
+		}
+		out[key] = must(json.Marshal(list))
 	}
-	if nozzles[0].Offset != nil {
-		each("extruder_offset", func(n Nozzle) string {
-			return strconv.FormatFloat(n.Offset[0], 'f', -1, 64) + "x" + strconv.FormatFloat(n.Offset[1], 'f', -1, 64)
-		})
-	}
+	declared("nozzle_volume_type", "Standard", func(n Nozzle) (string, bool) { return n.Volume, n.Volume != "" })
+	declared("extruder_type", "Direct Drive", func(n Nozzle) (string, bool) { return n.Type, n.Type != "" })
+	declared("extruder_offset", "0x0", func(n Nozzle) (string, bool) {
+		if n.Offset == nil {
+			return "", false
+		}
+		return strconv.FormatFloat(n.Offset[0], 'f', -1, 64) + "x" + strconv.FormatFloat(n.Offset[1], 'f', -1, 64), true
+	})
 	return out
 }
 
