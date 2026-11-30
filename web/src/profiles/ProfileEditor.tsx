@@ -16,7 +16,6 @@ import type { CalibrationRow } from './ownership';
 import { MenuButton } from '../components/Menu';
 import { NozzleSize } from './NozzleSize';
 import { BuildPlateField } from './SetupRows';
-import { MIXED_SIZES } from './record-edits';
 import { acknowledgeProfileSave, type ProfileSave } from './project-draft';
 import { requestPreset } from '../components/PresetCombo';
 import { sameValue } from '../state/value-equality';
@@ -300,8 +299,7 @@ export function ProfileEditor({type, name, draft, update, onBack, onClose, onSav
     catch (e) {m.send({type: 'RENAME_FAIL', request, error: e instanceof Error ? e.message : String(e)});}
   };
   if (type === 'filament' && scopeSnap.context.side && resolved.record) return <PrinterValuesEditor filament={resolved.record.id} side={scopeSnap.context.side} profileName={profileName} onClose={onClose}/>;
-  const mixedSizes = type === 'machine' && new Set((source as PrinterRecord | undefined)?.nozzles.map((n) => n.diameter) ?? []).size > 1;
-  if (resolved.record && resolved.error && resolved.state !== 'failed') return <DetailPane label={`Edit ${profileName}`} error={problem ?? (mixedSizes ? MIXED_SIZES : resolved.error)}
+  if (resolved.record && resolved.error && resolved.state !== 'failed') return <DetailPane label={`Edit ${profileName}`} error={problem ?? resolved.error}
     identity={<span className="pf-editor-name"><strong>{profileName}</strong></span>} summary={null}
     controls={type === 'machine' && source ? <NozzleSize printerId={source.id} disabled={!ready}/> : null}>
     {!problem && !/^Pick a printer/.test(resolved.error) && <p className="opt-note">{type === 'machine' ? 'Tweak the nozzles above to settings your printer can slice with — the rest of its settings will pop back up once they resolve.' : 'Its settings will pop right back once the service can resolve them.'}</p>}

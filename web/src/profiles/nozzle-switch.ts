@@ -5,6 +5,7 @@ import { commitRecords } from './transactions';
 import type { ResolveResponse } from '../flow/resolved';
 import { catalogLine, defaultVariant } from '../catalog/read';
 import type { CatalogVariant } from '../catalog/types';
+import { extruderLabel } from '../multinozzle/config';
 import type { PrinterRecord } from './records';
 
 const PRINTER_OWNED = /_gcode$|^printable_|^bed_|^curr_bed_type$|host|^thumbnails|^printer_notes$/;
@@ -13,28 +14,33 @@ const nozzleDependent = (key: string, from: Config, to: Config) => !PRINTER_OWNE
 const printerOf = (id: string) => getState().records.printers.find((p) => p.id === id && !p.archived);
 const label = (key: string) => key.replace(/_/g, ' ');
 
-export async function switchNozzle(printerId: string, size: number): Promise<string[]> {
+export async function switchNozzle(printerId: string, size: number, extruder?: number): Promise<string[]> {
   const before = printerOf(printerId);
   if (!before?.nozzles[0]) throw new Error('Oops! That printer isn\'t available right now.');
-  const line = await catalogLine('printers', before.model), to = defaultVariant(line, size), from = line.variants.find((v) => v.id === before.nozzles[0].variant);
+  if (extruder !== undefined && !before.nozzles[extruder]) throw new Error(`Hmm, ${before.name} doesn't have a ${extruder + 1} nozzle.`);
+  const line = await catalogLine('printers', before.model), to = defaultVariant(line, size), from = line.variants.find((v) => v.id === before.nozzles[extruder ?? 0].variant);
   if (!to) throw new Error(`Hmm, ${before.model} doesn't have a ${size} mm nozzle in the catalog.`);
-  if (before.nozzles.every((n) => n.variant === to.id && n.diameter === size)) return [];
+  if (Math.max(1, to.extruders) !== before.nozzles.length) throw new Error(`Hmm, ${before.model}'s ${size} mm nozzle doesn't fit ${before.name}'s ${before.nozzles.length} extruders.`);
+  const switching = (i: number) => extruder === undefined || i === extruder;
+  if (before.nozzles.every((n, i) => !switching(i) || (n.variant === to.id && n.diameter === size))) return [];
   const dropped: string[] = [], machine: Config = {};
   for (const [k, v] of Object.entries(before.machine ?? {})) if (from && nozzleDependent(k, from.values, to.values)) dropped.push(k); else machine[k] = v;
-  const next: PrinterRecord = { ...before, nozzles: before.nozzles.map((n) => ({ ...n, variant: to.id, diameter: size })), machine };
+  const next: PrinterRecord = { ...before, nozzles: before.nozzles.map((n, i) => switching(i) ? { ...n, variant: to.id, diameter: size } : { ...n }), machine };
   await sliceable(next);
   await commitRecords([{ kind: 'printer', record: next }], { label: 'Nozzle', apply: (s) => follow(s, printerId, from, to, dropped) });
   const undo = { action: { label: 'Undo', run: () => void restore(before) } };
-  if (dropped.length) toast('nozzle_switched_dropped', { name: before.name, size, dropped: dropped.map(label).join(', ') }, undo);
-  else toast('nozzle_switched', { name: before.name, size }, undo);
+  const side = extruder === undefined || before.nozzles.length === 1 ? undefined : extruderLabel(extruder, before.nozzles.length, before.vendor === 'BBL');
+  if (dropped.length) toast('nozzle_switched_dropped', { name: before.name, size, side, dropped: dropped.map(label).join(', ') }, undo);
+  else toast('nozzle_switched', { name: before.name, size, side }, undo);
   return dropped;
 }
 
-export async function setNozzleDiameter(printerId: string, diameter: number): Promise<void> {
+export async function setNozzleDiameter(printerId: string, diameter: number, extruder?: number): Promise<void> {
   const before = printerOf(printerId);
   if (!before?.nozzles[0]) throw new Error('Oops! That printer isn\'t available right now.');
+  if (extruder !== undefined && !before.nozzles[extruder]) throw new Error(`Hmm, ${before.name} doesn't have a ${extruder + 1} nozzle.`);
   if (!(diameter >= 0.1 && diameter <= 2)) throw new Error('Nozzles have to be between 0.1 and 2 mm!');
-  const next = { ...before, nozzles: before.nozzles.map((n) => ({ ...n, diameter })) };
+  const next = { ...before, nozzles: before.nozzles.map((n, i) => extruder === undefined || i === extruder ? { ...n, diameter } : { ...n }) };
   await sliceable(next);
   await commitRecords([{ kind: 'printer', record: next }], { label: 'Nozzle' });
 }

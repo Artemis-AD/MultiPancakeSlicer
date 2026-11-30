@@ -51,14 +51,15 @@ export async function addCatalogPrinters(choices: PrinterChoice[]): Promise<AddR
     for (const [i, { vendor, model, nozzle, intent = 'add' }] of choices.entries()) {
       const variant = variants[i], diameter = Number(nozzle), label = plain(nozzle === '0.4' || model.nozzles.length === 1 ? model.id : `${model.id} ${nozzle} nozzle`);
       if (!variant) throw new Error(`Hmm, ${model.id} doesn't have a ${nozzle} mm nozzle in the catalog.`);
-      const on = (p: PrinterRecord) => p.model === model.id && p.nozzles[0]?.variant === variant.id;
+      const nozzles = Array.from({ length: Math.max(1, variant.extruders) }, () => ({ variant: variant.id, diameter }));
+      const signature = (ns: { variant: string; diameter: number }[]) => ns.map((n) => `${n.variant}@${n.diameter}`).sort().join('|'), sig = signature(nozzles);
+      const on = (p: PrinterRecord) => p.model === model.id && signature(p.nozzles) === sig;
       const have = intent === 'add' ? [...live, ...records, ...restored].find(on) : undefined;
       if (have) { skipped.push(label); existing.push(have.id); chosen.push(have.id); continue; }
       const removed = intent === 'another' ? undefined : doc.printers.filter((p) => p.archived && on(p))
         .sort((a, b) => (b.archived?.at ?? 0) - (a.archived?.at ?? 0))[0];
       if (removed) { const { archived: _a, ...back } = removed; restored.push({ ...back, name: name(back.name) }); chosen.push(back.id); continue; }
-      const record = catalogPrinterSetup({ id: `profile:${randomId()}`, name: name(label), revision: 0, vendor, model: model.id,
-        nozzles: Array.from({ length: Math.max(1, variant.extruders) }, () => ({ variant: variant.id, diameter })), slots: [] });
+      const record = catalogPrinterSetup({ id: `profile:${randomId()}`, name: name(label), revision: 0, vendor, model: model.id, nozzles, slots: [] });
       records.push(record); chosen.push(record.id); wanted.push(label);
     }
     return { records, restored, existing, skipped, chosen, wanted };

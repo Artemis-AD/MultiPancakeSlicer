@@ -4,6 +4,7 @@ import { useMachine } from '../flow/fsm';
 import { nozzleSize } from '../flow/nozzle-size';
 import { lineRead, useCatalogRead } from '../catalog/read';
 import { setNozzleDiameter, switchNozzle } from './nozzle-switch';
+import { extruderLabel } from '../multinozzle/config';
 import type { CatalogPrinter } from '../catalog/types';
 
 const OTHER = 'other';
@@ -17,16 +18,16 @@ function NozzleSizes({ printerId, model, disabled, grid, label }: { printerId: s
   const printer = useStore((s) => s.records.printers.find((p) => p.id === printerId));
   const line = useCatalogRead(lineRead('printers', model)).value as CatalogPrinter | null;
   if (!printer || !line) return null;
-  const n = printer.nozzles[0];
+  const count = printer.nozzles.length, sizes = [...new Set(line.variants.filter((v) => v.default).map((v) => Number(v.nozzle)))].sort((a, b) => a - b);
+  const rowLabel = (i: number) => count === 1 ? (label ?? 'Nozzle') : `${extruderLabel(i, count, printer.vendor === 'BBL')}${label ? ` ${label.toLowerCase()}` : ''}`;
   return <div className={grid ? 'nozzle-sizes grid' : 'nozzle-sizes'}>
-    <NozzleRow printerId={printerId} label={label ?? (printer.nozzles.length === 1 ? 'Nozzle' : 'Nozzles')} diameter={n.diameter}
-      based={Number(line.variants.find((v) => v.id === n.variant)?.nozzle)} sizes={[...new Set(line.variants.filter((v) => v.default).map((v) => Number(v.nozzle)))].sort((a, b) => a - b)}
-      disabled={disabled} grid={grid}/>
+    {printer.nozzles.map((n, i) => <NozzleRow key={i} printerId={printerId} extruder={i} label={rowLabel(i)} diameter={n.diameter}
+      based={Number(line.variants.find((v) => v.id === n.variant)?.nozzle)} sizes={sizes} disabled={disabled} grid={grid}/>)}
   </div>;
 }
 
-function NozzleRow({ printerId, label, diameter, based, sizes, disabled, grid }: { printerId: string; label: string; diameter: number; based: number; sizes: number[]; disabled?: boolean; grid?: boolean }) {
-  const m = nozzleSize(printerId), snap = useMachine(m), saving = snap.value === 'saving';
+function NozzleRow({ printerId, extruder, label, diameter, based, sizes, disabled, grid }: { printerId: string; extruder: number; label: string; diameter: number; based: number; sizes: number[]; disabled?: boolean; grid?: boolean }) {
+  const m = nozzleSize(`${printerId}:${extruder}`), snap = useMachine(m), saving = snap.value === 'saving';
   const own = !sizes.some((s) => Math.abs(s - diameter) < 1e-6);
   const run = (write: () => Promise<unknown>) => {
     m.send({ type: 'SAVE' });
@@ -35,20 +36,20 @@ function NozzleRow({ printerId, label, diameter, based, sizes, disabled, grid }:
   };
   const pick = (value: string) => {
     if (value === OTHER) { m.send({ type: 'OTHER', text: String(diameter) }); return; }
-    if (Number(value) !== diameter) run(() => switchNozzle(printerId, Number(value)));
+    if (Number(value) !== diameter) run(() => switchNozzle(printerId, Number(value), extruder));
   };
   const typed = Number(snap.context.text), valid = typed >= 0.1 && typed <= 2;
   const control = snap.value === 'entering'
     ? <span className="nozzle-other">
         <input className="text" type="number" min={0.1} max={2} step={0.05} aria-label={`${label} diameter in mm`} value={snap.context.text} autoFocus
           onChange={(e) => m.send({ type: 'TYPE', text: e.target.value })}
-          onKeyDown={(e) => { if (e.key === 'Enter' && valid) run(() => setNozzleDiameter(printerId, typed)); else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); m.send({ type: 'CANCEL' }); } }}/>
+          onKeyDown={(e) => { if (e.key === 'Enter' && valid) run(() => setNozzleDiameter(printerId, typed, extruder)); else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); m.send({ type: 'CANCEL' }); } }}/>
         <span className="opt-unit">mm</span>
-        <button type="button" className="btn primary" disabled={!valid} onClick={() => run(() => setNozzleDiameter(printerId, typed))}>Apply</button>
+        <button type="button" className="btn primary" disabled={!valid} onClick={() => run(() => setNozzleDiameter(printerId, typed, extruder))}>Apply</button>
         <button type="button" className="btn" onClick={() => m.send({ type: 'CANCEL' })}>Cancel</button>
       </span>
     : <Dropdown className="combo two-line" aria-label={`${label} size`} disabled={disabled || saving} value={String(diameter)}
-        options={[...sizes.map((s) => ({ value: String(s), label: mm(s) })), ...(own ? [{ value: String(diameter), label: mm(diameter), sub: `based on ${mm(based)}` }] : []), { value: OTHER, label: 'Other size…' }]}
+        options={[...sizes.map((s) => ({ value: String(s), label: mm(s) })), ...(own ? [{ value: String(diameter), label: mm(diameter), sub: Number.isFinite(based) ? `based on ${mm(based)}` : 'custom' }] : []), { value: OTHER, label: 'Other size…' }]}
         onValueChange={pick}/>;
   return <div className={grid ? 'opt-line' : 'nozzle-row'}><span className="opt-label">{label}</span><span className="opt-field">{control}</span></div>;
 }
