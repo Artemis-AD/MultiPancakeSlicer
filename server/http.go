@@ -195,21 +195,17 @@ func pageBase(p string) string {
 	if strings.HasSuffix(p, "/") && clean != "/" {
 		clean += "/"
 	}
-	return strings.Repeat("../", strings.Count(clean, "/")-1)
+	if depth := strings.Count(clean, "/") - 1; depth > 0 {
+		return strings.Repeat("../", depth)
+	}
+	return "./"
 }
 
 func (s *Server) indexPage(r *http.Request, page []byte) []byte {
-	script, base := s.bootScript(r), pageBase(r.URL.EscapedPath())
-	if script == nil && base == "" {
-		return nil
-	}
-	if script != nil {
+	if script := s.bootScript(r); script != nil {
 		page = withBoot(page, script)
 	}
-	if base != "" {
-		page = bytes.Replace(page, []byte("<head>"), []byte(`<head><base href="`+base+`">`), 1)
-	}
-	return page
+	return bytes.Replace(page, []byte("<head>"), []byte(`<head><base href="`+pageBase(r.URL.EscapedPath())+`">`), 1)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
