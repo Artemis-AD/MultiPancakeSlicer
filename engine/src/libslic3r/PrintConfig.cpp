@@ -6777,8 +6777,8 @@ void PrintConfigDef::init_fff_params()
     def->label = L("Wave overhangs");
     def->category = L("Strength");
     def->tooltip = L("Print overhangs too steep for flat layers as rings that grow outward from the supported edge, each "
-                     "anchored to the one before, so 90° ledges print without support. Applies when non-planar mode is not "
-                     "off; where non-planar Auto bends a curved overhang skin under a ledge, that skin prints instead. "
+                     "anchored to the one before, so 90° ledges print without support. Applies in every non-planar mode except "
+                     "Smooth morph; where non-planar Auto bends a curved overhang skin under a ledge, that skin prints instead. "
                      "With supports on, support only fills what the waves leave uncovered.");
     def->mode = comSimple;
     def->set_default_value(new ConfigOptionBool(true));

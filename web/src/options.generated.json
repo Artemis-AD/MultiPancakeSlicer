@@ -11271,7 +11271,7 @@
     "type": "Bool",
     "label": "Wave overhangs",
     "full_label": "",
-    "tooltip": "Print overhangs too steep for flat layers as rings that grow outward from the supported edge, each anchored to the one before, so 90° ledges print without support. Applies when non-planar mode is not off; where non-planar Auto bends a curved overhang skin under a ledge, that skin prints instead. With supports on, support only fills what the waves leave uncovered.",
+    "tooltip": "Print overhangs too steep for flat layers as rings that grow outward from the supported edge, each anchored to the one before, so 90° ledges print without support. Applies in every non-planar mode except Smooth morph; where non-planar Auto bends a curved overhang skin under a ledge, that skin prints instead. With supports on, support only fills what the waves leave uncovered.",
     "category": "Strength",
     "sidetext": "",
     "enum_values": [],
