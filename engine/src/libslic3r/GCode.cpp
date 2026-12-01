@@ -5729,6 +5729,7 @@ LayerResult GCode::process_belt_brim_layer(
         config.set_key_value("layer_num",   new ConfigOptionInt(m_layer_index));
         config.set_key_value("layer_z",     new ConfigOptionFloat(print_z));
         config.set_key_value("max_layer_z", new ConfigOptionFloat(m_max_layer_z));
+        this->add_layer_change_values(print, config, layer_tools.has_wipe_tower && m_wipe_tower);
         gcode += this->placeholder_parser_process("layer_change_gcode",
             print.config().layer_change_gcode.value, m_writer.filament()->id(), &config) + "\n";
     }
@@ -6047,6 +6048,7 @@ LayerResult GCode::process_layer(
         }
     }
 
+    m_farthest_point_timelapse.most_used_extruder = most_used_extruder;
     if (object_layer == nullptr && support_layer == nullptr &&
         std::any_of(layers.begin(), layers.end(),
                     [](const LayerToPrint &l) { return l.belt_brim_band != nullptr; }))
@@ -6128,7 +6130,6 @@ LayerResult GCode::process_layer(
     m_farthest_point_timelapse.enabled = m_config.farthest_point_timelapse.value
         && m_config.timelapse_type.value == TimelapseType::tlTraditional
         && printer_structure != PrinterStructure::psI3;
-    m_farthest_point_timelapse.most_used_extruder = most_used_extruder;
     m_farthest_point_timelapse.inserted_this_layer = false;
 
     bool need_insert_timelapse_gcode_for_traditional = false;
@@ -6164,32 +6165,9 @@ LayerResult GCode::process_layer(
 
     if (!m_config.layer_change_gcode.value.empty()) {
         DynamicConfig config;
-        config.set_key_value("most_used_physical_extruder_id", new ConfigOptionInt(m_config.physical_extruder_map.get_at(most_used_extruder)));
         config.set_key_value("layer_num", new ConfigOptionInt(m_layer_index));
         config.set_key_value("layer_z",   new ConfigOptionFloat(print_z));
-        {
-            const int  cur_filament_id = (int) m_writer.filament()->id();
-            const auto group_result    = m_print->get_layered_nozzle_group_result();
-            config.set_key_value("current_filament_id", new ConfigOptionInt(cur_filament_id));
-            config.set_key_value("current_nozzle_id", new ConfigOptionInt(
-                nozzle_id_for_gcode_placeholder(group_result, cur_filament_id, (int) m_writer.filament()->extruder_id(), m_layer_index)));
-        }
-
-        PrintStatistics curr_print_statistics;
-        for (const Extruder &extruder : m_writer.extruders()) {
-            double extruded_volume = extruder.extruded_volume() + (has_wipe_tower ? print.wipe_tower_data().used_filament[extruder.id()] * 2.4052f : 0.f);
-            double filament_weight = extruded_volume * extruder.filament_density() * 0.001;
-            if (filament_weight > 0.)
-                curr_print_statistics.total_weight += filament_weight;
-        }
-        double curr_y_acceleration_limit = -1, curr_accumulated_mass = -1;
-        mass_load_limited_machine_acceleration(curr_print_statistics, print, curr_y_acceleration_limit, curr_accumulated_mass);
-        double curr_layer_mass = curr_print_statistics.total_weight - m_last_layer_accumulated_mass;
-        if (curr_layer_mass <= EPSILON) curr_layer_mass = 0.0;
-        m_last_layer_accumulated_mass = curr_print_statistics.total_weight;
-        config.set_key_value("curr_y_acceleration_limit", new ConfigOptionFloat(curr_y_acceleration_limit));
-        config.set_key_value("curr_accumulated_mass", new ConfigOptionFloat(curr_accumulated_mass));
-        config.set_key_value("curr_layer_mass", new ConfigOptionFloat(curr_layer_mass));
+        this->add_layer_change_values(print, config, has_wipe_tower);
 
         gcode += this->placeholder_parser_process("layer_change_gcode",
             print.config().layer_change_gcode.value, m_writer.filament()->id(), &config)
@@ -9281,6 +9259,32 @@ static bool macro_moves_head(const std::string &gcode)
     return false;
 }
 
+void GCode::add_layer_change_values(const Print &print, DynamicConfig &config, bool has_wipe_tower)
+{
+    config.set_key_value("most_used_physical_extruder_id", new ConfigOptionInt(m_config.physical_extruder_map.get_at(m_farthest_point_timelapse.most_used_extruder)));
+    const int  cur_filament_id = (int) m_writer.filament()->id();
+    const auto group_result    = print.get_layered_nozzle_group_result();
+    config.set_key_value("current_filament_id", new ConfigOptionInt(cur_filament_id));
+    config.set_key_value("current_nozzle_id", new ConfigOptionInt(
+        nozzle_id_for_gcode_placeholder(group_result, cur_filament_id, (int) m_writer.filament()->extruder_id(), m_layer_index)));
+
+    PrintStatistics curr_print_statistics;
+    for (const Extruder &extruder : m_writer.extruders()) {
+        double extruded_volume = extruder.extruded_volume() + (has_wipe_tower ? print.wipe_tower_data().used_filament[extruder.id()] * 2.4052f : 0.f);
+        double filament_weight = extruded_volume * extruder.filament_density() * 0.001;
+        if (filament_weight > 0.)
+            curr_print_statistics.total_weight += filament_weight;
+    }
+    double curr_y_acceleration_limit = -1, curr_accumulated_mass = -1;
+    mass_load_limited_machine_acceleration(curr_print_statistics, print, curr_y_acceleration_limit, curr_accumulated_mass);
+    double curr_layer_mass = curr_print_statistics.total_weight - m_last_layer_accumulated_mass;
+    if (curr_layer_mass <= EPSILON) curr_layer_mass = 0.0;
+    m_last_layer_accumulated_mass = curr_print_statistics.total_weight;
+    config.set_key_value("curr_y_acceleration_limit", new ConfigOptionFloat(curr_y_acceleration_limit));
+    config.set_key_value("curr_accumulated_mass", new ConfigOptionFloat(curr_accumulated_mass));
+    config.set_key_value("curr_layer_mass", new ConfigOptionFloat(curr_layer_mass));
+}
+
 std::string GCode::curved_level_marker(const Print &print, double z)
 {
     std::string gcode;
@@ -9297,8 +9301,15 @@ std::string GCode::curved_level_marker(const Print &print, double z)
         config.set_key_value("layer_num",   new ConfigOptionInt(layer_num));
         config.set_key_value("layer_z",     new ConfigOptionFloat(z));
         config.set_key_value("max_layer_z", new ConfigOptionFloat(m_max_layer_z));
+        const double prev_mass = m_last_layer_accumulated_mass;
+        if (std::string(key) == "layer_change_gcode")
+            this->add_layer_change_values(print, config, m_wipe_tower && print.has_wipe_tower());
         std::string out = this->placeholder_parser_process(key, templ, m_writer.filament()->id(), &config) + "\n";
-        return macro_moves_head(out) ? std::string() : out;
+        if (macro_moves_head(out)) {
+            m_last_layer_accumulated_mass = prev_mass;
+            return std::string();
+        }
+        return out;
     };
     gcode += macro("before_layer_change_gcode", print.config().before_layer_change_gcode.value, m_layer_index + 1);
     gcode += m_writer.update_progress(++ m_layer_index, m_layer_count);
