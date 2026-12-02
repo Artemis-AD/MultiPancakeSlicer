@@ -1,6 +1,6 @@
 import { openUrlImport } from '../url-import';
 import { addInstance, arrangeAll, fillBed, openFileDialog, removeInstance, setInstanceCount, toolbarOperation } from '../actions';
-import { canDrop, canPaste, centreSelection, copySelection, dropSelection, mirrorSelection, pasteClipboard, selectAll, setFilament, startRename } from '../edit';
+import { canDrop, canPaste, centreSelection, copySelection, dropSelection, mirrorSelection, pasteClipboard, selectAll, setFilaments, startRename } from '../edit';
 import { changeVolumeType, deleteAll, deleteVolume, effectiveConfig, getState, removeSelected, selectedObjectIds, setState, togglePrintable, updateObject, updateVolume, useStore, VOLUME_ORDER, type PlateObject, type State } from '../state/store';
 import { addPrimitive, addPrimitiveObject, loadVolume, SEAM_MODES, SHAPES, TYPE_LABEL, VOLUME_MENU } from '../plater/volumes';
 import { ActionMenu, type MenuEntry as Item } from './Menu';
@@ -24,6 +24,7 @@ export default function ContextMenu() {
   const all = !!s.selected?.all;
   const ids = all ? selectedObjectIds(s) : [];
   const editable = !!o && !o.project?.placeholder;
+  const filamentTargets = all ? s.objects.filter((x) => ids.includes(x.id)) : o ? [o] : [];
   const finsReason = o && !all ? supportFinsEligibility(s, o) : null;
   const hasFins = !!o?.volumes?.some((v) => v.supportFins);
   const printable = (o?.instances.find((i) => menu.instance === undefined || i.id === menu.instance) ?? o?.instances[0])?.printable !== false;
@@ -108,8 +109,9 @@ export default function ContextMenu() {
     { label: 'Delete', shortcut: 'Del', action: removeSelected, tip: 'Delete the selected object' },
     'sep',
     ...addVolumes,
-    ...(all ? [] : [{ label: 'Change Filament', sub: slotsOf(s).map((slot) => (
-      { label: slot.name, icon: <SlotChip n={slot.n} colour={slot.colour} />, role: 'menuitemradio' as const, checked: (o.extruder || 1) === slot.n, action: () => setFilament(o.id, slot.n) })) }]),
+    { label: 'Change Filament', sub: slotsOf(s).map((slot) => (
+      { label: slot.name, icon: <SlotChip n={slot.n} colour={slot.colour} />, role: 'menuitemradio' as const,
+        checked: filamentTargets.every((x) => (x.extruder || 1) === slot.n), action: () => setFilaments(filamentTargets.map((x) => x.id), slot.n) })) },
     ...(all ? [] : flushOptions(s, o)),
     { label: 'Printable', shortcut: 'V', checked: printable, action: () => togglePrintable(o.id, menu.instance) },
     { label: 'Edit in Parameter Table', action: () => setState({ appDialog: 'objectTable' }), tip: 'Edit print parameters for a single object' },
