@@ -132,7 +132,7 @@ export function followJob(api: Api, tracked: TrackedJob, options: {
 } = {}) {
   const m = options.machine ?? createJob();
   let streamTimer: ReturnType<typeof setTimeout> | undefined;
-  let retrying = false;
+  let retrying = false, misses = 0;
   let ctl = new AbortController(), timer: ReturnType<typeof setTimeout> | undefined, current = tracked, stopped = false, last = options.seq ?? -1;
   m.send({ type: 'TRACK', job: current, seq: last });
   const alive = () => !stopped && !ctl.signal.aborted;
@@ -159,10 +159,10 @@ export function followJob(api: Api, tracked: TrackedJob, options: {
   const poll = async () => {
     if (!alive()) return;
     const owner = ctl;
-    try { await status(); } catch {
-      if (owner === ctl && alive()) { m.send({ type: 'DISCONNECT', id: current.id }); options.failed?.('Connection dropped—click Retry to reconnect.'); ctl.abort(); }
+    try { await status(); misses = 0; } catch {
+      if (owner === ctl && alive() && ++misses > 2) { m.send({ type: 'DISCONNECT', id: current.id }); options.failed?.('Connection dropped—click Retry to reconnect.'); ctl.abort(); }
     }
-    if (owner === ctl && alive()) timer = setTimeout(() => void poll(), 5000);
+    if (owner === ctl && alive()) timer = setTimeout(() => void poll(), misses ? 2000 : 5000);
   };
   const stream = async () => {
     const id = current.id, owner = ctl;
@@ -188,6 +188,7 @@ export function followJob(api: Api, tracked: TrackedJob, options: {
   };
   const connect = async () => {
     const owner = ctl;
+    misses = 0;
     try { await status(); } catch {
       if (owner === ctl && alive()) { m.send({ type: 'DISCONNECT', id: current.id }); options.failed?.('Connection dropped—click Retry to reconnect.'); ctl.abort(); }
     }
