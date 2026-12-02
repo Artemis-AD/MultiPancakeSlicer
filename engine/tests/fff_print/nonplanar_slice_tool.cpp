@@ -2821,14 +2821,35 @@ void arrange_only(const Args &args, Model &model, const DynamicPrintConfig &conf
         for (const arrangement::ArrangePolygon &item : items)
             max_relief = std::max(max_relief, item.nonplanar_relief);
         const std::vector<Nonplanar::LowBox> boxes = Nonplanar::low_boxes(head, head.contact_tolerance, std::numeric_limits<double>::infinity());
-        std::vector<const arrangement::ArrangePolygon *> placed;
-        for (const arrangement::ArrangePolygons *list : { &items, &fixed })
-            for (const arrangement::ArrangePolygon &item : *list)
-                if (item.bed_idx >= 0)
-                    placed.push_back(&item);
+        struct Placed { const arrangement::ArrangePolygon *item; int index; };
+        struct Gap { double apart, need; };
+        std::vector<Placed> placed;
+        for (size_t idx = 0; idx < items.size(); ++idx)
+            if (items[idx].bed_idx >= 0)
+                placed.push_back({ &items[idx], int(idx) });
+        for (const arrangement::ArrangePolygon &item : fixed)
+            if (item.bed_idx >= 0)
+                placed.push_back({ &item, -1 });
+        auto widen = [&boxes](const BoundingBoxf &source, const BoundingBoxf &neighbor, double max_floor, Gap &worst) {
+            for (const Nonplanar::LowBox &box : boxes) {
+                if (box.floor >= max_floor)
+                    continue;
+                Gap best{ 0., std::numeric_limits<double>::infinity() };
+                for (int axis = 0; axis < 2; ++axis) {
+                    if (axis == 0 ? box.infinite_x : box.infinite_y)
+                        continue;
+                    const Gap sides[] = { { neighbor.min[axis] - source.max[axis], box.max[axis] }, { source.min[axis] - neighbor.max[axis], -box.min[axis] } };
+                    for (const Gap &side : sides)
+                        if (side.need - side.apart < best.need - best.apart)
+                            best = side;
+                }
+                if (best.need - best.apart > worst.need - worst.apart)
+                    worst = best;
+            }
+        };
         for (size_t i = 0; i < placed.size(); ++i)
             for (size_t j = i + 1; j < placed.size(); ++j) {
-                const arrangement::ArrangePolygon &a = *placed[i], &b = *placed[j];
+                const arrangement::ArrangePolygon &a = *placed[i].item, &b = *placed[j].item;
                 if (a.bed_idx != b.bed_idx || (a.nonplanar_relief <= 0. && b.nonplanar_relief <= 0.))
                     continue;
                 const BoundingBox a_scaled = get_extents(a.transformed_poly()), b_scaled = get_extents(b.transformed_poly());
@@ -2838,12 +2859,20 @@ void arrange_only(const Args &args, Model &model, const DynamicPrintConfig &conf
                 if (!a_into_b && !b_into_a)
                     continue;
                 const bool capped = a.nonplanar_inflation_capped || b.nonplanar_inflation_capped;
+                Gap gap{ 0., 0. };
+                if (a_into_b)
+                    widen(a_box, b_box, b.occupied_top_z - a.nonplanar_start_z, gap);
+                if (b_into_a)
+                    widen(b_box, a_box, a.occupied_top_z - b.nonplanar_start_z, gap);
+                const double apart = std::max(0., gap.apart);
                 std::ostringstream message;
-                message << "Head-clearance preflight: " << a.name << " [#" << a.itemid << "] and " << b.name << " [#" << b.itemid
-                        << "] on plate " << a.bed_idx + 1 << " may be too close for " << head.id << " (curved relief " << std::setprecision(3)
-                        << a.nonplanar_relief << " / " << b.nonplanar_relief << " mm" << (capped ? "; inflation capped" : "") << ").";
+                message << std::fixed << std::setprecision(1) << "Toolhead clearance: " << a.name << " and " << b.name;
+                if (std::isfinite(gap.need))
+                    message << " are " << apart << " mm apart (need " << apart + gap.need - gap.apart << " mm for non-planar).";
+                else
+                    message << " cannot share a plate with non-planar.";
                 warnings.push_back({ { "code", "nonplanar_head_clearance" }, { "plate", a.bed_idx + 1 }, { "objects", { a.name, b.name } },
-                                     { "items", { a.itemid, b.itemid } }, { "capped", capped }, { "message", message.str() } });
+                                     { "items", { placed[i].index, placed[j].index } }, { "capped", capped }, { "message", message.str() } });
             }
         clearance_info = { { "head", head.id }, { "collision_tolerance", head.contact_tolerance },
                            { "ignore_duct", printer.nonplanar_ignore_duct.value }, { "max_relief", max_relief }, { "conflicts", warnings.size() } };
@@ -2853,8 +2882,9 @@ void arrange_only(const Args &args, Model &model, const DynamicPrintConfig &conf
     int plates = 0, unplaced = 0;
     for (size_t o = 0; o < model.objects.size(); ++o)
         out["objects"].push_back({ { "index", o }, { "name", model.objects[o]->name }, { "instances", nlohmann::json::array() } });
-    for (const arrangement::ArrangePolygon &item : items) {
-        ModelInstance *instance = instances[size_t(item.itemid)];
+    for (size_t idx = 0; idx < items.size(); ++idx) {
+        const arrangement::ArrangePolygon &item = items[idx];
+        ModelInstance *instance = instances[idx];
         ModelObject   *object   = instance->get_object();
         const size_t   o = std::find(model.objects.begin(), model.objects.end(), object) - model.objects.begin();
         const size_t   i = std::find(object->instances.begin(), object->instances.end(), instance) - object->instances.begin();
