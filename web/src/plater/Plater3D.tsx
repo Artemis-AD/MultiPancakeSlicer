@@ -25,6 +25,7 @@ import { canAddPlate, moveToPlate, selectPlate } from './plates';
 import { filamentColor } from './filamentColor';
 import { hoverLink, setHoverLink, subscribeHoverLink } from './hoverLink';
 import { bedKey as bedCacheKey, buildBed, sceneColors, showBedFor } from './Bed';
+import { outOfReach } from './nozzleReach';
 import { subscribeTheme } from '../theme';
 import { pixelRatio, watchPixelRatio } from './pixelRatio';
 import { raycastBvh, type Bvh } from './bvh';
@@ -521,6 +522,7 @@ void main() {
       views.setBounds(bounds);
       const seen = new Set<number>();
       outside = outsideBed(s.objects, area, height);
+      for (const id of outOfReach(s).keys()) outside.add(id);
       for (const o of s.objects) {
         for (const inst of o.instances) {
           seen.add(inst.id);

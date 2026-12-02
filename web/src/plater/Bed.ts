@@ -4,6 +4,7 @@ import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import type { PrinterPreset } from '../state/store';
 import { bedAsset } from './bed-assets';
 import { bedBounds, parsePoints } from './geometry';
+import { nozzleAreas, nozzleStrips } from './nozzleReach';
 import { isDark } from '../theme';
 
 const token = (name: string, fallback: number) => { const v = parseInt(getComputedStyle(document.documentElement).getPropertyValue(name).trim().slice(1), 16); return Number.isNaN(v) ? fallback : v; };
@@ -13,7 +14,7 @@ export const sceneColors = () => {
 };
 
 export const bedKey = (machine: PrinterPreset | undefined) =>
-  `${machine?.name}|${machine?.config.printable_area}|${machine?.config.bed_custom_texture}|${machine?.config.bed_custom_model}|${isDark()}`;
+  `${machine?.name}|${machine?.config.printable_area}|${machine?.config.extruder_printable_area}|${machine?.config.bed_custom_texture}|${machine?.config.bed_custom_model}|${isDark()}`;
 
 export function showBedFor(bed: THREE.Object3D | null | undefined, camera: THREE.Camera, gridlines = true) {
   if (!bed) return;
@@ -106,6 +107,27 @@ export function buildBed(machine: PrinterPreset | undefined, onReady: () => void
     new THREE.LineBasicMaterial({ color: colors.outline }),
   );
   group.add(outline);
+
+  const strips = nozzleStrips(pts, nozzleAreas(machine?.config));
+  if (strips.length) {
+    const fill: number[] = [], hatch: number[] = [], step = 10;
+    for (const { x0, y0, x1, y1 } of strips) {
+      fill.push(x0, y0, 0.015, x1, y0, 0.015, x1, y1, 0.015, x0, y0, 0.015, x1, y1, 0.015, x0, y1, 0.015);
+      hatch.push(x0, y0, 0.025, x1, y0, 0.025, x1, y0, 0.025, x1, y1, 0.025, x1, y1, 0.025, x0, y1, 0.025, x0, y1, 0.025, x0, y0, 0.025);
+      for (let c = Math.ceil((y0 - x1) / step) * step; c < y1 - x0; c += step) {
+        const a = Math.max(x0, y0 - c), b = Math.min(x1, y1 - c);
+        if (b > a) hatch.push(a, a + c, 0.025, b, b + c, 0.025);
+      }
+    }
+    const fillGeo = new THREE.BufferGeometry();
+    fillGeo.setAttribute('position', new THREE.Float32BufferAttribute(fill, 3));
+    const band = new THREE.Mesh(fillGeo, new THREE.MeshBasicMaterial({ color: colors.outline, transparent: true, opacity: 0.1, depthWrite: false }));
+    band.userData.solid = true;
+    group.add(band);
+    const hatchGeo = new THREE.BufferGeometry();
+    hatchGeo.setAttribute('position', new THREE.Float32BufferAttribute(hatch, 3));
+    group.add(new THREE.LineSegments(hatchGeo, new THREE.LineBasicMaterial({ color: colors.outline, transparent: true, opacity: 0.4 })));
+  }
 
   const vendor = machine?.vendor ?? '';
   const customModel = String(machine?.config.bed_custom_model ?? '');
