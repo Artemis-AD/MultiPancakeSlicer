@@ -27,8 +27,7 @@ bool enabled(const PrintRegionConfig &region, const PrintObject &object)
 {
     const NonplanarMode mode = object.requested_nonplanar_mode();
     const NonplanarMode resolved = object.config().nonplanar_mode.value;
-    return region.wave_overhangs.value && mode != NonplanarMode::Off &&
-           mode != NonplanarMode::SmoothMorph && resolved != NonplanarMode::SmoothMorph;
+    return region.wave_overhangs.value && mode != NonplanarMode::SmoothMorph && resolved != NonplanarMode::SmoothMorph;
 }
 
 namespace detail {
