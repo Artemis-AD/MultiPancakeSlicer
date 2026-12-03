@@ -627,6 +627,8 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case !calibKinds[kind]:
 			fail(w, 400, "unrecognized_calibration_test_type")
+		case params != "" && strings.HasPrefix(kind, "nonplanar-"):
+			fail(w, 400, "http_invalid", "Calibration parameters require a classic calibration test.")
 		case !calibParams.MatchString(params):
 			fail(w, 400, "calib_params_must_key")
 		case !calibHead.MatchString(r.FormValue("calib_head")):
