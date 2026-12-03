@@ -1,9 +1,8 @@
 import { appUrl } from '../app-url';
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { SEP } from '../separator';
 import { openLibrary } from '../navigation';
-import { useStore, getState } from '../state/store';
-import { profileInfo } from '../profiles/view';
+import { useStore } from '../state/store';
 import { printerCover } from '../profiles/metadata';
 import { confirmDialog } from '../components/Ask';
 import { Check } from '../components/Check';
@@ -11,12 +10,9 @@ import { NumberBox } from '../components/Field';
 import { Range } from '../components/Range';
 import { Segmented } from '../components/kit';
 import { responseError } from '../api/access';
-import { controlPrinter, deviceWebUi, presenceStatus, statusLine, type PrinterConnection, type PrinterStatus, type StatusTone, type Tray } from './connections';
+import { controlPrinter, deviceWebUi, presenceStatus, statusLine, type PrinterConnection, type PrinterStatus, type StatusTone } from './connections';
 import { printerCapabilities } from './capabilities';
 import { DeviceCamera } from './DeviceCamera';
-import { materialNote, reportText, slotOf, useFilamentType, usePrinterSlots, type SlotReport } from './slots';
-import { FilamentColourMenu } from '../profiles/FilamentColourMenu';
-import { trayCode } from '../multinozzle/ams';
 import { Dropdown } from '../components/Dropdown';
 import { Skeleton } from '../components/Skeleton';
 import { outcomeLabel, outcomeTone } from './sendOutcome';
@@ -24,9 +20,8 @@ import type { Transfer } from '../flow/transfer';
 import { useDeviceControl, type DeviceCommand } from './device-controls';
 import './printers.css';
 import './device.css';
-import { pickSlotFilament, reportedUnits, setupOf } from './device-slots';
-import { NozzlesCard, SlotsCard } from './DeviceSlots';
-import { feedOf } from './feeds';
+import { SlotsCard } from './DeviceSlots';
+import { AmsCard, AmsSkeleton } from './DeviceAmsStrip';
 import { RecordProblem } from '../profiles/RecordProblem';
 
 function Card({ title, action, className = '', children }: { title: string; action?: ReactNode; className?: string; children: ReactNode }) {
@@ -69,27 +64,6 @@ const when = (date: string) => {
 const jobName = (file: string) => file.replace(/\.gcode(\.3mf)?$/i, '').replace(/\.3mf$/i, '');
 const SPEEDS = [{ id: '1', label: 'Silent' }, { id: '2', label: 'Standard' }, { id: '3', label: 'Sport' }, { id: '4', label: 'Ludicrous' }] as const;
 type History = Transfer;
-
-function Spool({ printer, tray, trays, report, chosen, choices, busy, choose, swatch }: { printer: string; tray: Tray; trays: readonly Tray[];
-  report?: SlotReport; chosen: string; choices: { key: string; name: string; type: string }[]; busy: boolean; choose(filament: string): void;
-   swatch?: { printer: string; slot: number } }) {
-  const colour = /^#[0-9a-f]{6}$/i.test(tray.color) ? tray.color : undefined;
-  const remaining = tray.type && tray.remaining != null && tray.remaining >= 0 ? Math.min(100, tray.remaining) : undefined;
-  const where = trayCode(tray, trays);
-  const mine = choices.find((c) => c.key === chosen), mineType = useFilamentType(printer, chosen, tray.extruder ?? 0), note = mine ? materialNote(tray.type, mine.name, mineType) : null, earlier = !chosen && report?.earlier ? choices.find((c) => c.key === report.earlier) : undefined;
-  return <div className="device-spool" data-active={tray.active || undefined} aria-label={`${where}, ${tray.type || 'empty'}${tray.active ? ', in use' : ''}`}>
-    {swatch ? <span className="device-spool-swatch"><FilamentColourMenu printer={swatch.printer} slot={swatch.slot}/></span>
-      : <span className="device-spool-disc" style={{ backgroundColor: tray.type ? colour : undefined }} data-empty={!tray.type || undefined} aria-hidden="true" />}
-    <span className="device-spool-text">
-      <Dropdown className="combo device-spool-pick" value={chosen} placeholder="Pick a filament…" disabled={busy} aria-label={`Your filament in ${where}`}
-        options={[{ value: '', label: 'Pick a filament…' }, ...choices.map((c) => ({ value: c.key, label: c.name, search: `${c.name} ${c.type}` }))]}
-        onValueChange={(next) => next !== chosen && choose(next)} />
-      <span className="device-spool-report">{reportText(report ?? { tray: { type: tray.type, colour: tray.color, name: '', filament_id: '' }, remaining: remaining ?? null })}{tray.active && <span className="status-text" data-tone="printing">, in use</span>}</span>
-      {earlier && <button type="button" className="link device-spool-earlier" disabled={busy} onClick={() => choose(earlier.key)}>Your earlier choice: {earlier.name}</button>}
-      {note && <span className="device-spool-why" role="note">{note}</span>}</span>
-    {remaining != null && <progress aria-label={`${where} remaining`} max="100" value={remaining} />}
-  </div>;
-}
 
 function jobEnd(st: PrinterStatus | undefined): { label: string; tone?: StatusTone; reason?: string } {
   if (!st?.online) return { label: statusLine(st) || 'Connecting…', tone: 'offline' };
@@ -195,17 +169,7 @@ function DevicePanel({ connection, model, cover, status, live }: { connection: P
   const lightCtl = useDeviceControl(connection.printer, { control: 'light' }, (bambu || elegoo) && status?.light != null ? Number(status.light) : undefined);
   const speedCtl = useDeviceControl(connection.printer, { control: 'speed' }, bambu ? status?.speed_mode : undefined);
   const light = lightCtl.value === undefined ? undefined : lightCtl.value === 1, speed = speedCtl.value;
-  const trays = status?.trays ?? [], units = new Map<number, Tray[]>();
-  const reports = usePrinterSlots(bambu ? connection.printer : undefined);
-  const stored = useStore((s) => setupOf(s, connection.printer));
-  const reportOf = (t: Tray) => reports.slots?.slots.find((x) => x.slot === slotOf(t));
-  const chosenOf = (t: Tray) => stored?.slots.find((x) => x.tray === slotOf(t))?.filament ?? '';
-  const swatchOf = (t: Tray) => { const slot = stored?.slots.findIndex((x) => x.tray === slotOf(t)) ?? -1; return slot >= 0 ? { printer: connection.printer, slot } : undefined; };
-  const filaments = useStore((s) => s.records.filaments), reads = useStore((s) => s.catalogReads);
-  const choices = useMemo(() => filaments.filter((f) => !f.archived).map((f) => ({ key: f.id, name: f.name, type: profileInfo(getState(), 'filament', f.id).entry?.type ?? '' })).sort((a, b) => a.name.localeCompare(b.name)), [filaments, reads]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [choosing, setChoosing] = useState(false);
-  const choose = (t: Tray) => (filament: string) => { setChoosing(true); act(() => pickSlotFilament(connection.printer, slotOf(t), filament, reportedUnits(trays, stored?.nozzles.length ?? 1), !!reportOf(t)?.spool)).finally(() => setChoosing(false)); };
-  for (const tray of trays.filter((t) => t.kind !== 'external')) units.set(tray.ams, [...(units.get(tray.ams) ?? []), tray]);
+  const trays = status?.trays ?? [];
   const lastJob = history.find((job) => job.state === 'done' && job.start);
   const runningId = canStop && status?.file ? history.find((job) => job.start && job.outcome === 'printing' && !job.job_end && job.filename === status.file)?.id : undefined;
   const filename = status?.file || (!canStop ? lastJob?.filename : undefined);
@@ -219,9 +183,7 @@ function DevicePanel({ connection, model, cover, status, live }: { connection: P
   const tone = !live ? 'offline' : canStop ? status?.state === 'busy' ? undefined : 'printing' : end.tone;
   const moonraker = connection.kind === 'moonraker', jobDuration = moonraker ? preciseDuration : duration;
   const progress = canStop ? status?.progress : status?.state === 'finished' && filename ? 1 : undefined;
-  const ams = bambu && trays.length > 0 && <Card title="AMS & filament" className="device-ams">{[...units].sort(([a], [b]) => a - b).map(([id, slots]) => <div className="device-ams-unit" key={id}>{units.size > 1 && <h3>AMS {id + 1}</h3>}<div className="device-slots">{slots.sort((a, b) => a.slot - b.slot).map((tray) => <Spool key={tray.id} printer={connection.printer} tray={tray} trays={trays} report={reportOf(tray)} chosen={chosenOf(tray)} swatch={swatchOf(tray)} choices={choices} busy={busy || choosing} choose={choose(tray)} />)}</div></div>)}
-          {trays.filter((t) => t.kind === 'external' && !(feedOf(model)?.external === 'exclusive' && units.size > 0)).map((tray) => <div className="device-external" key={tray.id}><Spool printer={connection.printer} tray={tray} trays={trays} report={reportOf(tray)} chosen={chosenOf(tray)} swatch={swatchOf(tray)} choices={choices} busy={busy || choosing} choose={choose(tray)} /></div>)}
-        </Card>;
+  const ams = bambu && trays.length > 0 && <AmsCard printer={connection.printer} model={model} trays={trays} busy={busy} act={act} />;
   const temperatures = !!(status?.nozzle || status?.nozzle_temps?.length || status?.bed || (capabilities.chamber && status?.chamber));
   const webUi = deviceWebUi(connection), [mode, setMode] = useState(() => deviceModes.get(connection.printer) ?? 'overview');
   const web = !!webUi && mode === 'web';
@@ -231,8 +193,7 @@ function DevicePanel({ connection, model, cover, status, live }: { connection: P
   if (web) return <article className="device-panel" data-mode="web" aria-label={connection.name}>{switcher}<DeviceWebUi key={JSON.stringify([webUi, webApi])} url={webUi} api={webApi} name={connection.name} /></article>;
   const waiting = status === undefined;
   const skelRows = (labels: string[]) => labels.map((label) => <div key={label} className="device-row"><span className="device-row-label">{label}</span><span className="device-row-value"><Skeleton width={150} height={12}/></span></div>);
-  const amsSkeleton = bambu && waiting && <Card title="AMS & filament" className="device-ams"><div className="device-slots" role="status" aria-busy="true" aria-label="Checking the AMS…">
-    {[0, 1, 2, 3].map((i) => <div key={i} className="device-spool"><Skeleton block width={24} height={24} style={{ borderRadius: '50%', marginTop: 2 }}/><span className="device-spool-text"><Skeleton width={48} height={10} style={{ margin: '3px 0' }}/><Skeleton block width="100%" height={28} style={{ margin: '4px 0' }}/></span></div>)}</div></Card>;
+  const amsSkeleton = bambu && waiting && <AmsSkeleton printer={connection.printer} />;
   const historySkeleton = !historyLoaded && <Card title="Recent jobs" className="device-recent"><ol className="device-history" role="status" aria-busy="true" aria-label="Fetching recent jobs…">
     {[0, 1, 2].map((i) => <li key={i}><strong><Skeleton width="40%" height={12}/></strong><time><Skeleton width={90} height={10}/></time><span><Skeleton width={56} height={10}/></span></li>)}</ol></Card>;
   return <article className="device-panel" aria-label={connection.name}>
@@ -242,7 +203,6 @@ function DevicePanel({ connection, model, cover, status, live }: { connection: P
     <div className="device-layout">
       <div className="device-left"><DeviceCamera printer={connection.printer} cover={cover} light={light} lightLabel={lightLabel} cameraLabel={capabilities.cameraLabel} busy={offline} onLight={() => lightCtl.commit(light ? 0 : 1)} />
         {ams || amsSkeleton || <SlotsCard printer={connection.printer} live={live}/>}
-        <NozzlesCard printer={connection.printer}/>
       </div>
       <div className="device-status">
         <section className="device-job" aria-label="Print job">
@@ -288,7 +248,6 @@ function OfflinePanel({ printer, name, cover }: { printer: string; name: string;
       <p className="device-offline-line"><span className="status-text" data-tone="offline">Not connected</span>{enabled ? <button type="button" className="btn-ghost device-connect" onClick={() => openConnection(printer)}>Connect</button>
         : <span className="device-network-off">Printer connections are switched off on this PancakeSlicer service right now.</span>}</p></div></header>
     <SlotsCard printer={printer} live={false}/>
-    <NozzlesCard printer={printer}/>
   </div>;
 }
 
