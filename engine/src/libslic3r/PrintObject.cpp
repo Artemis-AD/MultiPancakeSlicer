@@ -57,6 +57,7 @@
 #include "Nonplanar/ShellBase.hpp"
 #include "Nonplanar/SpiralTop.hpp"
 #include "MutablePolygon.hpp"
+#include "PerimeterGenerator.hpp"
 #include "PrintBase.hpp"
 #include "PrintConfig.hpp"
 #include "SLA/IndexedMesh.hpp"
@@ -1464,6 +1465,7 @@ void PrintObject::generate_support_material(bool with_belt_brim, const SupportNe
                                                            _u8L("overhang beyond planar's"),
                     std::max(residual, 0.), std::max(planar, 0.), m_field_floating_mm, m_planar_floating_mm));
         }
+        this->clear_tree_support_preview_cache();
         m_belt_brim_pending = true;
         if (with_belt_brim)
             this->generate_belt_brim();
@@ -2032,11 +2034,12 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "internal_solid_infill_speed"
             || opt_key == "top_surface_speed") {
             steps.emplace_back(posSupportMaterial);
-            if (opt_key == "brim_type") {
-                const auto* old_brim_type = old_config.option<ConfigOptionEnum<BrimType>>(opt_key);
-                const auto* new_brim_type = new_config.option<ConfigOptionEnum<BrimType>>(opt_key);
-                if (old_brim_type->value == btOuterOnly || new_brim_type->value == btOuterOnly ||
-                    old_brim_type->value == btLeadingEdgeOnly || new_brim_type->value == btLeadingEdgeOnly)
+            if (opt_key == "brim_type" || opt_key == "brim_width") {
+                auto outer_walls_first = [](const ConfigOptionResolver &config) {
+                    return brim_puts_outer_walls_first(config.option<ConfigOptionEnum<BrimType>>("brim_type")->value,
+                                                       config.option<ConfigOptionFloat>("brim_width")->value);
+                };
+                if (outer_walls_first(old_config) != outer_walls_first(new_config))
                     steps.emplace_back(posPerimeters);
             }
         } else if (
