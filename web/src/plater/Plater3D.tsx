@@ -24,7 +24,7 @@ import { gridOrigin, plateOffset, PlateGrid } from './plateGrid';
 import { canAddPlate, moveToPlate, selectPlate } from './plates';
 import { filamentColor } from './filamentColor';
 import { hoverLink, setHoverLink, subscribeHoverLink } from './hoverLink';
-import { bedKey as bedCacheKey, buildBed, sceneColors, showBedFor } from './Bed';
+import { bedKey as bedCacheKey, buildBed, sceneColors, showBedFor, type Bed } from './Bed';
 import { outOfReach } from './nozzleReach';
 import { subscribeTheme } from '../theme';
 import { pixelRatio, watchPixelRatio } from './pixelRatio';
@@ -183,7 +183,7 @@ export default function Plater3D() {
       render();
     });
 
-    let bed: THREE.Group | null = null;
+    let bed: Bed | null = null;
     let bedKey = '';
     let area: THREE.Vector2[] = [];
     let height = 250;
@@ -327,8 +327,9 @@ export default function Plater3D() {
       const key = bedCacheKey(m);
       if (key === bedKey) return;
       bedKey = key;
-      if (bed) scene.remove(bed);
-      bed = buildBed(m, render);
+      const next = buildBed(m, render);
+      bed?.dispose();
+      bed = next;
       scene.add(bed);
       area = parsePoints(m?.config.printable_area);
       height = Number(m?.config.printable_height);
@@ -1779,6 +1780,7 @@ void main() {
       measuring.dispose();
 
       selectionBounds.dispose();
+      bed?.dispose();
       for (const edges of outlineCache.values()) edges.dispose();
       document.removeEventListener('visibilitychange', redraw);
       renderer.dispose();
