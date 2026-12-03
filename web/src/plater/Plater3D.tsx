@@ -29,7 +29,7 @@ import { outOfReach } from './nozzleReach';
 import { subscribeTheme } from '../theme';
 import { pixelRatio, watchPixelRatio } from './pixelRatio';
 import { raycastBvh, type Bvh } from './bvh';
-import { drawn, instanceBox, instanceMatrix, outsideBed, parsePoints, requestDisplay, volumeWorld } from './geometry';
+import { drawn, instanceBox, instanceMatrix, outsideBed, paintShading, parsePoints, requestDisplay, volumeWorld } from './geometry';
 import { cutNormal, cutPoint, cutTarget, setCut } from './cut';
 import { setSlant, slantAngles, slantNormal, slantPoint, slantTarget } from './slant';
 import { CONNECTOR, connectorAt, connectorWorld, planeRotation, planeUV, SECTORS } from './cutJoints';
@@ -468,11 +468,11 @@ void main() {
       if (target === scene) {
         lights(camera);
         syncEdges(camera);
-        if (!isPaint(getState().gizmo))
-          for (const mesh of [...meshes.values(), ...volumeMeshes.values()]) {
-            const d = drawn(mesh.geometry), lod = moving ? d?.motion ?? d?.display : d?.display;
-            if (lod) { reduced.push([mesh, mesh.geometry]); mesh.geometry = lod; }
-          }
+        const painting = isPaint(getState().gizmo);
+        for (const mesh of [...meshes.values(), ...volumeMeshes.values()]) {
+          const d = drawn(mesh.geometry), lod = painting ? paintShading(mesh.geometry, render) : moving ? d?.motion ?? d?.display : d?.display;
+          if (lod) { reduced.push([mesh, mesh.geometry]); mesh.geometry = lod; }
+        }
       }
       try { drawScene(target, camera); }
       finally { for (const [mesh, geometry] of reduced) mesh.geometry = geometry; }

@@ -113,6 +113,24 @@ export function requestDisplay(geo: THREE.BufferGeometry, ready: () => void) {
   }, index ? [positions.buffer, index.buffer] : [positions.buffer]);
 }
 
+const paintShadingOf = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry | null>();
+export function paintShading(geo: THREE.BufferGeometry, ready: () => void): THREE.BufferGeometry | undefined {
+  const display = drawnOf.get(geo)?.display;
+  if (display && geo.index && display.index?.count === geo.index.count) return display;
+  if (paintShadingOf.has(geo)) return paintShadingOf.get(geo) ?? undefined;
+  const position = geo.attributes.position;
+  if (!position || position.itemSize !== 3) return undefined;
+  paintShadingOf.set(geo, null);
+  const positions = Float32Array.from(position.array as ArrayLike<number>);
+  const index = geo.index ? Uint32Array.from(geo.index.array as ArrayLike<number>) : null;
+  request({ type: 'display', positions, index }, (m) => {
+    if (m.type !== 'display') return;
+    paintShadingOf.set(geo, displayGeometry(geo, m.display));
+    ready();
+  }, index ? [positions.buffer, index.buffer] : [positions.buffer]);
+  return undefined;
+}
+
 let shellsChecked: ((geo: THREE.BufferGeometry) => void) | null = null;
 export const onShellsChecked = (f: (geo: THREE.BufferGeometry) => void) => void (shellsChecked = f);
 
