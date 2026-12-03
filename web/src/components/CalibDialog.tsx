@@ -50,7 +50,7 @@ const firmwareNote = (flavor: string) => flavor === 'marlin2' || flavor === 'mar
   : 'Heads up: make sure your printer\'s firmware supports the calibration option you choose here.';
 
 const MODELS: [string, string][] = [['0', 'Ringing Tower'], ['1', 'Fast Tower']];
-const range = (start: string, end: string, step: string, v: Values) => num(v[start]) > 0 && num(v[step]) >= 0 && num(v[end]) > num(v[start]) + num(v[step]);
+const range = (start: string, end: string, step: string, v: Values) => num(v[start]) > 0 && num(v[step]) > 0 && num(v[end]) >= num(v[start]) + num(v[step]);
 
 const paDefaults = (method: string, bowden: boolean): Values => ({
   start: '0', end: bowden ? '1' : method === 'pa-pattern' ? '0.08' : '0.1',
@@ -110,7 +110,7 @@ export const CALIBS: Record<Exclude<CalibMenu, 'nonplanar'>, Calib> = {
     title: 'Retraction', settings: 'Settings', wiki: 'retraction_calib',
     fields: [{ key: 'start', label: 'Start retraction length: ', unit: 'mm' }, { key: 'end', label: 'End retraction length: ', unit: 'mm' }, { key: 'step', label: 'Step: ', unit: 'mm' }],
     defaults: () => ({ start: '0', end: '2', step: '0.1' }),
-    run: (v) => num(v.start) >= 0 && num(v.step) >= 0 && num(v.end) > num(v.start) + num(v.step) ? { kind: 'retraction', params: v } : 'Please input valid values:\nstart > 0\nstep >= 0\nend > start + step',
+    run: (v) => num(v.start) >= 0 && num(v.step) > 0 && num(v.end) >= num(v.start) + num(v.step) ? { kind: 'retraction', params: v } : 'Please input valid values:\nstart > 0\nstep >= 0\nend > start + step',
   },
   cornering: {
     title: 'Cornering test', settings: 'Cornering settings', wiki: 'cornering_calib',
@@ -165,7 +165,7 @@ export const CALIBS: Record<Exclude<CalibMenu, 'nonplanar'>, Calib> = {
     fields: [{ key: 'start', label: 'Start speed: ', unit: 'mm/s' }, { key: 'end', label: 'End speed: ', unit: 'mm/s' }, { key: 'step', label: 'Step: ', unit: 'mm/s' },
       { key: 'resize', label: 'Auto-scale for nozzle', check: true }],
     defaults: () => ({ start: '40', end: '200', step: '10', resize: '1' }),
-    run: (v) => num(v.start) > 10 && num(v.step) >= 0 && num(v.end) > num(v.start) + num(v.step) ? { kind: 'vfa', params: v } : 'Please input valid values:\nstart > 10\nstep >= 0\nend > start + step',
+    run: (v) => num(v.start) > 10 && num(v.step) > 0 && num(v.end) >= num(v.start) + num(v.step) ? { kind: 'vfa', params: v } : 'Please input valid values:\nstart > 10\nstep >= 0\nend > start + step',
   },
 };
 
