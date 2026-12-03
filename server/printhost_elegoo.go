@@ -27,7 +27,7 @@ import (
 
 // Elegoo Link covers the Centauri family, following upstream ElegooLink. Centauri Carbon and Centauri take a chunked
 // multipart upload on the web port and speak SDCP over a WebSocket on port 3030 for status, start and controls.
-// Centauri 2 and Centauri Carbon 2 take a token-authenticated chunked PUT and cannot start prints over the LAN.
+// Centauri 2 and Centauri Carbon 2 take a token-authenticated single PUT and cannot start prints over the LAN.
 // Other Elegoo printers run OctoPrint- or Moonraker-compatible firmware and use those connection kinds.
 
 const elegooChunk = 1 << 20
@@ -161,13 +161,13 @@ func sendElegoo(ctx context.Context, u *upload) (string, error) {
 		return "", err
 	}
 	digest, id := hex.EncodeToString(sum.Sum(nil)), elegooUUID()
-	buf := make([]byte, elegooChunk)
+	step := int64(elegooChunk)
+	if cc2 {
+		step = u.size
+	}
 	for offset := int64(0); offset < u.size; {
-		n := min(int64(len(buf)), u.size-offset)
-		if _, err := io.ReadFull(u.file, buf[:n]); err != nil {
-			return "", err
-		}
-		chunk := progressReader{bytes.NewReader(buf[:n]), u.progress}
+		n := min(step, u.size-offset)
+		chunk := progressReader{io.NewSectionReader(u.file, offset, n), u.progress}
 		var req *http.Request
 		if cc2 {
 			if req, err = http.NewRequestWithContext(ctx, "PUT", base.JoinPath("upload").String(), chunk); err == nil {
@@ -432,7 +432,10 @@ func (c *sdcpConn) readMessage() ([]byte, error) {
 		case 0x8:
 			return nil, io.EOF
 		case 0x9:
-			c.writeFrame(0xA, payload)
+			c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := c.writeFrame(0xA, payload); err != nil {
+				return nil, err
+			}
 		case 0x0, 0x1, 0x2:
 			if msg = append(msg, payload...); hdr[0]&0x80 != 0 {
 				return msg, nil
