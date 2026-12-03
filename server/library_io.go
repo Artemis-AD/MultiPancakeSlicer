@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1172,10 +1173,17 @@ func presetText(p orcaPreset) []byte {
 
 func (s *Server) libraryIORoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/library/import", func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseMultipartForm(importMaxFile); err != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxUploadSize)
+		if err := r.ParseMultipartForm(8 << 20); err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				fail(w, http.StatusRequestEntityTooLarge, "http_invalid", "Profile import exceeds the upload limit.")
+				return
+			}
 			fail(w, 400, "send_profile_files_multipart")
 			return
 		}
+		defer r.MultipartForm.RemoveAll()
 		var presets []parsedPreset
 		var projects []string
 		var projectData [][]byte

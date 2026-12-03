@@ -260,7 +260,9 @@ func upgradeMatchedSlots(c *upgradeContext, doc map[string]json.RawMessage) ([]s
 		}
 	}
 	for _, k := range []string{"cleared_automatic", "cleared_removed", "kept"} {
-		c.report[k] = c.report[k]
+		if _, exists := c.report[k]; !exists {
+			c.report[k] = 0
+		}
 	}
 	var lines []string
 	for _, p := range printers {

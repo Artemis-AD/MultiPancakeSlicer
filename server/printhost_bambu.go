@@ -44,7 +44,7 @@ func sendBambu(ctx context.Context, u *upload) (string, error) {
 	}
 	tlsConfig := p.tlsConfig(p.Serial)
 	tlsConfig.ClientSessionCache = tls.NewLRUClientSessionCache(4)
-	host, err := p.resolvedHost(ctx)
+	host, err := p.resolvedHost(ctx, "990")
 	if err != nil {
 		return "", err
 	}
@@ -82,7 +82,17 @@ type connError struct{ stage, msg string }
 
 func (e *connError) Error() string { return e.msg }
 
-func dialTLS(ctx context.Context, host string, port int, config *tls.Config) (*tls.Conn, error) {
+type printerTLSConn struct {
+	*tls.Conn
+	stop func() bool
+}
+
+func (c *printerTLSConn) Close() error {
+	c.stop()
+	return c.Conn.Close()
+}
+
+func dialTLS(ctx context.Context, host string, port int, config *tls.Config) (*printerTLSConn, error) {
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	raw, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(dctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
@@ -100,8 +110,8 @@ func dialTLS(ctx context.Context, host string, port int, config *tls.Config) (*t
 		}
 		return nil, handshakeError(err, port)
 	}
-	context.AfterFunc(ctx, func() { conn.SetDeadline(time.Unix(1, 0)) })
-	return conn, nil
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	return &printerTLSConn{Conn: conn, stop: stop}, nil
 }
 
 func dialError(err error, host string, port int) error {
@@ -138,26 +148,27 @@ type ftpConn struct {
 
 func (c *ftpConn) reply(timeout time.Duration) (int, string, error) {
 	c.conn.SetReadDeadline(time.Now().Add(timeout))
-	line, err := c.r.ReadString('\n')
+	line, err := c.r.ReadSlice('\n')
 	if err != nil {
 		return 0, "", err
 	}
 	if len(line) < 4 {
 		return 0, "", errors.New("malformed FTP reply")
 	}
-	code, err := strconv.Atoi(line[:3])
+	code, err := strconv.Atoi(string(line[:3]))
 	if err != nil {
 		return 0, "", errors.New("malformed FTP reply")
 	}
-	text := strings.TrimSpace(line[4:])
+	text := strings.TrimSpace(string(line[4:]))
 	if line[3] == '-' {
+		prefix := string(line[:3]) + " "
 		for {
-			next, err := c.r.ReadString('\n')
+			next, err := c.r.ReadSlice('\n')
 			if err != nil {
 				return 0, "", err
 			}
-			if strings.HasPrefix(next, line[:3]+" ") {
-				text = strings.TrimSpace(next[4:])
+			if len(next) >= 4 && string(next[:4]) == prefix {
+				text = strings.TrimSpace(string(next[4:]))
 				break
 			}
 		}
@@ -174,7 +185,7 @@ func (c *ftpConn) cmd(want int, timeout time.Duration, format string, args ...an
 	if err != nil {
 		return "", err
 	}
-	if code/100 != want/100 && code != want {
+	if code != want && !(want == 150 && code == 125) {
 		return text, &ftpError{code, text}
 	}
 	return text, nil
@@ -270,10 +281,14 @@ func (c *ftpConn) upload(ctx context.Context, host string, config *tls.Config, u
 	if m == nil {
 		return errors.New("malformed PASV reply")
 	}
-	hi, _ := strconv.Atoi(m[5])
-	lo, _ := strconv.Atoi(m[6])
+	hi, hiErr := strconv.ParseUint(m[5], 10, 8)
+	lo, loErr := strconv.ParseUint(m[6], 10, 8)
+	port := uint16(hi<<8 | lo)
+	if hiErr != nil || loErr != nil || port == 0 || u.printer.hosts != nil && slices.Contains(u.printer.hosts.ports, port) {
+		return errHostRefused
+	}
 	step = "data connection"
-	raw, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(hi<<8|lo)))
+	raw, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
 	if err != nil {
 		return err
 	}
@@ -326,8 +341,8 @@ func (c *ftpConn) upload(ctx context.Context, host string, config *tls.Config, u
 	return nil
 }
 
-func mqttSession(ctx context.Context, p *PrinterConfig, secret string) (*tls.Conn, *bufio.Reader, error) {
-	host, err := p.resolvedHost(ctx)
+func mqttSession(ctx context.Context, p *PrinterConfig, secret string) (*printerTLSConn, *bufio.Reader, error) {
+	host, err := p.resolvedHost(ctx, "8883")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -335,7 +350,7 @@ func mqttSession(ctx context.Context, p *PrinterConfig, secret string) (*tls.Con
 	if err != nil {
 		return nil, nil, err
 	}
-	fail := func(err error) (*tls.Conn, *bufio.Reader, error) {
+	fail := func(err error) (*printerTLSConn, *bufio.Reader, error) {
 		conn.Close()
 		return nil, nil, err
 	}
@@ -376,7 +391,7 @@ func mqttSession(ctx context.Context, p *PrinterConfig, secret string) (*tls.Con
 	return conn, r, nil
 }
 
-func mqttPublish(conn *tls.Conn, p *PrinterConfig, message any) error {
+func mqttPublish(conn *printerTLSConn, p *PrinterConfig, message any) error {
 	command, _ := json.Marshal(message)
 	return mqttWrite(conn, 0x30, append(mqttString("device/"+p.Serial+"/request"), command...))
 }
@@ -646,7 +661,7 @@ func testBambu(ctx context.Context, p *PrinterConfig, secret string) PrinterTest
 	if model == "" || model == "?" {
 		model = bambuModel("", p.Serial[:3])
 	}
-	host, err := p.resolvedHost(ctx)
+	host, err := p.resolvedHost(ctx, "990")
 	if err != nil {
 		return failed(err)
 	}
@@ -946,6 +961,9 @@ func monitorBambu(ctx context.Context, p *PrinterConfig, secret string, publish 
 	last := time.Now()
 	for {
 		conn.SetReadDeadline(time.Now().Add(20 * time.Second))
+		if time.Since(last) >= 65*time.Second {
+			return errors.New("printer stopped sending status reports")
+		}
 		kind, body, err := mqttRead(r)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -960,7 +978,6 @@ func monitorBambu(ctx context.Context, p *PrinterConfig, secret string, publish 
 			}
 			return netError(err, "the printer (MQTT port 8883)")
 		}
-		last = time.Now()
 		var message struct {
 			Print map[string]any `json:"print"`
 		}
@@ -972,6 +989,7 @@ func monitorBambu(ctx context.Context, p *PrinterConfig, secret string, publish 
 		var report bambuReport
 		r := bambuHeard{full: message.Print["msg"] == float64(0)}
 		if bambuDecode(raw, &report) == nil && report.State != "" {
+			last = time.Now()
 			st := report.status()
 			publish(st)
 			r.status = &st

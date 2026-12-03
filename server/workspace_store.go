@@ -202,7 +202,7 @@ func durableJSON(path string, value any) error {
 	return durableWrite(path, raw)
 }
 
-var durableWrites sync.Map
+var durableWrites [64]sync.Mutex
 
 func durableWrite(path string, raw []byte) error { return durableWriteVia(path, path+".tmp", raw) }
 
@@ -213,9 +213,13 @@ func writeBackup(path string, raw []byte) error {
 }
 
 func durableWriteVia(path, tmp string, raw []byte) error {
-	lock, _ := durableWrites.LoadOrStore(tmp, &sync.Mutex{})
-	lock.(*sync.Mutex).Lock()
-	defer lock.(*sync.Mutex).Unlock()
+	var hash uint32
+	for i := range len(tmp) {
+		hash = hash*31 + uint32(tmp[i])
+	}
+	lock := &durableWrites[hash%uint32(len(durableWrites))]
+	lock.Lock()
+	defer lock.Unlock()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}

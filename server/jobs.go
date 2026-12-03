@@ -419,8 +419,8 @@ func NewJobManager(cfg Config) (*JobManager, error) {
 	if cfg.MaxJobs < 1 {
 		cfg.MaxJobs = 1
 	}
-	if cfg.MaxQueue < 0 {
-		cfg.MaxQueue = 64
+	if cfg.NativeHealth == nil {
+		cfg.NativeHealth = newEngineHealth(cfg)
 	}
 	m := &JobManager{cfg: cfg, jobs: map[string]*Job{}, idempotency: map[string]*idempotencyEntry{}, stop: make(chan struct{}), reaped: make(chan struct{}), uploads: map[string]*Job{}, buckets: map[string]tokenBucket{}, stages: &stageHistory{durations: map[string]float64{}}}
 	if err := m.restoreJobs(); err != nil {
@@ -594,6 +594,7 @@ func (m *JobManager) Shutdown() {
 	m.mu.Lock()
 	if m.closing {
 		m.mu.Unlock()
+		<-m.reaped
 		m.wg.Wait()
 		return
 	}
@@ -608,6 +609,9 @@ func (m *JobManager) Shutdown() {
 			}
 		}
 		j.mu.Unlock()
+	}
+	for _, q := range m.pending {
+		q.cancel()
 	}
 	m.pending = nil
 	m.mu.Unlock()
@@ -695,13 +699,12 @@ func (m *JobManager) toolArgs(j *Job) []string {
 	if r.MeshOp != "" {
 		args := []string{"--" + r.MeshOp + "-mesh", filepath.Join(in, r.Files[0]), j.OutputPath("stl")}
 		if r.SimplifyMaxError > 0 {
-			return append(args, "--max-error", strconv.FormatFloat(r.SimplifyMaxError, 'f', -1, 64))
+			args = append(args, "--max-error", strconv.FormatFloat(r.SimplifyMaxError, 'f', -1, 64))
 		}
 		if r.SimplifyTriangles > 0 {
-			return append(args, "--triangles", strconv.Itoa(r.SimplifyTriangles))
-		}
-		if r.MeshOp == "simplify" {
-			return append(args, "--ratio", strconv.FormatFloat(r.SimplifyRatio, 'f', -1, 64))
+			args = append(args, "--triangles", strconv.Itoa(r.SimplifyTriangles))
+		} else if r.SimplifyRatio > 0 {
+			args = append(args, "--ratio", strconv.FormatFloat(r.SimplifyRatio, 'f', -1, 64))
 		}
 		return args
 	}
@@ -884,12 +887,14 @@ func (m *JobManager) run(ctx context.Context, j *Job) {
 	var meshRecord []byte
 	var lastErr lastLines
 	var readers, published sync.WaitGroup
+	var previewStarted bool
 	readers.Add(2)
 	go func() {
 		defer readers.Done()
 		scanLines(stdout, func(l string) {
 			j.log("stdout", l)
-			if l == "progress json 100" && previewableRequest(j.Request) {
+			if l == "progress json 100" && !previewStarted && previewableRequest(j.Request) {
+				previewStarted = true
 				published.Add(1)
 				go func() {
 					defer published.Done()
@@ -1058,10 +1063,8 @@ func (m *JobManager) publishResult(j *Job) {
 	if err != nil || !json.Valid(raw) {
 		return
 	}
-	if _, err := os.Stat(j.ExtendedMovesPath()); err == nil {
-		if stripExtendedMoves(j.ExtendedMovesPath(), j.MovesPath()) != nil {
-			return
-		}
+	if stripExtendedMoves(j.ExtendedMovesPath(), j.MovesPath()) != nil {
+		return
 	}
 	raw = bindNativeRecord(raw, m.cfg, j)
 	j.mu.Lock()

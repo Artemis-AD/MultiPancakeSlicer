@@ -362,15 +362,19 @@ func cameraTLS(ctx context.Context, p *PrinterConfig, port int) (net.Conn, error
 			if slices.Contains(p.hosts.ports, mqttPort) {
 				return nil, &hostRefusal{reason: "port 8883 is this service's own"}
 			}
-			return dialTLS(ctx, host, mqttPort, mqttConfig)
+			conn, err := dialTLS(ctx, host, mqttPort, mqttConfig)
+			if err != nil {
+				return nil, err
+			}
+			conn.stop()
+			return conn.Conn, nil
 		})
 	}
 	conn, err := dialTLS(ctx, host, port, config)
 	if err != nil {
 		return nil, err
 	}
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	return &cameraConn{Conn: conn, stop: stop}, nil
+	return conn, nil
 }
 
 func recoverCameraIntermediates(config *tls.Config, dialMQTT func(*tls.Config) (*tls.Conn, error)) {
@@ -393,12 +397,6 @@ func recoverCameraIntermediates(config *tls.Config, dialMQTT func(*tls.Config) (
 	}
 }
 
-type cameraConn struct {
-	net.Conn
-	stop func() bool
-}
-
-func (c *cameraConn) Close() error { c.stop(); return c.Conn.Close() }
 func jpegCamera(ctx context.Context, p *PrinterConfig, secret string, emit func([]byte, bool)) error {
 	if len(secret) > 32 {
 		return errors.New("Invalid camera access code.")

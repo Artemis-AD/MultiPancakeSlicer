@@ -47,8 +47,12 @@ func precompressedResponse(b, gzipped, brotliEncoded []byte) *cachedResponse {
 		c.brotli.Store(&brotliEncoded)
 		return c
 	}
+	select {
+	case brotliSlot <- struct{}{}:
+	default:
+		return c
+	}
 	go func() {
-		brotliSlot <- struct{}{}
 		defer func() { <-brotliSlot }()
 		level := brotli.BestCompression
 		if len(b) > 1<<20 {

@@ -144,20 +144,28 @@ func (h *statusHub) subscribe() func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if h.subs--; h.subs == 0 {
-			h.idle = time.AfterFunc(monitorLinger, func() {
+			var idle *time.Timer
+			idle = time.AfterFunc(monitorLinger, func() {
 				h.mu.Lock()
+				if h.idle != idle {
+					h.mu.Unlock()
+					return
+				}
 				h.idle = nil
 				h.mu.Unlock()
 				h.reconcile()
 			})
+			h.idle = idle
 		}
 	}
 }
 
 func (h *statusHub) reconcile() {
-	conns := h.m.connections()
+	h.m.mu.Lock()
+	defer h.m.mu.Unlock()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	conns := h.m.conns
 	watching := h.subs > 0 || h.idle != nil
 	want := map[string]*PrinterConfig{}
 	if watching {

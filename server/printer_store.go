@@ -165,25 +165,33 @@ func (m *SendManager) watchTrust(p *PrinterConfig) {
 	if p.TLS != "tofu" {
 		return
 	}
-	p.trusted = func(mode string, fp []byte) {
+	p.trusted = func(mode string, fp []byte) error {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		for _, q := range m.conns {
-			if q != p {
+			if q.id != p.id || q.Kind != p.Kind || q.Host != p.Host || q.Serial != p.Serial {
 				continue
 			}
-			next := *p
+			if q.TLS != "tofu" {
+				if q.TLS == mode && string(q.fingerprint) == string(fp) {
+					return nil
+				}
+				return errPinMismatch
+			}
+			next := *q
 			next.TLS, next.trusted, next.fingerprint, next.Fingerprint = mode, nil, fp, ""
 			if fp != nil {
 				next.Fingerprint = "sha256:" + hex.EncodeToString(fp)
 			}
-			if err := m.replace(p, &next); err != nil {
+			if err := m.replace(q, &next); err != nil {
 				log.Printf("warning: cannot record printer %q certificate: %v", p.Name, err)
-				return
+				return errors.New("could not save the printer certificate")
 			}
 			m.hub.changed()
 			log.Printf("printer %q: trusted its %s certificate on first use", p.Name, map[string]string{"pin": "self-signed", "bambu-ca": "Bambu-signed"}[mode])
+			return nil
 		}
+		return errors.New("printer connection settings changed")
 	}
 }
 
@@ -261,7 +269,7 @@ func (s *Server) editConfig(ctx context.Context, body *connectionEdit, sp stored
 	switch body.Kind {
 	case "bambu-lan":
 		sp.Host, sp.Serial = body.Host, body.Serial
-		u = &url.URL{Scheme: "tcp", Host: body.Host + ":8883"}
+		u = &url.URL{Scheme: "tcp", Host: net.JoinHostPort(body.Host, "8883")}
 	case "flashforge":
 		sp.Host, sp.Serial = body.Host, body.Serial
 		u = &url.URL{Scheme: "tcp", Host: net.JoinHostPort(body.Host, "8899")}
@@ -593,13 +601,6 @@ func (s *Server) testConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	saved := s.sends.printer(body.Printer)
 	secret := body.secret()
-	if secret == "" && saved != nil && saved.Kind == body.Kind && !body.ClearKey {
-		secret, _ = saved.secret()
-	}
-	if secret == "" && secretRequired(body.Kind) {
-		fail(w, 400, map[bool]string{true: "enter_access_code", false: "enter_api_key_or_password"}[body.Kind == "bambu-lan"])
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	sp := storedPrinter{ID: "0000000000000000", Name: cmp.Or(body.Name, "the printer"), Model: body.Model, TLS: map[bool]string{true: "tofu"}[body.Kind == "bambu-lan"]}
@@ -609,8 +610,17 @@ func (s *Server) testConnection(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, PrinterTest{Stage: stage, Message: err.Error()})
 		return
 	}
-	if saved != nil && saved.Kind == "bambu-lan" && saved.Host == p.Host && saved.Serial == p.Serial {
-		p = saved
+	if saved != nil && saved.Kind == p.Kind && saved.Host == p.Host && saved.Serial == p.Serial && saved.URL == p.URL {
+		if secret == "" && !body.ClearKey {
+			secret, _ = saved.secret()
+		}
+		if p.Kind == "bambu-lan" {
+			p = saved
+		}
+	}
+	if secret == "" && secretRequired(body.Kind) {
+		fail(w, 400, map[bool]string{true: "enter_access_code", false: "enter_api_key_or_password"}[body.Kind == "bambu-lan"])
+		return
 	}
 	var result PrinterTest
 	if p.Kind == "bambu-lan" {

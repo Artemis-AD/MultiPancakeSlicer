@@ -44,6 +44,7 @@ type Server struct {
 	fonts         []byte
 	fontsErr      error
 	filamentSlots *filamentSlotStore
+	userHeadsMu   sync.Mutex
 }
 
 func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handler {
@@ -66,8 +67,7 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 	}
 	s.reconcileStoredConnections("startup")
 	desktopReadyNonce := os.Getenv("ORCA_DESKTOP_READY_NONCE")
-	healthProbe := newEngineHealth(c)
-	jobs.cfg.NativeHealth = healthProbe
+	healthProbe := jobs.cfg.NativeHealth
 	mux := http.NewServeMux()
 	workspace := &workspaceStore{root: filepath.Join(c.DataDir, "workspace")}
 	workspace.register(mux)
@@ -444,15 +444,21 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 			n, errT := strconv.Atoi(triangles)
 			e, errE := strconv.ParseFloat(maxErr, 64)
 			switch {
-			case maxErr != "" && ratio == "" && triangles == "" && errE == nil && e > 0 && e <= 10:
-				req.SimplifyMaxError = e
-			case ratio != "" && triangles == "" && errR == nil && v > 0 && v <= 1:
-				req.SimplifyRatio = v
-			case triangles != "" && ratio == "" && errT == nil && n > 0:
-				req.SimplifyTriangles = n
-			default:
+			case ratio != "" && triangles != "", ratio == "" && triangles == "" && maxErr == "",
+				ratio != "" && (errR != nil || !(v > 0 && v <= 1)),
+				triangles != "" && (errT != nil || n <= 0),
+				maxErr != "" && (errE != nil || !(e > 0 && e <= 10)):
 				fail(w, 400, "simplify_needs_simplify_ratio")
 				return
+			}
+			if ratio != "" {
+				req.SimplifyRatio = v
+			}
+			if triangles != "" {
+				req.SimplifyTriangles = n
+			}
+			if maxErr != "" {
+				req.SimplifyMaxError = e
 			}
 		}
 	case "export":

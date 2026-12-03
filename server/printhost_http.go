@@ -38,7 +38,7 @@ func sendHTTP(ctx context.Context, u *upload) (string, error) {
 		}
 	}
 	build := func() (*http.Request, error) {
-		body := progressReader{io.LimitReader(u.file, u.size), u.progress}
+		body := progressReader{io.NewSectionReader(u.file, 0, u.size), u.progress}
 		switch p.Kind {
 		case "prusalink":
 			req, err := http.NewRequestWithContext(ctx, "PUT", base.JoinPath("api/v1/files", p.Storage, u.filename).String(), body)
@@ -76,22 +76,31 @@ func sendHTTP(ctx context.Context, u *upload) (string, error) {
 		if h.digest = parseDigest(resp.Header.Get("WWW-Authenticate")); h.digest == nil {
 			return "", &connError{"access_code", "The printer requested an unsupported login method—try switching authorization to API key."}
 		}
-		if _, err := u.file.Seek(0, io.SeekStart); err != nil {
-			return "", err
-		}
 		u.progress.Store(0)
 	}
 	defer resp.Body.Close()
-	answer := printerMessage(resp)
 	switch {
 	case resp.StatusCode == 401 || resp.StatusCode == 403:
 		return "", credentialsRejected(p)
 	case resp.StatusCode == 409:
-		return "", &connError{"busy", fmt.Sprintf("The printer couldn't accept the file because it's currently busy printing or the file is locked%s.", answer)}
+		return "", &connError{"busy", fmt.Sprintf("The printer couldn't accept the file because it's currently busy printing or the file is locked%s.", printerMessage(resp))}
 	case resp.StatusCode == 413:
 		return "", &connError{"storage", "Oops! The print file is too large for the printer's onboard storage."}
 	case resp.StatusCode < 200 || resp.StatusCode > 299:
-		return "", fmt.Errorf("The printer returned HTTP %d%s", resp.StatusCode, answer)
+		return "", fmt.Errorf("The printer returned HTTP %d%s", resp.StatusCode, printerMessage(resp))
+	}
+	if u.start && p.Kind == "moonraker" {
+		var reply struct {
+			Started bool `json:"print_started"`
+			Queued  bool `json:"print_queued"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&reply); err != nil || !reply.Started {
+			u.outcome = "unconfirmed"
+			if reply.Queued {
+				return u.placed() + " and queued the print.", nil
+			}
+			return u.placed() + ". The printer hasn't confirmed that printing started.", nil
+		}
 	}
 	if u.start {
 		return "Uploaded " + u.filename + " to " + p.Name + " and started printing.", nil

@@ -49,7 +49,7 @@ type PrinterConfig struct {
 	bambuRoots  *x509.CertPool
 	hosts       *hostPolicy
 	model       string
-	trusted     func(mode string, fp []byte)
+	trusted     func(mode string, fp []byte) error
 }
 
 var connectionKinds = map[string]string{
@@ -258,8 +258,8 @@ func (p *PrinterConfig) secret() (string, error) {
 	return value, nil
 }
 
-func (p *PrinterConfig) resolvedHost(ctx context.Context) (string, error) {
-	target, err := p.hosts.resolve(ctx, &url.URL{Scheme: "tcp", Host: net.JoinHostPort(p.Host, "8883")})
+func (p *PrinterConfig) resolvedHost(ctx context.Context, port string) (string, error) {
+	target, err := p.hosts.resolve(ctx, &url.URL{Scheme: "tcp", Host: net.JoinHostPort(p.Host, port)})
 	if err != nil {
 		var refused *hostRefusal
 		if errors.As(err, &refused) {
@@ -307,12 +307,10 @@ func (p *PrinterConfig) tlsConfig(serverName string) *tls.Config {
 				if !strings.EqualFold(leaf.Subject.CommonName, p.Serial) {
 					return &serialMismatch{leaf.Subject.CommonName}
 				}
-				p.trust("bambu-ca", nil)
-				return nil
+				return p.trust("bambu-ca", nil)
 			}
 			sum := sha256.Sum256(cs.PeerCertificates[0].Raw)
-			p.trust("pin", sum[:])
-			return nil
+			return p.trust("pin", sum[:])
 		}
 	}
 	return c
@@ -345,10 +343,11 @@ func (p *PrinterConfig) bambuLeaf(cs tls.ConnectionState) (*x509.Certificate, er
 	return leaf, err
 }
 
-func (p *PrinterConfig) trust(mode string, fp []byte) {
+func (p *PrinterConfig) trust(mode string, fp []byte) error {
 	if p.trusted != nil {
-		p.trusted(mode, fp)
+		return p.trusted(mode, fp)
 	}
+	return nil
 }
 
 type Transfer struct {
@@ -702,8 +701,15 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "couldnt_read_exported_print")
 		return
 	}
+	project, version := s.workspace.versionOfJob(j.ID)
 	m := s.sends
 	m.mu.Lock()
+	if !m.holds(p) {
+		m.mu.Unlock()
+		f.Close()
+		fail(w, 409, "printers_connection_settings_were")
+		return
+	}
 	if m.busy[p.Printer] {
 		m.mu.Unlock()
 		f.Close()
@@ -725,7 +731,7 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancelCause(base)
 	t := &Transfer{ID: newSendID(), Job: j.ID, Printer: p.Printer, Name: p.Name, Kind: p.Kind, Start: start, Filename: filename, State: TransferUploading,
 		Total: st.Size(), Started: time.Now().UTC(), sent: &atomic.Int64{}, cancel: cancel}
-	t.Project, t.Version = s.workspace.versionOfJob(j.ID)
+	t.Project, t.Version = project, version
 	j.send = t
 	view := *t
 	j.mu.Unlock()

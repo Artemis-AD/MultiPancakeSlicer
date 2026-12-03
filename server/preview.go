@@ -71,9 +71,7 @@ func (m *JobManager) keepPreview(j *Job, args []string, raw []byte) {
 	if key == "" || os.MkdirAll(dir, 0700) != nil {
 		return
 	}
-	tmp := filepath.Join(dir, key+".tmp")
-	if os.WriteFile(tmp, raw, 0600) != nil || os.Rename(tmp, filepath.Join(dir, key+".json")) != nil {
-		os.Remove(tmp)
+	if atomicJobFile(filepath.Join(dir, key+".json"), raw) != nil {
 		return
 	}
 	entries, _ := os.ReadDir(dir)
@@ -86,9 +84,15 @@ func (m *JobManager) keepPreview(j *Job, args []string, raw []byte) {
 	}
 	all := make([]kept, 0, len(entries))
 	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
 		if info, err := e.Info(); err == nil {
 			all = append(all, kept{e.Name(), info.ModTime().UnixNano()})
 		}
+	}
+	if len(all) <= maxKeptPreviews {
+		return
 	}
 	sort.Slice(all, func(a, b int) bool { return all[a].mod < all[b].mod })
 	for _, k := range all[:len(all)-maxKeptPreviews] {

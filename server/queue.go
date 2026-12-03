@@ -92,6 +92,18 @@ func (m *JobManager) queueOrderLocked() {
 			running[key(j)]++
 		}
 	}
+	live := make(map[string]bool, len(running)+len(m.pending))
+	for k := range running {
+		live[k] = true
+	}
+	for _, q := range m.pending {
+		live[key(q.job)] = true
+	}
+	for k := range m.served {
+		if !live[k] {
+			delete(m.served, k)
+		}
+	}
 	sort.SliceStable(m.pending, func(a, b int) bool { return m.pending[a].job.Created.Before(m.pending[b].job.Created) })
 	rank, seen := map[*queuedJob]int{}, map[string]int{}
 	for _, q := range m.pending {
