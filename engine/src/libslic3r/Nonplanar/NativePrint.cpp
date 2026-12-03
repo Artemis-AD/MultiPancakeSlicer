@@ -271,6 +271,126 @@ bool native_planar_support()
     return on;
 }
 
+namespace {
+
+constexpr double SupportCell = 0.5;
+
+using PartPoints = std::unordered_map<int64_t, std::vector<std::pair<Vec3d, size_t>>>;
+
+int64_t support_cell_key(int x, int y) { return (int64_t(x) << 32) ^ int64_t(uint32_t(y)); }
+
+bool support_cell_of(const HeightField &grid, double x, double y, int &ix, int &iy)
+{
+    const Vec2d o = (Vec2d(x, y) - grid.origin()) / SupportCell;
+    ix = int(std::lround(o.x())), iy = int(std::lround(o.y()));
+    return ix >= 0 && iy >= 0 && ix < grid.nx() && iy < grid.ny();
+}
+
+std::pair<size_t, size_t> order_planar_support_roads(std::vector<FieldRoad> &out, const std::vector<std::vector<size_t>> &by_layer,
+                                                     const LayerField &field, const std::vector<double> &tops, const HeightField &grid,
+                                                     const PartPoints &part_at, double w, bool drop_blocked)
+{
+    constexpr double Cell = SupportCell;
+    auto cell_of = [&](double x, double y, int &ix, int &iy) { return support_cell_of(grid, x, y, ix, iy); };
+    auto key     = support_cell_key;
+    const size_t groups = tops.size() - 1;
+    std::unordered_map<int64_t, size_t> support_g;
+    std::vector<size_t>                 floor_of(out.size(), 0);
+    size_t cycles = 0;
+    for (const std::vector<size_t> &layer_roads : by_layer) {
+        std::vector<std::pair<size_t, size_t>> assigned;
+        for (size_t ri : layer_roads) {
+            size_t g = groups - 1, floor_g = 0;
+            for (const Vec3d &q : out[ri].tip) {
+                const double phi = field.phi(q);
+                const size_t own = size_t(std::max<ptrdiff_t>(0, std::lower_bound(tops.begin(), tops.end(), phi) - tops.begin() - 1));
+                g = std::min(g, std::min(own, groups - 1));
+                int ix, iy;
+                if (!cell_of(q.x(), q.y(), ix, iy))
+                    continue;
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int64_t k = key(ix + dx, iy + dy);
+                        if (dx == 0 && dy == 0)
+                            if (auto it = support_g.find(k); it != support_g.end())
+                                floor_g = std::max(floor_g, it->second);
+                        if (auto it = part_at.find(k); it != part_at.end())
+                            for (const auto &[p, l] : it->second) {
+                                const double z = p.z();
+                                if (z > q.z() + 0.3 && z < q.z() + 4.)
+                                    g = std::min(g, l);
+                                if (z < q.z() - 0.05 && z > q.z() - 1.)
+                                    floor_g = std::max(floor_g, l + 1);
+                            }
+                    }
+            }
+            if (floor_g > g)
+                ++cycles;
+            floor_of[ri] = std::min(floor_g, groups - 1);
+            assigned.emplace_back(ri, std::min(std::max(g, floor_g), groups - 1));
+        }
+        for (const auto &[ri, g] : assigned) {
+            out[ri].layer    = g;
+            out[ri].deformed = out[ri].tip;
+            for (Vec3d &d : out[ri].deformed) {
+                d.z() = tops[g + 1];
+                int ix, iy;
+                if (cell_of(d.x(), d.y(), ix, iy)) {
+                    size_t &sg = support_g[key(ix, iy)];
+                    sg         = std::max(sg, g);
+                }
+            }
+        }
+    }
+    constexpr double Above = 4.;
+    const double     land  = 0.8 + 0.5 * w, tan30 = std::tan(M_PI / 6.);
+    const int        reach = int(std::ceil((land + Above * tan30) / Cell));
+    std::unordered_map<int64_t, std::vector<std::pair<double, size_t>>> higher;
+    size_t                                                              head_cycles = 0;
+    for (auto layer_it = by_layer.rbegin(); layer_it != by_layer.rend(); ++layer_it) {
+        std::vector<std::pair<size_t, size_t>> capped;
+        for (size_t ri : *layer_it) {
+            size_t cap = out[ri].layer;
+            for (const Vec3d &q : out[ri].tip) {
+                int ix, iy;
+                if (!cell_of(q.x(), q.y(), ix, iy))
+                    continue;
+                for (int dy = -reach; dy <= reach; ++dy)
+                    for (int dx = -reach; dx <= reach; ++dx)
+                        if (auto it = higher.find(key(ix + dx, iy + dy)); it != higher.end())
+                            for (const auto &[z, g] : it->second) {
+                                const double dz = z - q.z();
+                                if (g < cap && dz > 0.12 && dz < Above &&
+                                    (grid.node(ix + dx, iy + dy) - q.head<2>()).norm() < land + dz * tan30 + 0.5 * Cell)
+                                    cap = g;
+                            }
+            }
+            if (cap < floor_of[ri]) {
+                ++head_cycles;
+                if (drop_blocked) {
+                    out[ri].path.reset();
+                    out[ri].tip.clear();
+                    continue;
+                }
+            }
+            capped.emplace_back(ri, std::max(cap, floor_of[ri]));
+        }
+        for (const auto &[ri, g] : capped) {
+            out[ri].layer = g;
+            for (Vec3d &d : out[ri].deformed)
+                d.z() = tops[g + 1];
+            for (const Vec3d &q : out[ri].tip) {
+                int ix, iy;
+                if (cell_of(q.x(), q.y(), ix, iy))
+                    higher[key(ix, iy)].emplace_back(q.z(), g);
+            }
+        }
+    }
+    return { cycles, head_cycles };
+}
+
+}
+
 std::vector<FieldRoad> native_planar_support_roads(const PrintObject &object, const LayerField &field, const std::vector<FieldRoad> &part,
                                                    const std::vector<ExPolygons> &domains, const std::vector<double> &tops, double first,
                                                    double h, double raft, double host_z, bool bead_columns = false,
@@ -281,7 +401,7 @@ std::vector<FieldRoad> native_planar_support_roads(const PrintObject &object, co
     const size_t K = domains.size();
     if (K < 3 || part.empty())
         return out;
-    constexpr double Cell = 0.5;
+    constexpr double Cell = SupportCell;
     const double gap   = std::max(0., object.config().support_top_z_distance.value);
     const double w     = 1.125 * object.print()->config().nozzle_diameter.get_at(0);
     BoundingBox bb;
@@ -295,13 +415,9 @@ std::vector<FieldRoad> native_planar_support_roads(const PrintObject &object, co
     std::vector<Mask> inside(K);
     for (size_t k = 0; k < K; ++k)
         inside[k] = rasterize(offset_ex(domains[k], -float(scale_(0.5 * Cell))), grid);
-    auto cell_of = [&](double x, double y, int &ix, int &iy) {
-        const Vec2d o = (Vec2d(x, y) - grid.origin()) / Cell;
-        ix = int(std::lround(o.x())), iy = int(std::lround(o.y()));
-        return ix >= 0 && iy >= 0 && ix < grid.nx() && iy < grid.ny();
-    };
-    auto key = [](int x, int y) { return (int64_t(x) << 32) ^ int64_t(uint32_t(y)); };
-    std::unordered_map<int64_t, std::vector<std::pair<Vec3d, size_t>>> part_at;
+    auto cell_of = [&](double x, double y, int &ix, int &iy) { return support_cell_of(grid, x, y, ix, iy); };
+    auto key     = support_cell_key;
+    PartPoints part_at;
     auto each_point = [&](const FieldRoad &r, auto &&fn) {
         const auto *cp = dynamic_cast<const ExtrusionPathConformal *>(r.path.get());
         auto bead = [&](size_t i) {
@@ -643,97 +759,7 @@ std::vector<FieldRoad> native_planar_support_roads(const PrintObject &object, co
     }
     if (planar_order)
         return out;
-    const size_t groups = K - 1;
-    std::unordered_map<int64_t, size_t> support_g;
-    std::vector<size_t>                 floor_of(out.size(), 0);
-    size_t cycles = 0;
-    for (const std::vector<size_t> &layer_roads : by_layer) {
-        std::vector<std::pair<size_t, size_t>> assigned;
-        for (size_t ri : layer_roads) {
-            size_t g = groups - 1, floor_g = 0;
-            for (const Vec3d &q : out[ri].tip) {
-                const double phi = field.phi(q);
-                const size_t own = size_t(std::max<ptrdiff_t>(0, std::lower_bound(tops.begin(), tops.end(), phi) - tops.begin() - 1));
-                g = std::min(g, std::min(own, groups - 1));
-                int ix, iy;
-                if (!cell_of(q.x(), q.y(), ix, iy))
-                    continue;
-                for (int dy = -1; dy <= 1; ++dy)
-                    for (int dx = -1; dx <= 1; ++dx) {
-                        const int64_t k = key(ix + dx, iy + dy);
-                        if (dx == 0 && dy == 0)
-                            if (auto it = support_g.find(k); it != support_g.end())
-                                floor_g = std::max(floor_g, it->second);
-                        if (auto it = part_at.find(k); it != part_at.end())
-                            for (const auto &[p, l] : it->second) {
-                                const double z = p.z();
-                                if (z > q.z() + 0.3 && z < q.z() + 4.)
-                                    g = std::min(g, l);
-                                if (z < q.z() - 0.05 && z > q.z() - 1.)
-                                    floor_g = std::max(floor_g, l + 1);
-                            }
-                    }
-            }
-            if (floor_g > g)
-                ++cycles;
-            floor_of[ri] = std::min(floor_g, groups - 1);
-            assigned.emplace_back(ri, std::min(std::max(g, floor_g), groups - 1));
-        }
-        for (const auto &[ri, g] : assigned) {
-            out[ri].layer    = g;
-            out[ri].deformed = out[ri].tip;
-            for (Vec3d &d : out[ri].deformed) {
-                d.z() = tops[g + 1];
-                int ix, iy;
-                if (cell_of(d.x(), d.y(), ix, iy)) {
-                    size_t &sg = support_g[key(ix, iy)];
-                    sg         = std::max(sg, g);
-                }
-            }
-        }
-    }
-    constexpr double Above = 4.;
-    const double     land  = 0.8 + 0.5 * w, tan30 = std::tan(M_PI / 6.);
-    const int        reach = int(std::ceil((land + Above * tan30) / Cell));
-    std::unordered_map<int64_t, std::vector<std::pair<double, size_t>>> higher;
-    size_t                                                              head_cycles = 0;
-    for (auto layer_it = by_layer.rbegin(); layer_it != by_layer.rend(); ++layer_it) {
-        std::vector<std::pair<size_t, size_t>> capped;
-        for (size_t ri : *layer_it) {
-            size_t cap = out[ri].layer;
-            for (const Vec3d &q : out[ri].tip) {
-                int ix, iy;
-                if (!cell_of(q.x(), q.y(), ix, iy))
-                    continue;
-                for (int dy = -reach; dy <= reach; ++dy)
-                    for (int dx = -reach; dx <= reach; ++dx)
-                        if (auto it = higher.find(key(ix + dx, iy + dy)); it != higher.end())
-                            for (const auto &[z, g] : it->second) {
-                                const double dz = z - q.z();
-                                if (g < cap && dz > 0.12 && dz < Above &&
-                                    (grid.node(ix + dx, iy + dy) - q.head<2>()).norm() < land + dz * tan30 + 0.5 * Cell)
-                                    cap = g;
-                            }
-            }
-            if (cap < floor_of[ri]) {
-                ++head_cycles;
-                out[ri].path.reset();
-                out[ri].tip.clear();
-                continue;
-            }
-            capped.emplace_back(ri, std::max(cap, floor_of[ri]));
-        }
-        for (const auto &[ri, g] : capped) {
-            out[ri].layer = g;
-            for (Vec3d &d : out[ri].deformed)
-                d.z() = tops[g + 1];
-            for (const Vec3d &q : out[ri].tip) {
-                int ix, iy;
-                if (cell_of(q.x(), q.y(), ix, iy))
-                    higher[key(ix, iy)].emplace_back(q.z(), g);
-            }
-        }
-    }
+    const auto [cycles, head_cycles] = order_planar_support_roads(out, by_layer, field, tops, grid, part_at, w, true);
     BOOST_LOG_TRIVIAL(info) << "Native planar support " << object.model_object()->name << ": " << columns.size() << " columns, " << by_layer.size()
                             << " layers, " << out.size() << " roads, " << cycles << " order cycles, " << head_cycles << " head cycles";
     return out;
@@ -821,6 +847,180 @@ bool generate_planar_native_support(PrintObject &object)
     BOOST_LOG_TRIVIAL(info) << "Native planar support style " << object.model_object()->name << ": " << part.size()
                             << " unchanged part roads, " << by_z.size() << " support layers, base pad " << base_pad << " mm, grid phase " << phase.transpose();
     return true;
+}
+
+namespace {
+
+void add_support_modifiers(const PrintObject &object, ModelObject &model_object, const Transform3d &object_to_slicing_frame,
+                           const LayerField *field, double max_edge, indexed_triangle_set &enforcers, indexed_triangle_set &blockers)
+{
+    for (const ModelVolume *volume : object.model_object()->volumes) {
+        throw_if_canceled(object);
+        const Transform3d volume_trafo = object_to_slicing_frame * volume->get_matrix();
+        auto to_frame = [&](indexed_triangle_set annotation) {
+            its_transform(annotation, volume_trafo, true);
+            if (field != nullptr) {
+                annotation = Native::refine(std::move(annotation), max_edge);
+                for (stl_vertex &v : annotation.vertices)
+                    v.z() = float(field->phi(v.cast<double>()));
+            }
+            return annotation;
+        };
+        if (volume->is_support_enforcer() || volume->is_support_blocker())
+            model_object.add_volume(TriangleMesh(to_frame(volume->mesh().its)), volume->type());
+        else if (volume->is_model_part() && volume->is_fdm_support_painted()) {
+            its_merge(enforcers, to_frame(volume->supported_facets.get_facets_strict(*volume, EnforcerBlockerType::ENFORCER)));
+            its_merge(blockers, to_frame(volume->supported_facets.get_facets_strict(*volume, EnforcerBlockerType::BLOCKER)));
+        }
+    }
+}
+
+void process_nested(Print &print, const Model &model, const DynamicPrintConfig &config, const PrintObject &object)
+{
+    try {
+        print.apply(model, config);
+        const PrintBase *outer = object.print();
+        print.set_status_callback([&print, outer](const PrintBase::SlicingStatus &) {
+            if (outer->canceled())
+                print.cancel();
+        });
+        print.process();
+    } catch (const CanceledException &) {
+        throw;
+    } catch (const SlicingErrors &errors) {
+        throw Slic3r::SlicingError(std::string(_u8L("Native curved layers: slicing failed: ")) + print.slicing_errors_message(errors));
+    } catch (const std::exception &ex) {
+        throw Slic3r::SlicingError(std::string(_u8L("Native curved layers: slicing failed: ")) + ex.what());
+    }
+    throw_if_canceled(object);
+}
+
+std::vector<FieldRoad> planar_tree_support_roads(const PrintObject &object, const LayerField &field, const std::vector<FieldRoad> &part,
+                                                 const std::vector<double> &tops, DynamicPrintConfig config,
+                                                 const Transform3d &object_to_slicing_frame, double first, double h, double host_z)
+{
+    std::vector<FieldRoad> out;
+    const auto layers = object.layers();
+    if (layers.size() < 2 || tops.size() < 3 || part.empty())
+        return out;
+    const size_t            n = size_t(std::max(1., std::ceil((layers.back()->print_z - first) / h - 1e-6) + 1.));
+    std::vector<ExPolygons> slices(n);
+    BoundingBox             bbox;
+    for (size_t i = 0, j = 0; i < n; ++i) {
+        const double z = i == 0 ? 0.5 * first : first + (double(i) - 0.5) * h;
+        while (j + 1 < layers.size() && layers[j]->print_z < z)
+            ++j;
+        slices[i] = layers[j]->lslices;
+        bbox.merge(get_extents(slices[i]));
+    }
+    if (!bbox.defined)
+        return out;
+    const Point c_scaled = bbox.center();
+    for (ExPolygons &slice : slices)
+        for (ExPolygon &e : slice)
+            e.translate(-c_scaled.x(), -c_scaled.y());
+    static std::atomic<int> serial { 0 };
+    const std::string       name = object.model_object()->name + " support#" + std::to_string(serial++);
+    config.set_key_value("enable_support", new ConfigOptionBool(true));
+    config.set_key_value("wave_overhangs", new ConfigOptionBool(false));
+    TriangleMesh box = make_cube(unscale<double>(bbox.size().x()), unscale<double>(bbox.size().y()), first + double(n - 1) * h);
+    box.translate(float(unscale<double>(bbox.min.x())), float(unscale<double>(bbox.min.y())), 0.f);
+    Model        model;
+    ModelObject *model_object = model.add_object();
+    model_object->name        = name;
+    model_object->add_volume(std::move(box));
+    indexed_triangle_set enforcers, blockers;
+    add_support_modifiers(object, *model_object, object_to_slicing_frame, nullptr, 0., enforcers, blockers);
+    const Point placed = object.instances().front().shift_without_plate_offset();
+    model_object->add_instance()->set_offset(Vec3d(unscale<double>(placed.x()), unscale<double>(placed.y()), 0.));
+    const NativeSliceOverride registered(name, std::move(slices), std::move(enforcers), std::move(blockers));
+    Print                     print;
+    const NestedFieldSlice    nested;
+    process_nested(print, model, config, object);
+    if (print.objects().empty())
+        return out;
+
+    constexpr double                 Piece = 6., Span = 3.;
+    std::vector<std::vector<size_t>> by_layer;
+    BoundingBoxf                     extent;
+    for (const FieldRoad &r : part)
+        for (const Vec3d &q : r.tip)
+            extent.merge(Vec2d(q.head<2>()));
+    for (const SupportLayer *layer : print.objects().front()->support_layers()) {
+        std::vector<const ExtrusionPath *> paths;
+        flatten(&layer->support_fills, paths);
+        const double        z = layer->print_z;
+        std::vector<size_t> made;
+        for (const ExtrusionPath *path : paths) {
+            const Points3 &src = path->polyline.points;
+            if (src.size() < 2)
+                continue;
+            auto at = [&](size_t k) { return Vec2d(unscale<double>(src[k].x() + c_scaled.x()), unscale<double>(src[k].y() + c_scaled.y())); };
+            std::vector<Vec2d>  qs { at(0) };
+            std::vector<double> run { 0. };
+            for (size_t k = 1; k < src.size(); ++k) {
+                const Vec2d a = at(k - 1), b = at(k);
+                const double len = (b - a).norm();
+                const int    m   = std::max(1, int(std::ceil(len / 0.5)));
+                for (int t = 1; t <= m; ++t) {
+                    qs.push_back(a + (b - a) * (double(t) / m));
+                    run.push_back(run.back() + len / m);
+                }
+            }
+            std::vector<double> level(qs.size());
+            for (size_t k = 0; k < qs.size(); ++k)
+                level[k] = field.phi(Vec3d(qs[k].x(), qs[k].y(), z));
+            for (size_t s0 = 0; s0 + 1 < qs.size();) {
+                size_t s1 = s0 + 1;
+                double lo = std::min(level[s0], level[s1]), hi = std::max(level[s0], level[s1]);
+                while (s1 + 1 < qs.size() && run[s1] - run[s0] < Piece) {
+                    lo = std::min(lo, level[s1 + 1]);
+                    hi = std::max(hi, level[s1 + 1]);
+                    if (hi - lo > Span * h)
+                        break;
+                    ++s1;
+                }
+                FieldRoad road;
+                Polyline3 polyline;
+                for (size_t k = s0; k <= s1; ++k) {
+                    polyline.points.push_back(Point3::new_scale(qs[k].x(), qs[k].y(), z - host_z));
+                    road.tip.emplace_back(qs[k].x(), qs[k].y(), z);
+                    extent.merge(qs[k]);
+                }
+                const size_t m = polyline.points.size();
+                road.path = std::make_unique<ExtrusionPathConformal>(std::move(polyline), *path, std::vector<float>(m, path->height),
+                                                                     std::vector<Vec3f>(m, Vec3f::UnitZ()));
+                made.push_back(out.size());
+                out.push_back(std::move(road));
+                s0 = s1;
+            }
+        }
+        if (!made.empty())
+            by_layer.push_back(std::move(made));
+    }
+    if (out.empty())
+        return out;
+    extent.offset(3.);
+    const HeightField grid = HeightField::layout(extent, SupportCell);
+    PartPoints        part_at;
+    for (const FieldRoad &r : part)
+        for (size_t i = 0; i < r.tip.size(); ++i) {
+            const int n_sub = i == 0 ? 0 : std::max(1, int(std::ceil((r.tip[i] - r.tip[i - 1]).norm() / 0.25)));
+            for (int t = i == 0 ? 0 : 1; t <= n_sub; ++t) {
+                const Vec3d p = i == 0 ? r.tip[0] : Vec3d(r.tip[i - 1] + (r.tip[i] - r.tip[i - 1]) * (double(t) / n_sub));
+                int         ix, iy;
+                if (support_cell_of(grid, p.x(), p.y(), ix, iy))
+                    part_at[support_cell_key(ix, iy)].emplace_back(p, r.layer);
+            }
+        }
+    const size_t n_roads = out.size();
+    const auto [cycles, head_cycles] = order_planar_support_roads(out, by_layer, field, tops, grid, part_at,
+                                                                  1.125 * object.print()->config().nozzle_diameter.get_at(0), false);
+    BOOST_LOG_TRIVIAL(info) << "Native tree support " << object.model_object()->name << ": " << by_layer.size() << " layers, " << n_roads
+                            << " roads, " << cycles << " order cycles, " << head_cycles << " head cycles";
+    return out;
+}
+
 }
 
 void build_native_patch(PrintObject &object, const std::shared_ptr<const LayerField> &field, ConformalResult &result)
@@ -932,8 +1132,9 @@ void build_native_patch(PrintObject &object, const std::shared_ptr<const LayerFi
             config.set_key_value(key, object.config().option(key)->clone());
     config.set_deserialize_strict("independent_support_layer_height", "0");
     const bool tree_support = is_tree(object.config().support_type.value);
+    const bool planar_tree_support = tree_support && slant;
     const bool use_native_planar_support = native_planar_support() && !tree_support;
-    if (use_native_planar_support)
+    if (use_native_planar_support || planar_tree_support)
         config.set_key_value("enable_support", new ConfigOptionBool(false));
     const double            height = banded ? tops.back() : first + double(K - 1) * h;
     TriangleMesh            box    = make_cube(unscale<double>(bbox.size().x()), unscale<double>(bbox.size().y()), height);
@@ -944,25 +1145,8 @@ void build_native_patch(PrintObject &object, const std::shared_ptr<const LayerFi
     model_object->add_volume(std::move(box));
     // The slice override supplies the part geometry. Only support modifiers become nested volumes.
     indexed_triangle_set painted_enforcers, painted_blockers;
-    if (tree_support && object.config().enable_support.value) {
-        for (const ModelVolume *volume : object.model_object()->volumes) {
-            throw_if_canceled(object);
-            const Transform3d volume_trafo = object_to_slicing_frame * volume->get_matrix();
-            auto flatten_to_field = [&](indexed_triangle_set annotation) {
-                its_transform(annotation, volume_trafo, true);
-                annotation = Native::refine(std::move(annotation), np.mesh_edge_max);
-                for (stl_vertex &v : annotation.vertices)
-                    v.z() = float(field->phi(v.cast<double>()));
-                return annotation;
-            };
-            if (volume->is_support_enforcer() || volume->is_support_blocker())
-                model_object->add_volume(TriangleMesh(flatten_to_field(volume->mesh().its)), volume->type());
-            else if (volume->is_model_part() && volume->is_fdm_support_painted()) {
-                its_merge(painted_enforcers, flatten_to_field(volume->supported_facets.get_facets_strict(*volume, EnforcerBlockerType::ENFORCER)));
-                its_merge(painted_blockers, flatten_to_field(volume->supported_facets.get_facets_strict(*volume, EnforcerBlockerType::BLOCKER)));
-            }
-        }
-    }
+    if (tree_support && !planar_tree_support && object.config().enable_support.value)
+        add_support_modifiers(object, *model_object, object_to_slicing_frame, field.get(), np.mesh_edge_max, painted_enforcers, painted_blockers);
     if (banded) {
         const double anchor = std::max(first, conformal_field->level_anchor()), body = conformal_field->body_height();
         std::vector<coordf_t> profile { 0., first, first - 1e-4, first };
@@ -976,22 +1160,7 @@ void build_native_patch(PrintObject &object, const std::shared_ptr<const LayerFi
     const NativeSliceOverride registered(name, std::move(shifted), std::move(painted_enforcers), std::move(painted_blockers));
     Print                     print;
     const NestedFieldSlice    nested;
-    try {
-        print.apply(model, config);
-        const PrintBase *outer = object.print();
-        print.set_status_callback([&print, outer](const PrintBase::SlicingStatus &) {
-            if (outer->canceled())
-                print.cancel();
-        });
-        print.process();
-    } catch (const CanceledException &) {
-        throw;
-    } catch (const SlicingErrors &errors) {
-        throw Slic3r::SlicingError(std::string(_u8L("Native curved layers: slicing failed: ")) + print.slicing_errors_message(errors));
-    } catch (const std::exception &ex) {
-        throw Slic3r::SlicingError(std::string(_u8L("Native curved layers: slicing failed: ")) + ex.what());
-    }
-    throw_if_canceled(object);
+    process_nested(print, model, config, object);
     if (print.objects().empty())
         return;
     const PrintObject &sliced = *print.objects().front();
@@ -1147,13 +1316,21 @@ void build_native_patch(PrintObject &object, const std::shared_ptr<const LayerFi
         for (FieldRoad &r : planar)
             if (r.path)
                 roads.push_back(std::move(r));
+    } else if (planar_tree_support && object.config().enable_support.value) {
+        std::vector<FieldRoad> planar = planar_tree_support_roads(object, *field, roads, tops, config, object_to_slicing_frame, first, h,
+                                                                  host->print_z);
+        for (FieldRoad &r : planar)
+            if (r.path) {
+                roads.push_back(std::move(r));
+                ++support_paths;
+            }
     }
     FieldOrderParams op;
     op.head       = resolve_head_envelope(object.print()->config());
     op.kinematics = kinematics.get();
     op.max_tilt   = std::max(0., tilt_budget(*kinematics) - Geometry::deg2rad(1.));
     op.lean_max   = 0.;
-    op.planar_support = use_native_planar_support && object.config().enable_support.value;
+    op.planar_support = (use_native_planar_support || planar_tree_support) && object.config().enable_support.value;
     op.axis_blend     = native_axis_key("NP_NATIVE_AXIS_BLEND", 10., kinematics->rotary_count() > 0);
     const size_t road_layers = n - layer_offset;
     op.layer_top.assign(tops.begin() + std::ptrdiff_t(layer_offset), tops.begin() + std::ptrdiff_t(n));
