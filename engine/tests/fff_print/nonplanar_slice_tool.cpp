@@ -1686,21 +1686,36 @@ struct PlateLayout
     bool                                                   implicit_plate_settings = true;
 };
 
+Model read_painted_input(const fs::path &file)
+{
+    if (! boost::algorithm::iequals(file.extension().string(), ".stl"))
+        return read_input(file.string());
+    TriangleMesh raw;
+    if (! raw.ReadSTLFile(file.string().c_str(), false) || raw.empty())
+        throw SlicingError("cannot read mesh " + file.filename().string(), "mesh_invalid", warning_object(file.filename().string()));
+    indexed_triangle_set its = std::move(raw.its);
+    its_merge_vertices(its);
+    Model model;
+    model.add_object(file.filename().string().c_str(), file.string().c_str(), TriangleMesh(std::move(its)));
+    model.add_default_instances();
+    return model;
+}
+
 struct PlateFiles
 {
     fs::path                                      dir;
     bool                                          cache = true;
     std::map<std::string, std::unique_ptr<Model>> loaded;
 
-    const Model &operator()(const std::string &name)
+    const Model &operator()(const std::string &name, bool painted = false)
     {
         fs::path file = name;
         if (file.is_relative())
             file = dir / file;
-        auto it = cache ? loaded.find(file.string()) : loaded.end();
+        const std::string key = painted ? file.string() + "#painted" : file.string();
+        auto it = cache ? loaded.find(key) : loaded.end();
         if (it == loaded.end())
-            it = loaded.insert_or_assign(file.string(), cache ? std::make_unique<Model>(read_input(file.string())) :
-                                                                std::unique_ptr<Model>(new Model(read_input(file.string())))).first;
+            it = loaded.insert_or_assign(key, std::make_unique<Model>(painted ? read_painted_input(file) : read_input(file.string()))).first;
         if (it->second->objects.empty())
             throw std::runtime_error("no objects in " + file.string());
         return *it->second;
@@ -2255,7 +2270,7 @@ ModelVolume *add_plate_volume(ModelObject &object, const nlohmann::json &v, Plat
             mesh.set_init_shift(Vec3d(s.at(0).get<double>(), s.at(1).get<double>(), s.at(2).get<double>()));
         }
     } else
-        mesh = files(v.at("file").get<std::string>()).objects.front()->raw_mesh();
+        mesh = files(v.at("file").get<std::string>(), v.contains("paint")).objects.front()->raw_mesh();
     ModelVolume *volume = object.add_volume(std::move(mesh), type->second, false);
     volume->set_transformation(transform);
     if (!native_mesh) volume->center_geometry_after_creation();
@@ -2273,7 +2288,7 @@ ModelObject *add_plate_object(Model &model, const nlohmann::json &entry, PlateFi
 {
     if (!entry.contains("file") && !entry.contains("volumes"))
         throw std::runtime_error("plate object " + std::to_string(model.objects.size() + 1) + " needs a file or volumes");
-    ModelObject *object = entry.contains("file") ? model.add_object(*files(entry.at("file").get<std::string>()).objects.front()) : model.add_object();
+    ModelObject *object = entry.contains("file") ? model.add_object(*files(entry.at("file").get<std::string>(), entry.contains("paint")).objects.front()) : model.add_object();
     object->name = entry.value("name", fs::path(entry.contains("file") ? entry.at("file").get<std::string>() : "object").stem().string());
     object->clear_instances();
     if (entry.contains("input_file")) object->input_file = entry.at("input_file").get<std::string>();
