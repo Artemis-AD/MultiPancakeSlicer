@@ -5550,11 +5550,14 @@ std::string GCode::generate_skirt(const Print &print,
 
     if (auto loops_it = skirt_loops_per_extruder.find(extruder_id); loops_it != skirt_loops_per_extruder.end()) {
         const std::pair<size_t, size_t> loops = loops_it->second;
+        const float skirt_layer_height = float(skirt_done.back() - (skirt_done.size() == 1 ? 0. : skirt_done[skirt_done.size() - 2]));
+        if (!first_layer && skirt_layer_height > print.skirt_flow().nozzle_diameter())
+            return gcode;
        
         set_origin(unscaled(offset));
 
         m_avoid_crossing_perimeters.use_external_mp();
-        Flow layer_skirt_flow = print.skirt_flow().with_height(float(skirt_done.back() - (skirt_done.size() == 1 ? 0. : skirt_done[skirt_done.size() - 2])));
+        Flow layer_skirt_flow = print.skirt_flow().with_height(skirt_layer_height);
         double mm3_per_mm = layer_skirt_flow.mm3_per_mm();
         const size_t start_idx = (first_layer || !print.m_config.single_loop_draft_shield)
                                  ? loops.first
