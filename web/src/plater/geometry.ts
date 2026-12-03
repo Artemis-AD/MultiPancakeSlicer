@@ -130,6 +130,10 @@ export function paintShading(geo: THREE.BufferGeometry, ready: () => void): THRE
   }, index ? [positions.buffer, index.buffer] : [positions.buffer]);
   return undefined;
 }
+export function disposePaintShading(geo: THREE.BufferGeometry) {
+  paintShadingOf.get(geo)?.dispose();
+  paintShadingOf.delete(geo);
+}
 
 let shellsChecked: ((geo: THREE.BufferGeometry) => void) | null = null;
 export const onShellsChecked = (f: (geo: THREE.BufferGeometry) => void) => void (shellsChecked = f);

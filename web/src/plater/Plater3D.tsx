@@ -29,7 +29,7 @@ import { outOfReach } from './nozzleReach';
 import { subscribeTheme } from '../theme';
 import { pixelRatio, watchPixelRatio } from './pixelRatio';
 import { raycastBvh, type Bvh } from './bvh';
-import { drawn, instanceBox, instanceMatrix, outsideBed, paintShading, parsePoints, requestDisplay, volumeWorld } from './geometry';
+import { disposePaintShading, drawn, instanceBox, instanceMatrix, outsideBed, paintShading, parsePoints, requestDisplay, volumeWorld } from './geometry';
 import { cutNormal, cutPoint, cutTarget, setCut } from './cut';
 import { setSlant, slantAngles, slantNormal, slantPoint, slantTarget } from './slant';
 import { CONNECTOR, connectorAt, connectorWorld, planeRotation, planeUV, SECTORS } from './cutJoints';
@@ -572,7 +572,7 @@ void main() {
           meshes.delete(id);
         }
       const live = new Set([...s.objects, ...s.projectPlates.flatMap((p) => p.objects)].flatMap((o) => [o.geometry, ...(o.volumes ?? []).map((v) => v.geometry)]));
-      for (const g of liveGeometries) if (!live.has(g)) { g.dispose(); const d = drawn(g); d?.display.dispose(); d?.motion?.dispose(); d?.edges?.dispose(); }
+      for (const g of liveGeometries) if (!live.has(g)) { g.dispose(); const d = drawn(g); d?.display.dispose(); d?.motion?.dispose(); d?.edges?.dispose(); disposePaintShading(g); }
       for (const g of live) if (!drawn(g)) requestDisplay(g, render);
       liveGeometries = live;
       syncCut(s);
