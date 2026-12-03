@@ -21,7 +21,7 @@ interface Calib {
   run(v: Values, cfg: ReturnType<typeof printer>): string | { kind: string; params: Values };
 }
 
-const num = (v: string) => Number(v);
+const num = (v: string) => v.trim() === '' ? Number.NaN : Number(v);
 const first = (v: unknown) => String(Array.isArray(v) ? v[0] ?? '' : v ?? '');
 
 function printer() {
@@ -65,7 +65,7 @@ export const CALIBS: Record<Exclude<CalibMenu, 'nonplanar'>, Calib> = {
       preset: (t): Values => (TEMPS[t] ? { start: String(TEMPS[t][0]), end: String(TEMPS[t][1]) } : {}) }],
     fields: [{ key: 'start', label: 'Start temp: ', unit: '℃' }, { key: 'end', label: 'End temp: ', unit: '℃' }, { key: 'resize', label: 'Auto-scale for nozzle', check: true }],
     defaults: (p) => { const t = tempType(p.filament); return { type: t, start: String(TEMPS[t][0]), end: String(TEMPS[t][1]), resize: '1' }; },
-    run: (v) => num(v.start) > 500 || num(v.end) < 155 || num(v.start) < num(v.end) + 5
+    run: (v) => !(num(v.start) <= 500 && num(v.end) >= 155 && num(v.start) >= num(v.end) + 5)
       ? 'Oops! Check those temperatures:\nStart temp ≤ 500 °C\nEnd temp ≥ 155 °C\nStart temp ≥ End temp + 5 °C'
       : { kind: 'temp-tower', params: { start: v.start, end: v.end, resize: v.resize } },
   },
@@ -89,7 +89,7 @@ export const CALIBS: Record<Exclude<CalibMenu, 'nonplanar'>, Calib> = {
     ],
     defaults: (p) => ({ extruder: p.bowden ? 'bowden' : 'dde', method: 'pa-tower', accelerations: '', speeds: '', ...paDefaults('pa-tower', p.bowden) }),
     run: (v) => {
-      if (num(v.start) < 0 || num(v.step) < 0.001 || num(v.end) <= num(v.start) + num(v.step))
+      if (!(num(v.start) >= 0 && num(v.step) >= 0.001 && num(v.end) > num(v.start) + num(v.step)))
         return 'Oops! Check those PA values:\nStart PA ≥ 0\nPA step ≥ 0.001\nEnd PA > Start PA + PA step';
       const list = (s: string) => s.split(/[,\s]+/).filter(Boolean).map(Number).filter((x) => x > 0).join(';');
       const params: Values = { start: v.start, end: v.end, step: v.step };
@@ -120,7 +120,7 @@ export const CALIBS: Record<Exclude<CalibMenu, 'nonplanar'>, Calib> = {
     defaults: (p) => ({ model: '0', ...(p.junction ? { start: '0.000', end: '0.250' } : { start: '1.000', end: '15.000' }) }),
     run: (v, p) => {
       const max = p.junction ? 0.3 : 100;
-      return num(v.start) < 0 || num(v.end) > max || num(v.end) <= num(v.start)
+      return !(num(v.start) >= 0 && num(v.end) <= max && num(v.end) > num(v.start))
         ? `Oops! Check those cornering values:\n0 ≤ Start < End ≤ ${max.toFixed(3)}` : { kind: 'cornering', params: v };
     },
   },
@@ -138,7 +138,7 @@ export const CALIBS: Record<Exclude<CalibMenu, 'nonplanar'>, Calib> = {
       const axes = p.reprap ? ['x'] : ['x', 'y'];
       if (axes.some((a) => !(num(v[`freq_start_${a}`]) > 0 && num(v[`freq_start_${a}`]) < num(v[`freq_end_${a}`]) && num(v[`freq_end_${a}`]) < 500)))
         return 'Oops! Check those frequencies:\n0 < Start < End < 500 Hz';
-      if (!(num(v.damping) >= 0 && num(v.damping) <= 1)) return 'Damp needs to be between 0 and 1 (0 ≤ Damp ≤ 1).';
+      if (!(num(v.damping) >= 0 && num(v.damping) < 1)) return 'Oops! Damp needs to be between 0 and 1 (0 ≤ Damp < 1).';
       const { freq_start_y, freq_end_y, ...rest } = v;
       return { kind: 'input-shaping-freq', params: p.reprap ? rest : { ...rest, freq_start_y, freq_end_y } };
     },

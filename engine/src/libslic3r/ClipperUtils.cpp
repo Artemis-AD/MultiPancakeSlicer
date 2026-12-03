@@ -367,9 +367,10 @@ void c2_attach_stray_holes(ExPolygons &out, size_t first, const std::vector<cons
         std::sort(candidates.begin(), candidates.end(), [&areas](size_t a, size_t b) { return areas[a] < areas[b]; });
         auto larger = std::upper_bound(candidates.begin(), candidates.end(), hole_area, [&areas](double area, size_t idx) { return area < areas[idx]; });
         if (auto it = std::find_if(larger, candidates.end(), [&out, &hole](size_t idx) { return path_encloses(out[idx].contour, hole); });
-            it == candidates.end())
+            it == candidates.end()) {
+            hole.reverse();
             out.emplace_back().contour = std::move(hole);
-        else
+        } else
             out[*it].holes.emplace_back(std::move(hole));
     }
 }

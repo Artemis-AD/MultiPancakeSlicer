@@ -391,15 +391,9 @@ export function paintJson(o: Paintable): Record<string, Record<string, string>> 
   for (const kind of PAINT_KINDS) {
     const painting = paintOf(o, kind);
     if (!painting) continue;
-    const degenerate: number[] = [];
-    for (let t = 0, T = triangleCount(o.geometry); t < T; t++) {
-      const a = corner(o.geometry, t, 0), b = corner(o.geometry, t, 1), c = corner(o.geometry, t, 2);
-      if (a === b || b === c || a === c) degenerate.push(t);
-    }
-    const before = (t: number) => { let lo = 0, hi = degenerate.length; while (lo < hi) { const m = (lo + hi) >> 1; if (degenerate[m] < t) lo = m + 1; else hi = m; } return lo; };
     const map: Record<string, string> = {};
     for (const [t, node] of [...painting].sort((x, y) => x[0] - y[0]))
-      if (!degenerate.includes(t)) map[String(t - before(t))] = paintString(node);
+      map[String(t)] = paintString(node);
     if (Object.keys(map).length) out[kind] = map;
   }
   return Object.keys(out).length ? out : undefined;

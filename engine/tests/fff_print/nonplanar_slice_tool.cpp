@@ -224,10 +224,15 @@ void clear_object_modes(Model &model)
 {
     for (ModelObject *object : model.objects) {
         object->config.erase("nonplanar_mode");
-        for (ModelVolume *volume : object->volumes)
+        object->config.erase("wave_overhangs");
+        for (ModelVolume *volume : object->volumes) {
             volume->config.erase("nonplanar_mode");
-        for (auto &[range, range_config] : object->layer_config_ranges)
+            volume->config.erase("wave_overhangs");
+        }
+        for (auto &[range, range_config] : object->layer_config_ranges) {
             range_config.erase("nonplanar_mode");
+            range_config.erase("wave_overhangs");
+        }
     }
 }
 
@@ -3780,6 +3785,7 @@ int main(int argc, char **argv)
         }
         if (args.force_planar) {
             config.set_key_value("nonplanar_mode", new ConfigOptionEnum<NonplanarMode>(NonplanarMode::Off));
+            config.set_key_value("wave_overhangs", new ConfigOptionBool(false));
             clear_object_modes(model);
         }
         if (! args.confirm_up.empty()) {
