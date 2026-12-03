@@ -3224,6 +3224,7 @@ PrintObject::project_nonplanar_surfaces()
     std::vector<std::unique_ptr<ShellLayer>> shells;
     std::vector<std::vector<ExPolygons>> replaced(m_layers.size());
     Polygons patch_polygons;
+    std::map<int, Polygons> shell_footprints;
     std::map<int, Polygons> top_footprints;
     std::map<int, float> top_insets;
     for (size_t i = 0; i < m_layers.size(); ++i) {
@@ -3237,6 +3238,7 @@ PrintObject::project_nonplanar_surfaces()
                 if (surface.is_nonplanar()) {
                     target.slices.surfaces.push_back(surface);
                     polygons_append(patch_polygons, to_polygons(surface.expolygon));
+                    polygons_append(shell_footprints[surface.source_surface_id], to_polygons(surface.expolygon));
                     if (surface.distance_to_top >= 0.f && surface.distance_to_top < 0.001f) {
                         polygons_append(top_footprints[surface.source_surface_id], to_polygons(surface.expolygon));
                         top_insets[surface.source_surface_id] = std::max(top_insets[surface.source_surface_id],
@@ -3274,6 +3276,17 @@ PrintObject::project_nonplanar_surfaces()
         Nonplanar::make_continuous_curved_tops(*this, boundary_layers);
     Nonplanar::finish_curved_top_boundaries(*this, boundary_layers);
     const ExPolygons patch_footprint = union_ex(patch_polygons);
+    struct ThinShell { double bottom, top; Polygons area; };
+    std::vector<ThinShell> thin_shells;
+    const float thin = float(scale_(0.5 * m_config.min_bead_width.get_abs_value(m_print->config().nozzle_diameter.get_at(0))));
+    for (const NonplanarSurface &surface : this->nonplanar_surfaces())
+        if (const auto shell = shell_footprints.find(surface.stable_id); shell != shell_footprints.end()) {
+            const ExPolygons whole = union_ex(shell->second);
+            Polygons narrow = to_polygons(diff_ex(whole, opening_ex(whole, thin), ApplySafetyOffset::No));
+            if (!narrow.empty())
+                thin_shells.push_back({ surface.stats.min.z - (curved_top_layers(*this) + 1) * m_config.layer_height.value, surface.stats.max.z,
+                                        offset(narrow, float(scale_(0.01))) });
+        }
     if (!m_nonplanar_repair) m_nonplanar_repair = std::make_shared<Nonplanar::RepairHints>();
     m_nonplanar_repair->curved_top_areas.clear();
     for (const auto &[id, polygons] : top_footprints)
@@ -3295,7 +3308,10 @@ PrintObject::project_nonplanar_surfaces()
             auto footprint = inset_footprints.find(inset);
             if (footprint == inset_footprints.end())
                 footprint = inset_footprints.emplace(inset, offset_ex(patch_footprint, inset)).first;
-            const ExPolygons area = intersection_ex(replaced[i][r], footprint->second, ApplySafetyOffset::No);
+            ExPolygons area = intersection_ex(replaced[i][r], footprint->second, ApplySafetyOffset::No);
+            for (const ThinShell &shell : thin_shells)
+                if (!area.empty() && m_layers[i]->slice_z >= shell.bottom && m_layers[i]->slice_z <= shell.top + m_layers[i]->height)
+                    area = diff_ex(area, shell.area, ApplySafetyOffset::No);
             const LayerRegion &source_shell = *shells[i]->get_region(int(r));
             if (!area.empty() || source_shell.has_extrusions())
                 m_nonplanar_repair->curved_scaffold->remember(region);
