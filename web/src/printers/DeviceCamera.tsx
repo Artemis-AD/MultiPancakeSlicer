@@ -52,6 +52,7 @@ function MP4Camera({ url, onError, onRatio }: { url: string; onError(message: st
         if (media.readyState !== 'open') throw new Error('Camera stream disconnected');
         const buffer = media.addSourceBuffer(mime);
         const waitUpdate = (work: () => void) => new Promise<void>((resolve, reject) => {
+          if (abort.signal.aborted) { reject(abort.signal.reason); return; }
           const done = () => { cleanup(); resolve(); }, failed = () => { cleanup(); reject(new Error('Oops! Couldn\'t decode the live video stream from the camera.')); };
           const cleanup = () => { buffer.removeEventListener('updateend', done); buffer.removeEventListener('error', failed); abort.signal.removeEventListener('abort', failed); };
           buffer.addEventListener('updateend', done, { once: true }); buffer.addEventListener('error', failed, { once: true }); abort.signal.addEventListener('abort', failed, { once: true });
@@ -75,6 +76,7 @@ function MP4Camera({ url, onError, onRatio }: { url: string; onError(message: st
           }
         }
       } catch (error) { if (!abort.signal.aborted) onError(error instanceof Error ? error.message : 'Camera unavailable'); }
+      finally { abort.abort(); }
     };
     try {
       media = new Ctor();

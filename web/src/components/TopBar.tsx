@@ -1,4 +1,5 @@
 import { appUrl } from '../app-url';
+import { hasPrintableObjects } from '../slice-input';
 import { openUrlImport } from '../url-import';
 import { openLibrary } from '../navigation';
 import { preloadable } from '../preloadable';
@@ -198,7 +199,7 @@ function SideOptions({ options, value, onChange, actions = [], className = 'btn'
 export function TabBar() {
   const tab = useStore((s) => s.tab);
   const job = useStore((s) => s.job);
-  const hasObjects = useStore((s) => s.objects.length > 0);
+  const hasObjects = useStore(hasPrintableObjects);
   const outside = useStore(outsideVolumeWarning);
   const busy = job.state === 'running' || job.state === 'submitting';
   const exportEnabled = useStore(canExport);

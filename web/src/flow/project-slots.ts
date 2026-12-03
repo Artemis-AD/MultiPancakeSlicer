@@ -2,7 +2,7 @@ import { appUrl } from '../app-url';
 import type { Config } from '../api/types';
 import { createMachine } from './fsm';
 import { getState, setState, subscribeStore, toast } from '../state/store';
-import { onLeaveDocument, undoable } from '../state/history';
+import { documentGeneration, onLeaveDocument, undoable } from '../state/history';
 import { documentStrip, type Strip } from '../profiles/slots';
 import { writeStrip } from '../profiles/slot-writes';
 import { catalogList } from '../catalog/read';
@@ -70,17 +70,22 @@ projectSlots.subscribe(({ value }) => {
 });
 
 async function use(o: SlotOffer) {
+  const generation = documentGeneration(), project = openProject(), printer = getState().printer;
+  const current = () => documentGeneration() === generation && openProject() === project && getState().printer === printer &&
+    projectSlots.get().value === 'used' && projectSlots.get().context.offer === o;
   const { strip: planned, values } = o, products = offerAdds(o);
   const added = new Map<string, string>();
   if (products.length) {
     try {
       const entries = (await catalogList('filaments')).entries;
+      if (!current()) return;
       await addCatalogProducts(products.flatMap((id) => entries.filter((e) => e.id === id).map((product) => ({ product }))));
       for (const id of products) { const r = getState().records.filaments.find((f) => f.product === id && !f.archived); if (r) added.set(id, r.id); }
     } catch (e) { toast('couldnt_add_projects_filaments', { detail: e instanceof Error ? e.message : String(e) }); return; }
   }
-  const s = getState(), filaments = planned.filaments.map((f) => f.startsWith(CATALOG) ? added.get(f.slice(CATALOG.length)) ?? '' : f);
   const { placeProject, followPlacement, printerName } = await import('./project-placement');
+  if (!current()) return;
+  const s = getState(), filaments = planned.filaments.map((f) => f.startsWith(CATALOG) ? added.get(f.slice(CATALOG.length)) ?? '' : f);
   const placed = placeProject(s, planned, filaments, o.placed);
   undoable("Use project's filaments", () => {
     if (!writeStrip(placed.strip, "Project's filaments")) return;

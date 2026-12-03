@@ -15,6 +15,8 @@ function eventArg(e: LayerEvent): string {
   return `${z}:${e.type}`;
 }
 
+export const hasPrintableObjects = (s: State) => s.objects.some((o) => !o.project?.placeholder && o.instances.some((i) => i.printable !== false));
+
 export function outputKind(s = getState()): 'gcode' | 'gcode.3mf' {
   const m = printerPreset(s);
   return m?.vendor === 'BBL' ? 'gcode.3mf' : 'gcode';

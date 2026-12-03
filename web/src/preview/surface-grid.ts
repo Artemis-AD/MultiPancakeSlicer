@@ -53,6 +53,7 @@ export function loadSurfaceGrid(id: string): Promise<void> {
         if (!r.ok) throw new Error(`${r.status}`);
         const g = await r.json();
         loaded.set(id, g && typeof g === 'object' ? decode(g) : null);
+        if (loaded.size > 4) loaded.delete(loaded.keys().next().value!);
       })
       .finally(() => pending.delete(id));
     pending.set(id, p);

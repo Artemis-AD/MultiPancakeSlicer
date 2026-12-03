@@ -8,6 +8,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pipeline } from 'node:stream/promises';
 
 const MAC = process.platform === 'darwin';
 const WINDOWS = process.platform === 'win32';
@@ -439,15 +440,16 @@ function menu() {
 
 function ipc() {
   ipcMain.handle('orca-desktop:bambu-connect', (e, jobId: unknown, filename: unknown) => {
-    if (!origin || new URL(e.senderFrame?.url ?? 'about:blank').origin !== origin) throw new Error('not the app');
+    const frame = e.senderFrame;
+    if (!origin || e.sender !== win?.webContents || !frame || frame !== e.sender.mainFrame || new URL(frame.url).origin !== origin) throw new Error('not the app');
     return openInBambuConnect(jobId, filename);
   });
   ipcMain.handle('orca-desktop:read-launch-files', (e, after: number) => {
-    if (!origin || new URL(e.senderFrame?.url ?? 'about:blank').origin !== origin) throw new Error('not the app');
+    if (!origin || e.sender !== win?.webContents || !e.senderFrame || e.senderFrame !== e.sender.mainFrame || new URL(e.senderFrame.url).origin !== origin) throw new Error('not the app');
     return readLaunchModels(after);
   });
   ipcMain.handle('orca-desktop:accept-launch-file', (e, id: number, index: number) => {
-    if (!origin || new URL(e.senderFrame?.url ?? 'about:blank').origin !== origin) throw new Error('not the app');
+    if (!origin || e.sender !== win?.webContents || !e.senderFrame || e.senderFrame !== e.sender.mainFrame || new URL(e.senderFrame.url).origin !== origin) throw new Error('not the app');
     const files = launchModels.get(id);
     if (files?.delete(index) && !files.size) launchModels.delete(id);
   });
@@ -469,22 +471,29 @@ function ipc() {
 async function openInBambuConnect(jobId: unknown, filename: unknown) {
   if (typeof jobId !== 'string' || !/^[0-9a-f]{16,64}$/.test(jobId)) throw new Error('Oops! That slice job isn\'t valid.');
   if (typeof filename !== 'string' || !/\.gcode\.3mf$/i.test(filename) || /[\\/\u0000-\u001f]/.test(filename) || filename.length > 240) throw new Error('Oops! That file name isn\'t valid.');
-  const dir = path.join(app.getPath('temp'), 'orca-bambu-connect');
-  fs.mkdirSync(dir, { recursive: true });
-  const target = path.join(dir, filename);
-  await new Promise<void>((resolve, reject) => {
-    http.get(`${origin}/api/jobs/${jobId}/download`, (res) => {
-      if (res.statusCode !== 200) { res.resume(); reject(new Error(`Oops! The sliced file isn't available anymore (HTTP ${res.statusCode}). Please slice the plate again.`)); return; }
-      const out = fs.createWriteStream(target);
-      res.pipe(out);
-      out.on('finish', () => resolve());
-      out.on('error', reject);
-    }).on('error', reject);
-  });
-  const name = filename.replace(/\.gcode\.3mf$/i, '');
-  const url = `bambu-connect://import-file?path=${encodeURIComponent(process.platform === 'win32' ? target.replace(/\\/g, '/') : target)}&name=${encodeURIComponent(name)}&version=1.0.0`;
-  try { await shell.openExternal(url); }
-  catch { throw new Error('Bambu Connect isn\'t installed on this computer yet. Download it from bambulab.com, then try sending again.'); }
+  const sessionDirectory = ownedSessionDirectory?.path;
+  if (!sessionDirectory || closing) throw new Error('PancakeSlicer is closing.');
+  const dir = await fs.promises.mkdtemp(path.join(sessionDirectory, 'bambu-connect-'));
+  const target = path.join(dir, 'plate.gcode.3mf');
+  try {
+    const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      const request = http.get(`${origin}/api/jobs/${jobId}/download`, resolve);
+      request.setTimeout(30_000, () => request.destroy(new Error('The sliced file download timed out.')));
+      request.on('error', reject);
+    });
+    if (res.statusCode !== 200) {
+      res.destroy();
+      throw new Error(`Oops! The sliced file isn't available anymore (HTTP ${res.statusCode}). Please slice the plate again.`);
+    }
+    await pipeline(res, fs.createWriteStream(target, { flags: 'wx', mode: 0o600 }));
+    const name = filename.replace(/\.gcode\.3mf$/i, '');
+    const url = `bambu-connect://import-file?path=${encodeURIComponent(process.platform === 'win32' ? target.replace(/\\/g, '/') : target)}&name=${encodeURIComponent(name)}&version=1.0.0`;
+    try { await shell.openExternal(url); }
+    catch { throw new Error('Bambu Connect isn\'t installed on this computer yet. Download it from bambulab.com, then try sending again.'); }
+  } catch (error) {
+    await fs.promises.rm(dir, { recursive: true, force: true }).catch(console.error);
+    throw error;
+  }
 }
 
 
@@ -614,7 +623,10 @@ async function start() {
   contents.on('render-process-gone', () => { deviceUi = null; });
   contents.on('destroyed', () => { deviceUi = null; });
   contents.on('will-navigate', (e, target) => {
-    if (new URL(target).origin !== origin) { e.preventDefault(); shell.openExternal(target); }
+    const url = new URL(target);
+    if (url.origin === origin) return;
+    e.preventDefault();
+    if (url.protocol === 'https:' || url.protocol === 'http:') void shell.openExternal(url.href).catch(console.error);
   });
   contents.setWindowOpenHandler(({ url: target }) => {
     const url = new URL(target);
@@ -624,9 +636,10 @@ async function start() {
         webPreferences: { session: rendererSession, contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false } });
       guide.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       if (!url.pathname.startsWith('/help/')) guide.on('page-title-updated', (event) => event.preventDefault());
-      guide.webContents.on('will-navigate', (event, next) => { if (new URL(next).origin !== origin) event.preventDefault(); });
+      guide.webContents.on('will-frame-navigate', (event) => { if (new URL(event.url).origin !== origin) event.preventDefault(); });
+      guide.webContents.on('will-redirect', (event) => { if (new URL(event.url).origin !== origin) event.preventDefault(); });
       void guide.loadURL(target).catch(console.error);
-    } else if ((url.protocol === 'https:' || url.protocol === 'http:') && url.origin !== origin) void shell.openExternal(target);
+    } else if ((url.protocol === 'https:' || url.protocol === 'http:') && url.origin !== origin) void shell.openExternal(target).catch(console.error);
     return { action: 'deny' };
   });
   await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(STARTING_PAGE)}`);
@@ -663,7 +676,7 @@ async function prepareQuit() {
   try {
     const flush = async () => {
       const contents = win?.webContents;
-      if (origin && contents && !contents.isDestroyed() && !contents.isCrashed() && contents.getURL().startsWith(origin))
+      if (origin && contents && !contents.isDestroyed() && !contents.isCrashed() && new URL(contents.getURL() || 'about:blank').origin === origin)
         await contents.executeJavaScript('window.orcaDesktop?.flushBeforeClose?.()');
     };
     const finished = await Promise.race([

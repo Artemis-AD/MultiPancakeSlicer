@@ -149,6 +149,7 @@ export interface JobView {
   status?: JobStatus;
   stale?: boolean;
   plateSignature?: string;
+  colours?: string[];
   warnings?: EngineWarning[];
   calib?: string;
   calibLog?: string[];

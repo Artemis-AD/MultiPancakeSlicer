@@ -18,7 +18,7 @@ import { sliceProgress } from './api/progress';
 import { connect, surfaceConfigBlocker, type Api } from './api/client';
 import { validateProfileSubmission } from './profiles/submission';
 import { shortTime } from './preview/format';
-import { calibProject, firstLayer, jobFields, outputKind, plateSignature } from './slice-input';
+import { calibProject, firstLayer, hasPrintableObjects, jobFields, outputKind, plateSignature } from './slice-input';
 import { arrange, bakeStl, bedBounds, instanceBox, loadMesh, loadProject, nextFreeSpot, parsePoints, plateJson, outsideBed } from './plater/geometry';
 import { projectEdits } from './plater/projectTransforms';
 import { confirmDialog, numberDialog, promptDialog } from './components/Ask';
@@ -31,6 +31,7 @@ import { nativeSupportCapable } from './settings-env';
 import { preferredHeight } from './profiles/context';
 import { loadPreviewView } from './components/preview-loader';
 import { slotFilaments } from './profiles/slots';
+import { filamentColor } from './plater/filamentColor';
 import { DEMO } from './demo/config';
 import { recordWarnings } from './engine-warnings';
 import { pickFiles } from './file-picker';
@@ -483,7 +484,7 @@ export function runJob(api: Api, request: JobRequest, signature: string, sink: J
   };
 }
 
-export async function plateJob(s = getState(), ask = true): Promise<JobRequest | string | null> {
+export async function plateJob(s = getState(), ask = true, remap?: (apply: () => void) => State | null): Promise<JobRequest | string | null> {
   const offers = await import('./flow/project-slots');
   if (offers.offerUndecided()) return offers.OFFER_UNDECIDED;
   const outside = outsideVolumeWarning(s);
@@ -491,9 +492,15 @@ export async function plateJob(s = getState(), ask = true): Promise<JobRequest |
   const slots = await import('./printers/slot-check'), issues = slots.slotIssues(s);
   if (issues.missing.size) {
     const text = [`${slots.missingText(issues)}.`, ...(issues.empty.size ? [`${slots.emptyText(issues)}. Choose its filament under the printer.`] : [])].join('\n');
+    if (!slotFilaments(s).some(Boolean)) return text;
     if (!ask || !(await confirmDialog('Oops, that slot isn\'t available', text, ['Move to a free slot', 'Cancel']))) return ask ? null : text;
-    slots.remapMissing(issues);
-    return plateJob(getState(), ask);
+    const apply = () => slots.remapMissing(issues);
+    if (!remap) {
+      apply();
+      return plateJob(getState(), ask);
+    }
+    const next = remap(apply);
+    return next && plateJob(next, ask, remap);
   }
   if (issues.empty.size) return `${slots.emptyText(issues)}. Choose its filament under the printer first.`;
   const finConflicts = (await import('./plater/supportFins')).supportFinsConflicts(s);
@@ -510,27 +517,39 @@ let cancelJob: (() => void) | null = null;
 
 export async function slice(calib?: { kind: string; params: string; head?: string }) {
   if (DEMO) return void toast('demo_no_engine');
-  const [{methodAvailability}, {methodSelectionProblem}] = await Promise.all([import('./profiles/method-context'), import('./profiles/capabilities')]);
-  const s = getState();
-  if (!s.api || !s.objects.length && !calib || s.job.state === 'running' || s.job.state === 'submitting') return;
-  const methodProblem = methodSelectionProblem(methodAvailability(s), effectiveConfig(s,'process'));
-  if(methodProblem) return void setState({job:{state:'failed',pct:0,stage:'',error:`That slicing method isn't available right now: ${methodProblem.reason}`,errorCode:'slice_refused'}});
+  let s = getState();
+  if (!s.api || (!calib && !hasPrintableObjects(s)) ||
+    s.job.state === 'running' || s.job.state === 'submitting') return;
+  const api = s.api;
   const generation = ++sliceGeneration, document = documentGeneration(), projectId = projectFlow.get().context.id, plate = s.plateIndex;
   const current = () => generation === sliceGeneration && document === documentGeneration() && projectId === projectFlow.get().context.id && plate === getState().plateIndex;
-  const signature = plateSignature(s);
+  let signature = plateSignature(s);
+  const unchanged = () => current() && getState().api === api && plateSignature(getState()) === signature;
+  const [{methodAvailability}, {methodSelectionProblem}] = await Promise.all([import('./profiles/method-context'), import('./profiles/capabilities')]);
+  if (!unchanged()) return;
+  const methodProblem = methodSelectionProblem(methodAvailability(s), effectiveConfig(s, 'process'));
+  if (methodProblem) return void setState({ job: { state: 'failed', pct: 0, stage: '', error: `That slicing method isn't available right now: ${methodProblem.reason}`, errorCode: 'slice_refused' } });
   const { library, output } = jobFields(s);
   const request = calib ? { library, project: calibProject(s, calib.kind), output, events: [], files: [], calib: calib.kind, calib_params: calib.params, calib_head: calib.head }
-    : await plateJob(s).catch((e: unknown) => String(e));
-  if (!current() || request === null) return;
+    : await plateJob(s, true, (apply) => {
+      if (!unchanged()) return null;
+      apply();
+      s = getState();
+      signature = plateSignature(s);
+      return s;
+    }).catch((e: unknown) => String(e));
+  if (!unchanged() || request === null) return;
   if (typeof request === 'string') return void setState({ job: { state: 'failed', pct: 0, stage: '', error: request, errorCode: 'slice_refused' } });
   const navigation = beginSlicePreview(signature);
   void loadPreviewView();
   setState({ tab: 'prepare', job: { state: 'submitting', pct: 0, stage: 'uploading', plateSignature: signature, calib: calib?.kind } });
-  cancelJob = runJob(s.api, request, signature, {
+  const colours = slotFilaments(s).map((_, i) => filamentColor(s, i + 1));
+  cancelJob = runJob(api, request, signature, {
     progress: ({ id, ...p }) => { if (!current()) return; bindSlicePreview(navigation, id); setState(st => id ? {job: {...st.job, id, state: 'running', ...p}} : st.job.state === 'submitting' ? {job: {...st.job, ...p}} : {}); },
-    done: (job) => { if (!current()) return; bindSlicePreview(navigation, job.id); setState({job: {...job, stale: plateSignature(getState()) !== signature}}); },
+    done: (job) => { if (!current()) return; bindSlicePreview(navigation, job.id); setState({job: {...job, colours, stale: plateSignature(getState()) !== signature}}); },
     failed: (error, errorCode) => { if (current()) setState(st => ({job: {...st.job, state: 'failed', error, errorCode}})); },
   }, calib?.kind);
+  return true;
 }
 
 export function cancelSlice() {
