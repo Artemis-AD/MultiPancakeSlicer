@@ -20,7 +20,7 @@ function bedAssetUrl(machine: PrinterPreset | undefined, kind: 'model' | 'textur
 }
 
 export const bedKey = (machine: PrinterPreset | undefined) =>
-  JSON.stringify([machine?.name, machine?.config.printable_area, machine?.config.extruder_printable_area, bedAssetUrl(machine, 'texture'), bedAssetUrl(machine, 'model'), isDark()]);
+  JSON.stringify([machine?.name, machine?.config.printable_area, machine?.config.printable_height, machine?.config.extruder_printable_area, bedAssetUrl(machine, 'texture'), bedAssetUrl(machine, 'model'), isDark()]);
 
 export function showBedFor(bed: THREE.Object3D | null | undefined, camera: THREE.Camera, gridlines = true) {
   if (!bed) return;
