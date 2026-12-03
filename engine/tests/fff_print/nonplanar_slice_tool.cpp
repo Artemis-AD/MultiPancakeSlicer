@@ -490,8 +490,9 @@ Args parse_args(int argc, char **argv)
             const std::string value = next();
             size_t used = 0;
             try { a.stage_cache_max_mb = std::stoull(value, &used); } catch (const std::exception &) { used = 0; }
-            if (used != value.size() || a.stage_cache_max_mb == 0)
-                usage("--stage-cache-max-mb expects a positive integer");
+            if (used != value.size() || value.find_first_not_of("0123456789") != std::string::npos ||
+                a.stage_cache_max_mb == 0 || a.stage_cache_max_mb > (std::numeric_limits<uint64_t>::max() >> 20))
+                usage("--stage-cache-max-mb expects a positive integer whose byte count fits in 64 bits");
         }
         else if (arg == "--explain") a.explain = true;
         else if (arg == "--atom") {
@@ -533,7 +534,7 @@ Args parse_args(int argc, char **argv)
             const std::string kv = next();
             const size_t      eq = kv.find('=');
             if (eq == std::string::npos || eq == 0)
-                throw std::runtime_error("--research takes NAME=VALUE");
+                usage("--research takes NAME=VALUE");
             Slic3r::set_research_switch(kv.substr(0, eq), kv.substr(eq + 1));
         }
         else if (arg == "--calib") a.calib = next();
@@ -571,8 +572,9 @@ Args parse_args(int argc, char **argv)
             const std::string value = next();
             char *end = nullptr;
             a.arrange_spacing = std::strtod(value.c_str(), &end);
-            if (value.empty() || *end != '\0' || !(a.arrange_spacing >= 0.))
-                usage("--arrange-spacing expects a distance in mm >= 0");
+            if (end == value.c_str() || *end != '\0' || !(a.arrange_spacing >= 0.) ||
+                !(scale_(a.arrange_spacing) < double(std::numeric_limits<coord_t>::max())))
+                usage("--arrange-spacing expects a representable nonnegative distance in mm");
         } else if (arg == "--arrange-no-rotation") a.arrange_rotation = false;
         else if (arg == "--cut-keep") {
             a.cut_keep = next();
@@ -581,8 +583,12 @@ Args parse_args(int argc, char **argv)
         } else if (arg == "--cut-place-lower") a.cut_place_lower = true;
         else if (arg == "--patch-preview") a.patch_preview = next();
         else if (arg == "--patch-preview-budget") {
-            a.preview_budget = std::atof(next().c_str());
-            if (!(a.preview_budget > 0.)) usage("--patch-preview-budget expects seconds > 0");
+            const std::string value = next();
+            char *end = nullptr;
+            a.preview_budget = std::strtod(value.c_str(), &end);
+            const double max_budget = std::chrono::duration<double>(std::chrono::steady_clock::duration::max() / 2).count();
+            if (*end != '\0' || !(a.preview_budget > 0. && a.preview_budget < max_budget))
+                usage("--patch-preview-budget expects a positive duration within the clock's range");
         } else if (arg == "--patch-preview-max-triangles") {
             const long n = std::atol(next().c_str());
             if (n < 1000) usage("--patch-preview-max-triangles expects at least 1000");
@@ -591,8 +597,8 @@ Args parse_args(int argc, char **argv)
             const std::string value = next();
             char *end = nullptr;
             const double v = std::strtod(value.c_str(), &end);
-            if (value.empty() || *end != '\0' || !(v > 0.))
-                usage(arg + " expects a positive number");
+            if (*end != '\0' || !std::isfinite(v) || !(v > 0.))
+                usage(arg + " expects a positive finite number");
             (arg == "--step-linear-deflection" ? step_meshing.linear_deflection : step_meshing.angle_deflection) = v;
         } else if (arg == "--step-split-compound") step_meshing.split_compound = true;
         else if (arg == "--confirm-up") a.confirm_up = next();
@@ -627,7 +633,11 @@ Args parse_args(int argc, char **argv)
             CustomGCode::Item item{ 0., CustomGCode::Custom, 1, "", "" };
             const std::string type  = colon == std::string::npos ? "" : ev.substr(colon + 1, ev.find(':', colon + 1) - colon - 1);
             const std::string text  = ev.find(':', colon + 1) == std::string::npos ? "" : ev.substr(ev.find(':', colon + 1) + 1);
-            item.print_z            = std::atof(ev.substr(0, colon).c_str());
+            const std::string height = ev.substr(0, colon);
+            char *end = nullptr;
+            item.print_z = std::strtod(height.c_str(), &end);
+            if (end == height.c_str() || *end != '\0' || !std::isfinite(item.print_z))
+                usage("--event expects a finite Z height");
             if (type == "pause") item.type = CustomGCode::PausePrint;
             else if (type == "template") item.type = CustomGCode::Template;
             else if (type == "colour") { item.type = CustomGCode::ColorChange; item.color = "#FF0000"; }
@@ -641,8 +651,10 @@ Args parse_args(int argc, char **argv)
             a.events.emplace_back(item);
         } else if (arg == "--center") {
             const std::string xy = next();
-            if (std::sscanf(xy.c_str(), "%lf,%lf", &a.center.x(), &a.center.y()) != 2)
-                usage("--center expects X,Y");
+            char extra;
+            if (std::sscanf(xy.c_str(), "%lf,%lf %c", &a.center.x(), &a.center.y(), &extra) != 2 ||
+                !a.center.allFinite() || !(scale_(a.center.cwiseAbs().maxCoeff()) < double(std::numeric_limits<coord_t>::max())))
+                usage("--center expects two representable coordinates, X,Y");
             a.center_set = true;
         } else if (! arg.empty() && arg[0] == '-')
             usage("unknown option " + arg);
@@ -3424,28 +3436,29 @@ int main(int argc, char **argv)
     boost::nowide::args utf8_args(argc, argv);
     boost::nowide::nowide_filesystem();
 #endif
-    if (argc == 3 && std::string(argv[1]) == "--load-gcode") {
-        const auto     t0 = std::chrono::steady_clock::now();
-        const double   c0 = process_cpu_seconds();
-        GCodeProcessor processor;
-        processor.process_file(argv[2]);
-        const auto &moves = processor.get_result().moves;
-        std::cout << "preview_load_s " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << "\n"
-                  << "preview_load_cpu_s " << process_cpu_seconds() - c0 << "\n"
-                  << "preview_moves " << moves.size() << "\n"
-                  << "preview_moves_mb " << double(moves.size() * sizeof(moves.front())) / 1e6 << "\n";
-        return 0;
-    }
-    const Args args = parse_args(argc, argv);
-    if (!args.stage_cache.empty())
-        Slic3r::Nonplanar::set_stage_cache(args.stage_cache, args.stage_cache_max_mb << 20);
+    Args args;
     nlohmann::json record;
     CodedWarnings  coded;
-    if (!args.json.empty())
-        coded.record = &record;
-    if (const char *level = Slic3r::research_switch("NP_LOG_LEVEL"))
-        set_logging_level(unsigned(std::atoi(level)));
     try {
+        if (argc == 3 && std::string(argv[1]) == "--load-gcode") {
+            const auto     t0 = std::chrono::steady_clock::now();
+            const double   c0 = process_cpu_seconds();
+            GCodeProcessor processor;
+            processor.process_file(argv[2]);
+            const auto &moves = processor.get_result().moves;
+            std::cout << "preview_load_s " << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << "\n"
+                      << "preview_load_cpu_s " << process_cpu_seconds() - c0 << "\n"
+                      << "preview_moves " << moves.size() << "\n"
+                      << "preview_moves_mb " << double(moves.size() * sizeof(moves.front())) / 1e6 << "\n";
+            return 0;
+        }
+        args = parse_args(argc, argv);
+        if (!args.json.empty())
+            coded.record = &record;
+        if (!args.stage_cache.empty())
+            Slic3r::Nonplanar::set_stage_cache(args.stage_cache, args.stage_cache_max_mb << 20);
+        if (const char *level = Slic3r::research_switch("NP_LOG_LEVEL"))
+            set_logging_level(unsigned(std::atoi(level)));
         if (!args.dump_options.empty()) dump_options(args.dump_options);
         if (!args.dump_options.empty()) return 0;
         if (args.orient_scores) { print_stock_orient_scores(args); return 0; }

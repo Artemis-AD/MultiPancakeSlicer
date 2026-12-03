@@ -224,9 +224,7 @@ static bool nonplanar_before_planar(const ExtrusionEntity &left, const Extrusion
     const NonplanarEmissionKey b = nonplanar_emission_key(right);
     if (a.is_nonplanar != b.is_nonplanar)
         return a.is_nonplanar;
-    if (a.is_nonplanar && std::abs(a.shell_offset - b.shell_offset) > EPSILON)
-        return a.shell_offset > b.shell_offset;
-    return false;
+    return a.is_nonplanar && a.shell_offset > b.shell_offset;
 }
 
 static bool same_nonplanar_emission_group(const ExtrusionEntity &left, const ExtrusionEntity &right)
@@ -234,7 +232,7 @@ static bool same_nonplanar_emission_group(const ExtrusionEntity &left, const Ext
     const NonplanarEmissionKey a = nonplanar_emission_key(left);
     const NonplanarEmissionKey b = nonplanar_emission_key(right);
     return a.is_nonplanar == b.is_nonplanar &&
-        (!a.is_nonplanar || std::abs(a.shell_offset - b.shell_offset) <= EPSILON);
+        (!a.is_nonplanar || a.shell_offset == b.shell_offset || std::abs(a.shell_offset - b.shell_offset) <= EPSILON);
 }
 
 static bool has_nonplanar_source(const ExtrusionEntity &entity)
@@ -363,7 +361,7 @@ static bool nonplanar_island_before(const NonplanarIslandKey &left, const Nonpla
         return left.has_nonplanar;
     if (!left.has_nonplanar)
         return false;
-    if (std::abs(left.shell_offset - right.shell_offset) > EPSILON)
+    if (left.shell_offset != right.shell_offset)
         return left.shell_offset > right.shell_offset;
     return left.source_layer < right.source_layer;
 }
@@ -762,15 +760,13 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         Vec2f              transformed_pos = pos;
         Vec2f              old_pos(-1000.1f, -1000.1f);
 
-        while (gcode_str) {
-            std::getline(gcode_str, line);
-
+        while (std::getline(gcode_str, line)) {
             if (line.find("G1 ") == 0) {
                 bool never_skip = false;
                 auto it         = line.find(WipeTower::never_skip_tag());
                 if (it != std::string::npos) {
                     never_skip = true;
-                    line.erase(it, it + WipeTower::never_skip_tag().size());
+                    line.erase(it, WipeTower::never_skip_tag().size());
                 }
                 std::ostringstream line_out;
                 std::istringstream line_str(line);
@@ -1938,41 +1934,54 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         std::string gcode_out;
         std::string line;
         Vec2f pos = tcr.start_pos;
-        auto  trans_pos = [wt_rot = Eigen::Rotation2Df(angle), &translation](const Vec2f& p) -> Vec2f { return wt_rot * p + translation; };
+        const Eigen::Rotation2Df wt_rot(angle);
+        auto trans_pos = [&wt_rot, &translation](const Vec2f& p) -> Vec2f { return wt_rot * p + translation; };
         Vec2f transformed_pos = trans_pos(pos);
         Vec2f old_pos(-1000.1f, -1000.1f);
 
-        while (gcode_str) {
-            std::getline(gcode_str, line);
+        while (std::getline(gcode_str, line)) {
             if (line.find("G1 ") == 0 || line.find("G2 ") == 0 || line.find("G3 ") == 0) {
                 std::string cur_gcode_start = line.find("G1 ") == 0 ? "G1 " : (line.find("G2 ") == 0 ? "G2 " : "G3 ");
+                const bool  is_arc          = cur_gcode_start != "G1 ";
                 bool        never_skip      = false;
                 auto        it              = line.find(WipeTower::never_skip_tag());
                 if (it != std::string::npos) {
                     never_skip = true;
-                    line.erase(it, it + WipeTower::never_skip_tag().size());
+                    line.erase(it, WipeTower::never_skip_tag().size());
                 }
+                Vec2f arc_center = Vec2f::Zero();
+                bool  has_center = false;
                 std::ostringstream line_out;
                 std::istringstream line_str(line);
                 line_str >> std::noskipws;
                 char ch = 0;
                 while (line_str >> ch) {
-                    if (ch == 'X' || ch == 'Y')
+                    if (ch == ';') {
+                        line_out << ch << line_str.rdbuf();
+                        break;
+                    } else if (ch == 'X' || ch == 'Y')
                         line_str >> (ch == 'X' ? pos.x() : pos.y());
-                    else
+                    else if (is_arc && (ch == 'I' || ch == 'J')) {
+                        line_str >> (ch == 'I' ? arc_center.x() : arc_center.y());
+                        has_center = true;
+                    } else
                         line_out << ch;
                 }
                 line = line_out.str();
 
                 transformed_pos = trans_pos(pos);
 
-                if (transformed_pos != old_pos || never_skip) {
+                if (transformed_pos != old_pos || never_skip || has_center) {
                     std::ostringstream oss;
                     oss << std::fixed << std::setprecision(3) << cur_gcode_start;
                     if (transformed_pos.x() != old_pos.x() || never_skip)
                         oss << " X" << transformed_pos.x() - extruder_offset.x();
                     if (transformed_pos.y() != old_pos.y() || never_skip)
                         oss << " Y" << transformed_pos.y() - extruder_offset.y();
+                    if (has_center) {
+                        const Vec2f center_offset = wt_rot * arc_center;
+                        oss << " I" << center_offset.x() << " J" << center_offset.y();
+                    }
                     oss << " ";
                     line.replace(line.find(cur_gcode_start), 3, oss.str());
                     old_pos = transformed_pos;
@@ -2729,8 +2738,6 @@ void GCode::do_export(Print* print, const char* path, GCodeProcessorResult* resu
     }
 
     BOOST_LOG_TRIVIAL(info) << "Exporting G-code..." << log_memory_info();
-
-    boost::nowide::remove(path);
 
     const auto file_path = std::filesystem::u8path(path);
     const auto folder = file_path.parent_path();

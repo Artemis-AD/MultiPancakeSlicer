@@ -11,6 +11,7 @@
 
 #include "ClipperUtils.hpp"
 #include "BoundingBox.hpp"
+#include "Exception.hpp"
 #include "ExPolygon.hpp"
 #include "Point.hpp"
 #include "Polygon.hpp"
@@ -300,7 +301,8 @@ void c2_clip(C2::ClipType type, const C2::Paths64 &subject, const C2::Paths64 &c
     clipper.AddSubject(subject);
     if (! clip.empty())
         clipper.AddClip(clip);
-    clipper.Execute(type, fill, out);
+    if (!clipper.Execute(type, fill, out))
+        throw Slic3r::RuntimeError("Clipper2 polygon clipping failed.");
 }
 
 Polylines c2_clip_open(C2::ClipType type, const C2::Paths64 &subject, const C2::Paths64 &clip)
@@ -311,7 +313,8 @@ Polylines c2_clip_open(C2::ClipType type, const C2::Paths64 &subject, const C2::
     if (! clip.empty())
         clipper.AddClip(clip);
     C2::Paths64 closed, open;
-    clipper.Execute(type, C2::FillRule::NonZero, closed, open);
+    if (!clipper.Execute(type, C2::FillRule::NonZero, closed, open))
+        throw Slic3r::RuntimeError("Clipper2 open-path clipping failed.");
     return c2_to_polylines(open);
 }
 
