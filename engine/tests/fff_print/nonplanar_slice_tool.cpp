@@ -3706,8 +3706,6 @@ int main(int argc, char **argv)
         Nonplanar::HeadEnvelope calib_head;
         if (classic_calib_mode(args.calib)) {
             classic_params = classic_calib(args, model, config);
-            for (const auto &[key, value] : args.overrides)
-                config.set_deserialize_strict(key, value);
             finish_classic_calib(model, config);
         } else if (! args.calib.empty()) {
             PrintConfig printer_config;
@@ -3720,9 +3718,6 @@ int main(int argc, char **argv)
             calib_head  = Nonplanar::resolve_head_envelope(printer_config);
             calib_plate = Nonplanar::Calibration::make_plate(*Nonplanar::Calibration::parse_test(args.calib), config, calib_head);
             config.apply(calib_plate->config);
-            for (const auto &[key, value] : args.overrides)
-                if (key != "nonplanar_head" || ! calib_plate->config.has(key))
-                    config.set_deserialize_strict(key, value);
             Nonplanar::Calibration::add_to_model(*calib_plate, model);
         }
         if (model.objects.empty() && (args.wipe_tower_only.empty() || !args.paint.empty() || !args.parts.empty()))
