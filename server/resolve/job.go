@@ -237,8 +237,12 @@ func (c *Catalog) Job(lib *Library, in Request) (*SliceConfig, error) {
 	}
 	set(printer.Machine, "record")
 	set(withoutPlateSetup(in.Project.Machine), "project")
-	if printer.Plate != "" {
-		out.put("curr_bed_type", must(json.Marshal(printer.Plate)), "record")
+	if plate := c.BedTypeOf(printer, in.Project.Machine); plate != "" {
+		layer := "base"
+		if plate == printer.Plate {
+			layer = "record"
+		}
+		out.put("curr_bed_type", must(json.Marshal(plate)), layer)
 	}
 	out.target = out.print
 	catalog(process)
