@@ -21,7 +21,7 @@ function MP4Camera({ url, onError, onRatio }: { url: string; onError(message: st
     const support = mediaSourceCtor();
     const element = video.current;
     if (!support || !element) {
-      onError('Live camera streaming is not supported in this browser.');
+      onError('Live camera streaming isn\'t supported in this browser.');
       return;
     }
     const { Ctor, managed } = support;
@@ -32,7 +32,7 @@ function MP4Camera({ url, onError, onRatio }: { url: string; onError(message: st
       try {
         const response = await fetch(url, { signal: abort.signal });
         if (!response.ok) throw await responseError(response);
-        if (!response.body) throw new Error('Live camera streaming is not supported in this browser.');
+        if (!response.body) throw new Error('Live camera streaming isn\'t supported in this browser.');
         const reader = response.body.getReader();
         let init = new Uint8Array(0), codec = '';
         while (!codec) {
@@ -91,7 +91,7 @@ function MP4Camera({ url, onError, onRatio }: { url: string; onError(message: st
     } catch (error) {
       abort.abort();
       if (objectURL) URL.revokeObjectURL(objectURL);
-      onError(error instanceof Error ? error.message : 'Live camera streaming is not supported in this browser.');
+      onError(error instanceof Error ? error.message : 'Live camera streaming isn\'t supported in this browser.');
       return;
     }
     return () => {
@@ -151,7 +151,7 @@ export function DeviceCamera({ printer, cover, light, lightLabel, cameraLabel, b
       : <><div className="device-camera-frame" style={{ aspectRatio: ratio }}>
         {loading ? <p role="status">Connecting camera…</p>
           : !camera ? <p>No LAN camera set up</p>
-          : camera.format === 'mjpeg' ? <img key={`${camera.url}:${attempt}`} src={camera.url} alt="Live printer camera" onLoad={(e) => { const img = e.currentTarget; if (img.naturalWidth && img.naturalHeight) setRatio(img.naturalWidth / img.naturalHeight); }} onError={() => setError('Couldn\'t connect to the camera. Double-check your printer\'s access code and make sure LAN Liveview is turned on.')} />
+          : camera.format === 'mjpeg' ? <img key={`${camera.url}:${attempt}`} src={camera.url} alt="Live printer camera" onLoad={(e) => { const img = e.currentTarget; if (img.naturalWidth && img.naturalHeight) setRatio(img.naturalWidth / img.naturalHeight); }} onError={() => setError('Oops! Couldn\'t connect to the camera—check your printer\'s access code and make sure LAN Liveview is turned on.')} />
           : <MP4Camera key={`${camera.url}:${attempt}`} url={camera.url} onError={setError} onRatio={setRatio} />}
       </div><div className="device-camera-toolbar">
         <span className="device-camera-label">{cameraLabel ?? camera?.name ?? 'Camera'}</span>

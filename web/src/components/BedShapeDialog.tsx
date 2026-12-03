@@ -76,7 +76,7 @@ export default function BedShapeDialog({ config, close, onSet = (key, value) => 
       } finally { geometry.dispose(); }
     } catch (e) { setError(e instanceof Error ? e.message : 'Error: invalid model'); }
   };
-  const invalid = !valid && (shape === 'Custom' ? 'Load an STL model of your print bed.' : 'Please enter bed dimensions greater than 0 mm.');
+  const invalid = !valid && (shape === 'Custom' ? 'Load an STL model of your print bed.' : 'Bed dimensions need to be greater than 0 mm.');
   return <Modal size="l" label="Bed shape" onClose={close}>
     <form onSubmit={(e) => { e.preventDefault(); if (!valid) return; onSet('printable_area', points.map(([x, y]) => `${Number(x.toFixed(6))}x${Number(y.toFixed(6))}`)); onSet('bed_custom_texture', texture); onSet('bed_custom_model', model); close(); }}>
       <ModalTitle title="Bed shape" onClose={close} />

@@ -472,18 +472,18 @@ async function openInBambuConnect(jobId: unknown, filename: unknown) {
   if (typeof jobId !== 'string' || !/^[0-9a-f]{16,64}$/.test(jobId)) throw new Error('Oops! That slice job isn\'t valid.');
   if (typeof filename !== 'string' || !/\.gcode\.3mf$/i.test(filename) || /[\\/\u0000-\u001f]/.test(filename) || filename.length > 240) throw new Error('Oops! That file name isn\'t valid.');
   const sessionDirectory = ownedSessionDirectory?.path;
-  if (!sessionDirectory || closing) throw new Error('PancakeSlicer is closing.');
+  if (!sessionDirectory || closing) throw new Error('Hang on—PancakeSlicer is closing!');
   const dir = await fs.promises.mkdtemp(path.join(sessionDirectory, 'bambu-connect-'));
   const target = path.join(dir, 'plate.gcode.3mf');
   try {
     const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
       const request = http.get(`${origin}/api/jobs/${jobId}/download`, resolve);
-      request.setTimeout(30_000, () => request.destroy(new Error('The sliced file download timed out.')));
+      request.setTimeout(30_000, () => request.destroy(new Error('Oops! Grabbing the sliced file took too long—try sending it again.')));
       request.on('error', reject);
     });
     if (res.statusCode !== 200) {
       res.destroy();
-      throw new Error(`Oops! The sliced file isn't available anymore (HTTP ${res.statusCode}). Please slice the plate again.`);
+      throw new Error(`Oops! The sliced file isn't around anymore (HTTP ${res.statusCode})—slice the plate again.`);
     }
     await pipeline(res, fs.createWriteStream(target, { flags: 'wx', mode: 0o600 }));
     const name = filename.replace(/\.gcode\.3mf$/i, '');

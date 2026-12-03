@@ -727,7 +727,7 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 	card := p.Printer + "\x00" + filename
 	resend := m.cards[card] == j.ID
 	delete(m.cards, card)
-	base, stopTimeout := context.WithTimeoutCause(context.Background(), sendTimeout, errors.New("The upload took longer than 30 minutes and timed out."))
+	base, stopTimeout := context.WithTimeoutCause(context.Background(), sendTimeout, errors.New("Oops! That upload ran past 30 minutes and gave up."))
 	ctx, cancel := context.WithCancelCause(base)
 	t := &Transfer{ID: newSendID(), Job: j.ID, Printer: p.Printer, Name: p.Name, Kind: p.Kind, Start: start, Filename: filename, State: TransferUploading,
 		Total: st.Size(), Started: time.Now().UTC(), sent: &atomic.Int64{}, cancel: cancel}
@@ -829,7 +829,7 @@ func (s *Server) runSend(ctx context.Context, stopTimeout context.CancelFunc, j 
 			err = cause
 		}
 		if stalled.Load() {
-			err = &connError{"timeout", "The printer stopped responding during the upload (timed out after 30 seconds)."}
+			err = &connError{"timeout", "Oops! The printer stopped responding mid-upload (no reply for 30 seconds)."}
 		}
 		cancelled = errors.Is(context.Cause(ctx), errSendCancelled)
 	}
@@ -839,7 +839,7 @@ func (s *Server) runSend(ctx context.Context, stopTimeout context.CancelFunc, j 
 	switch {
 	case cancelled:
 		t.Outcome = "failed"
-		t.Error = map[bool]string{true: "Cancelled after the file reached the printer; check the printer before printing it", false: "Cancelled; the file did not reach the printer"}[t.State == TransferStarting]
+		t.Error = map[bool]string{true: "Canceled after the file reached the printer—check the printer before starting it.", false: "Canceled before the file reached the printer."}[t.State == TransferStarting]
 		t.to(TransferCancelled)
 	case err != nil:
 		t.Error = redact(err.Error(), u.secret)

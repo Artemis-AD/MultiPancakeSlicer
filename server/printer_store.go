@@ -185,13 +185,13 @@ func (m *SendManager) watchTrust(p *PrinterConfig) {
 			}
 			if err := m.replace(q, &next); err != nil {
 				log.Printf("warning: cannot record printer %q certificate: %v", p.Name, err)
-				return errors.New("could not save the printer certificate")
+				return errors.New("couldn't save the printer's certificate")
 			}
 			m.hub.changed()
 			log.Printf("printer %q: trusted its %s certificate on first use", p.Name, map[string]string{"pin": "self-signed", "bambu-ca": "Bambu-signed"}[mode])
 			return nil
 		}
-		return errors.New("printer connection settings changed")
+		return errors.New("that printer's connection settings just changed")
 	}
 }
 

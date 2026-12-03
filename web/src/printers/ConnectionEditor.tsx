@@ -21,7 +21,7 @@ const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const errorText = (e: unknown) => sentence(e instanceof Error ? e.message : String(e));
 const STAGE: Record<string, string> = {
   unreachable: 'Unreachable', serial: 'Serial number doesn\'t match', access_code: 'Access code doesn\'t match',
-  developer_mode: 'Developer Mode is turned off', address: 'Address isn\'t allowed', invalid: 'Double-check the address',
+  developer_mode: 'Developer Mode is turned off', address: 'Address isn\'t allowed', invalid: 'Check the address',
 };
 const DESKTOP = typeof window !== 'undefined' && !!(window as { orcaDesktop?: unknown }).orcaDesktop;
 

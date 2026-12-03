@@ -1177,7 +1177,7 @@ func (s *Server) libraryIORoutes(mux *http.ServeMux) {
 		if err := r.ParseMultipartForm(8 << 20); err != nil {
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
-				fail(w, http.StatusRequestEntityTooLarge, "http_invalid", "Profile import exceeds the upload limit.")
+				fail(w, http.StatusRequestEntityTooLarge, "http_invalid", "Whoa, that profile import is too big for the server's upload limit!")
 				return
 			}
 			fail(w, 400, "send_profile_files_multipart")

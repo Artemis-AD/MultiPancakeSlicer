@@ -21,7 +21,7 @@ export function parseStl(buf: ArrayBuffer): Float32Array {
   const out: number[] = [];
   const re = /vertex\s+(\S+)\s+(\S+)\s+(\S+)/g;
   for (let m; (m = re.exec(text)); ) out.push(+m[1], +m[2], +m[3]);
-  if (!out.length || out.length % 9) throw new Error('the STL does not contain complete triangles.');
+  if (!out.length || out.length % 9) throw new Error('this STL has incomplete triangles.');
   return new Float32Array(out);
 }
 
@@ -48,7 +48,7 @@ export function parseObj(text: string): Float32Array {
 
 export function weld(soup: Float32Array): { positions: Float32Array; index: Uint32Array } {
   const n = soup.length / 3;
-  if (n * 1.5 > 2 ** 30) throw new Error('the mesh is too large to import.');
+  if (n * 1.5 > 2 ** 30) throw new Error('this mesh is too big to import.');
   let size = 1;
   while (size < n * 1.5) size *= 2;
   const mask = size - 1;
@@ -59,7 +59,7 @@ export function weld(soup: Float32Array): { positions: Float32Array; index: Uint
   let unique = 0;
   for (let i = 0; i < n; i++) {
     const x = soup[3 * i], y = soup[3 * i + 1], z = soup[3 * i + 2];
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) throw new Error('the mesh has invalid vertex coordinates.');
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) throw new Error('this mesh has broken vertex coordinates.');
     const a = Math.trunc(x * 1e4 + 0.5), b = Math.trunc(y * 1e4 + 0.5), c = Math.trunc(z * 1e4 + 0.5);
     let h = (Math.imul(a, 73856093) ^ Math.imul(b, 19349663) ^ Math.imul(c, 83492791)) & mask;
     for (;;) {

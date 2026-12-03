@@ -502,7 +502,7 @@ func mqttProjectFile(ctx context.Context, u *upload, plate, md5sum string) (stri
 		return u.placed() + " and started printing.", nil
 	case StartUnconfirmed:
 		u.outcome = "unconfirmed"
-		return u.placed() + ", but " + p.Name + " hasn't confirmed that the print started. Check its screen before sending again.", nil
+		return u.placed() + ", though " + p.Name + " hasn't said it started printing yet—check its screen before sending again.", nil
 	}
 	return fail(start.err)
 }
@@ -962,7 +962,7 @@ func monitorBambu(ctx context.Context, p *PrinterConfig, secret string, publish 
 	for {
 		conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 		if time.Since(last) >= 65*time.Second {
-			return errors.New("printer stopped sending status reports")
+			return errors.New("lost touch with the printer—it stopped sending status updates")
 		}
 		kind, body, err := mqttRead(r)
 		if err != nil {

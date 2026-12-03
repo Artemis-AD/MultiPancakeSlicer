@@ -139,7 +139,7 @@ async function runImport(resolve: boolean) {
     closeUrlImport();
   } catch (error) {
     if (ticket !== operation || generation !== documentGeneration()) return;
-    update({ phase: state.files.length ? 'picking' : 'editing', progress: '', error: signal.aborted ? 'Oops! That download took too long and timed out. Give it another try.' : error instanceof Error ? error.message : String(error) });
+    update({ phase: state.files.length ? 'picking' : 'editing', progress: '', error: signal.aborted ? 'Oops! That download took too long—give it another try.' : error instanceof Error ? error.message : String(error) });
   } finally { clearTimeout(timer); }
 }
 export const resolveUrlImport = () => runImport(true);

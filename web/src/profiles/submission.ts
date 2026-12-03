@@ -14,7 +14,7 @@ export function validateProfileSubmission(s: State) {
   });
   return selections.map(([type, key, slot]) => {
     const record = recordOf(s, type, key);
-    if (!record) throw Object.assign(new Error('Please save or restore the selected profile before slicing.'), {
+    if (!record) throw Object.assign(new Error('Save or restore that profile before slicing!'), {
       code: 'profile_unknown', recovery: 'save_profile', profile: { kind: type, name: key, vendor: '', slot },
     });
     const compatibility = selectCompatibility(s, type, key);

@@ -381,7 +381,7 @@ export class SegmentRenderer {
   reset(d: PreviewData) {
     const gl = this.gl;
     const limit = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-    if (TEX_WIDTH > limit || d.rows > limit) throw new Error('The toolpath is too large for this graphics device.');
+    if (TEX_WIDTH > limit || d.rows > limit) throw new Error('Whoa, this toolpath is too big for your graphics card to draw!');
     this.clear();
     this.data = d;
     this.diffTex = gl.createTexture()!;

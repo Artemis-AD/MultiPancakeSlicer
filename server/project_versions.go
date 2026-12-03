@@ -467,7 +467,7 @@ func (s *Server) versionRoutes(mux *http.ServeMux) {
 		view := j.snapshotView()
 		root := filepath.Join(st.root, "versions")
 		if err := os.MkdirAll(root, 0700); err != nil {
-			workspaceFailure(w, storageStatus(err), "slice_copy_failed", "Uh-oh, couldn't keep the slice with this version ("+storageCause(err)+").", "retry_storage", 0)
+			workspaceFailure(w, storageStatus(err), "slice_copy_failed", "Uh-oh, couldn't save the slice on this version ("+storageCause(err)+").", "retry_storage", 0)
 			return
 		}
 		pending, err := os.MkdirTemp(root, ".pending-")
@@ -501,7 +501,7 @@ func (s *Server) versionRoutes(mux *http.ServeMux) {
 				}
 			}
 			if err != nil {
-				workspaceFailure(w, storageStatus(err), "slice_copy_failed", "Uh-oh, couldn't keep the slice with this version ("+storageCause(err)+").", "retry_storage", 0)
+				workspaceFailure(w, storageStatus(err), "slice_copy_failed", "Uh-oh, couldn't save the slice on this version ("+storageCause(err)+").", "retry_storage", 0)
 				return
 			}
 			v.Sealed = true

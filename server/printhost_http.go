@@ -99,7 +99,7 @@ func sendHTTP(ctx context.Context, u *upload) (string, error) {
 			if reply.Queued {
 				return u.placed() + " and queued the print.", nil
 			}
-			return u.placed() + ". The printer hasn't confirmed that printing started.", nil
+			return u.placed() + ", though " + p.Name + " hasn't said it started printing yet—check its screen before sending again.", nil
 		}
 	}
 	if u.start {
@@ -109,7 +109,7 @@ func sendHTTP(ctx context.Context, u *upload) (string, error) {
 }
 
 func credentialsRejected(*PrinterConfig) error {
-	return &connError{"access_code", "The printer rejected your login—double-check your API key or password in Connection settings."}
+	return &connError{"access_code", "Oops! The printer rejected your login—check your API key or password in Connection settings."}
 }
 
 func hostClient(ctx context.Context, p *PrinterConfig, base *url.URL) (*http.Client, error) {

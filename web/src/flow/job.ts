@@ -20,13 +20,13 @@ export function waitForJob(api: Api, id: string, signal?: AbortSignal, progress?
     };
     const deadline = setTimeout(() => {
       void api.cancel(id).catch(() => {});
-      finish(new Error('Oops! Exporting the project took too long and timed out. Make sure the slicing service is running and try again.'));
+      finish(new Error('Oops! Exporting the project took too long—check that the slicing service is running and try again.'));
     }, 5 * 60_000);
     const poll = async () => {
       let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
         const status = await Promise.race([api.status(id), new Promise<never>((_, fail) => {
-          timeout = setTimeout(() => fail(new Error('Oops! The slicing service stopped responding while exporting. Please try exporting again.')), 10_000);
+          timeout = setTimeout(() => fail(new Error('Oops! The slicing service stopped responding while exporting—try again.')), 10_000);
         })]);
         if (settled) return;
         if (jobLifecycle(status as CanonicalJobStatus) === 'done') finish();

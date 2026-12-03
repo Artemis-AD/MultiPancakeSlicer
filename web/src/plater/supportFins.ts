@@ -82,7 +82,7 @@ export async function generateSupportFins(objectId: number) {
       });
     });
     if (status.record?.schema !== 'orca.support-fins.v1') throw new Error('Support Fins returned an unreadable result.');
-    if (signature !== plateSignature(getState())) throw new Error('The plate changed while Support Fins was running. Please try again.');
+    if (signature !== plateSignature(getState())) throw new Error('Heads up—the plate changed while Support Fins was running. Give it another try!');
     if (status.record.fins !== true) {
       if (hadFins) undoable('Remove stale Support Fins', () => setState((current) => ({
         objects: current.objects.map((ob) => ob.id === objectId ? { ...ob, volumes: (ob.volumes ?? []).filter((v) => !v.supportFins) } : ob),
@@ -97,7 +97,7 @@ export async function generateSupportFins(objectId: number) {
     const back = new Matrix4().makeTranslation(...geometry.userData.sourceCentre as [number, number, number]);
     if (signature !== plateSignature(getState())) {
       geometry.dispose();
-      throw new Error('The plate changed while Support Fins was running. Please try again.');
+      throw new Error('Heads up—the plate changed while Support Fins was running. Give it another try!');
     }
     const volume = {
       id: newId(), name: 'Support Fins (generated)', type: 'part' as const, geometry,
