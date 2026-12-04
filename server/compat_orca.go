@@ -53,6 +53,9 @@ type compatProgress struct {
 	job     string
 	plate   int
 	updated time.Time
+	stage   string
+	total   int
+	percent int
 }
 
 func compatError(w http.ResponseWriter, status int, message, details string) {
@@ -289,7 +292,7 @@ func (s *Server) compatSlice(w http.ResponseWriter, r *http.Request) {
 	}
 	if id := r.FormValue("requestId"); id != "" && len(id) <= 200 {
 		s.compatJobs.Range(func(k, v any) bool {
-			if time.Since(v.(compatProgress).updated) > time.Hour {
+			if j := s.jobs.Get(v.(compatProgress).job); (j == nil || j.View().LifecycleState.Finished()) && time.Since(v.(compatProgress).updated) > time.Hour {
 				s.compatJobs.CompareAndDelete(k, v)
 			}
 			return true
@@ -374,8 +377,13 @@ func (s *Server) compatSliceProgress(w http.ResponseWriter, id string) {
 	if v.Progress != nil {
 		plate = *v.Progress
 	}
-	writeJSON(w, 200, map[string]any{"stage": stage, "total_percent": int(total), "plate_percent": int(plate), "plate_index": p.plate, "plate_count": 1,
-		"updated_at": time.Now().UTC().Format(time.RFC3339)})
+	if next := (compatProgress{job: p.job, plate: p.plate, updated: time.Now(), stage: stage, total: int(total), percent: int(plate)}); next.stage != p.stage || next.total != p.total || next.percent != p.percent {
+		if s.compatJobs.CompareAndSwap(id, value, next) {
+			p = next
+		}
+	}
+	writeJSON(w, 200, map[string]any{"stage": p.stage, "total_percent": p.total, "plate_percent": p.percent, "plate_index": p.plate, "plate_count": 1,
+		"updated_at": p.updated.UTC().Format(time.RFC3339)})
 }
 
 func (s *Server) compatBundled(w http.ResponseWriter) {
