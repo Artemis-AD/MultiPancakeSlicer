@@ -357,7 +357,7 @@ func (s *Server) v1Routes(mux *http.ServeMux) {
 			fail(w, 404, "printer_isnt_connected_add")
 			return
 		}
-		status, ok := s.sends.hub.current(id)
+		status, ok := s.sends.hub.watched(r.Context(), id, 10*time.Second, func(st PrinterStatus) bool { return st.State != "connecting" })
 		if !ok {
 			status = PrinterStatus{Printer: id, State: "unknown"}
 		}

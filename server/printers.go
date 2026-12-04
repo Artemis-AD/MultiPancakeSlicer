@@ -651,7 +651,9 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 			fail(w, 422, "couldnt_read_nozzle_assignment", err.Error())
 			return
 		}
-		status, ok := s.sends.hub.current(p.Printer)
+		status, ok := s.sends.hub.watched(r.Context(), p.Printer, 15*time.Second, func(st PrinterStatus) bool {
+			return st.Online && st.Trays != nil || !st.Online && st.State != "connecting"
+		})
 		if !ok || !status.Online || status.Trays == nil {
 			fail(w, 409, "topology_unknown", p.Name)
 			return
