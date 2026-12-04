@@ -254,7 +254,14 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 			return nil
 		}
 		if err != nil {
-			fail(w, 422, "couldnt_download_model_link")
+			var failure *urlImportError
+			if errors.As(err, &failure) {
+				fail(w, failure.status, "import_url_refused", failure.message)
+			} else if r.Context().Err() != nil {
+				fail(w, 408, "url_download_timed_out")
+			} else {
+				fail(w, 422, "couldnt_download_model_link")
+			}
 			return nil
 		}
 		if file.Name == "" {
