@@ -91,17 +91,31 @@ func (b *blobStore) put(w http.ResponseWriter, r *http.Request, maxUpload int64)
 		writeJSON(w, 200, map[string]string{"sha256": sum})
 		return
 	}
-	dir := filepath.Dir(b.path(sum))
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		log.Printf("blob storage: %v", err)
-		fail(w, storageStatus(err), "file_storage_server_isnt")
+	saved, err := b.save(http.MaxBytesReader(w, r.Body, maxUpload), sum)
+	if err != nil {
+		blobSaveFailure(w, err)
 		return
 	}
-	f, err := os.CreateTemp(dir, ".blob-*")
+	writeJSON(w, 201, map[string]string{"sha256": saved})
+}
+
+var errBlobDigest = errors.New("uploaded file checksum did not match")
+
+type blobStorageError struct {
+	code string
+	err  error
+}
+
+func (e *blobStorageError) Error() string { return e.err.Error() }
+func (e *blobStorageError) Unwrap() error { return e.err }
+
+func (b *blobStore) save(in io.Reader, expected string) (string, error) {
+	if err := os.MkdirAll(b.root, 0700); err != nil {
+		return "", &blobStorageError{"file_storage_server_isnt", err}
+	}
+	f, err := os.CreateTemp(b.root, ".blob-*")
 	if err != nil {
-		log.Printf("blob storage: %v", err)
-		fail(w, storageStatus(err), "file_storage_server_isnt")
-		return
+		return "", &blobStorageError{"file_storage_server_isnt", err}
 	}
 	renamed := false
 	defer func() {
@@ -111,44 +125,57 @@ func (b *blobStore) put(w http.ResponseWriter, r *http.Request, maxUpload int64)
 		}
 	}()
 	hash := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, hash), http.MaxBytesReader(w, r.Body, maxUpload))
-	err = errors.Join(err, f.Close())
-	var tooLarge *http.MaxBytesError
-	var timeout net.Error
-	switch {
-	case errors.As(err, &tooLarge):
-		fail(w, 413, "file_larger_than_servers")
-		return
-	case errors.As(err, &timeout) && timeout.Timeout():
-		w.Header().Set("Connection", "close")
-		fail(w, http.StatusRequestTimeout, "upload_took_too_long")
-		return
-	case storageFull(err):
-		fail(w, 507, "server_couldnt_save_uploaded")
-		return
-	case err != nil:
-		fail(w, 400, "file_upload_interrupted_before")
-		return
+	_, err = io.Copy(io.MultiWriter(f, hash), in)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return "", err
 	}
-	if hex.EncodeToString(hash.Sum(nil)) != sum {
-		fail(w, 400, "uploaded_files_checksum_didnt")
-		return
+	sum := hex.EncodeToString(hash.Sum(nil))
+	if expected != "" && sum != expected {
+		return "", errBlobDigest
+	}
+	if err := os.MkdirAll(filepath.Dir(b.path(sum)), 0700); err != nil {
+		return "", &blobStorageError{"file_storage_server_isnt", err}
 	}
 	err = os.Chmod(f.Name(), 0400)
 	if err == nil {
 		err = renameRetry(f.Name(), b.path(sum))
 	}
 	renamed = err == nil
-	if err != nil {
-		if b.has(sum) {
-			writeJSON(w, 200, map[string]string{"sha256": sum})
-			return
-		}
-		log.Printf("blob storage: %v", err)
-		fail(w, storageStatus(err), "server_couldnt_save_uploaded")
-		return
+	if err != nil && !b.has(sum) {
+		return "", &blobStorageError{"server_couldnt_save_uploaded", err}
 	}
 	go b.evict()
+	return sum, nil
+}
+
+func blobSaveFailure(w http.ResponseWriter, err error) {
+	var tooLarge *http.MaxBytesError
+	var timeout net.Error
+	var stored *blobStorageError
+	switch {
+	case errors.As(err, &tooLarge):
+		fail(w, 413, "file_larger_than_servers")
+	case errors.As(err, &timeout) && timeout.Timeout():
+		w.Header().Set("Connection", "close")
+		fail(w, http.StatusRequestTimeout, "upload_took_too_long")
+	case errors.As(err, &stored):
+		log.Printf("blob storage: %v", stored.err)
+		fail(w, storageStatus(stored.err), stored.code)
+	case storageFull(err):
+		fail(w, 507, "server_couldnt_save_uploaded")
+	case errors.Is(err, errBlobDigest):
+		fail(w, 400, "uploaded_files_checksum_didnt")
+	default:
+		fail(w, 400, "file_upload_interrupted_before")
+	}
+}
+
+func (s *Server) uploadFile(w http.ResponseWriter, r *http.Request) {
+	sum, err := s.blobs.save(http.MaxBytesReader(w, r.Body, s.cfg.MaxUploadSize), "")
+	if err != nil {
+		blobSaveFailure(w, err)
+		return
+	}
 	writeJSON(w, 201, map[string]string{"sha256": sum})
 }
 

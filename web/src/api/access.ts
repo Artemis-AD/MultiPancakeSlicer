@@ -22,13 +22,14 @@ export async function forgetAccessToken() {
   if (!response.ok) throw await responseError(response);
 }
 let bootstrapping: Promise<unknown> = Promise.resolve();
-export function bootstrapAccessToken() {
+export async function bootstrapAccessToken() {
   const url = new URL(location.href);
   if (url.searchParams.has('token')) {
     bootstrapping = saveAccessToken(url.searchParams.get('token') ?? '').catch(() => undefined);
     url.searchParams.delete('token');
     history.replaceState(history.state, '', url.pathname + url.search + url.hash);
   }
+  await bootstrapping;
 }
 
 function sendWithProgress(path: string, init: RequestInit, headers: Headers, onUpload: (fraction: number) => void): Promise<Response> {

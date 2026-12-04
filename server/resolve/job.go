@@ -434,7 +434,7 @@ func (c *Catalog) Job(lib *Library, in Request) (*SliceConfig, error) {
 	}
 	filamentConfig := map[string]json.RawMessage{}
 	if len(filamentConfigs) > 0 {
-		if filamentConfig, err = assembleFilamentConfig(filamentConfigs, optionDictionary); err != nil {
+		if filamentConfig, err = AssembleFilamentConfig(filamentConfigs, optionDictionary); err != nil {
 			return nil, err
 		}
 	}

@@ -27,56 +27,58 @@ import (
 )
 
 type JobRequest struct {
-	Library      *resolve.Request  `json:"library,omitempty"`
-	Submission   *submittedConfig `json:"submission,omitempty"`
-	SourcePlates []projectPlate   `json:"source_plates,omitempty"`
-	PlateIndex   int              `json:"plate_index,omitempty"`
-	Orient       bool             `json:"orient,omitempty"`
-	OrientScores bool `json:"orient_scores,omitempty"`
-	Arrange           bool    `json:"arrange,omitempty"`
-	ArrangeSpacing    float64 `json:"arrange_spacing,omitempty"`
-	ArrangeNoRotation bool    `json:"arrange_no_rotation,omitempty"`
-	ArrangeMaterials string `json:"arrange_materials,omitempty"`
-	WipeTower bool `json:"wipe_tower,omitempty"`
-	Explode bool `json:"explode,omitempty"`
-	AllowMixedTemperatures bool `json:"allow_mixed_temperatures,omitempty"`
-	Cut           string `json:"cut,omitempty"`
-	CutKeep       string `json:"cut_keep,omitempty"`
-	CutPlaceLower bool   `json:"cut_place_lower,omitempty"`
-	CutConnectors string `json:"cut_connectors,omitempty"`
-	CutDovetail   string `json:"cut_dovetail,omitempty"`
-	MeshOp            string  `json:"mesh_op,omitempty"`
-	SupportFins         bool    `json:"support_fins,omitempty"`
-	SupportFinsNozzle   float64 `json:"support_fins_nozzle,omitempty"`
-	SupportFinsLayer    float64 `json:"support_fins_layer_height,omitempty"`
-	SimplifyRatio     float64 `json:"simplify_ratio,omitempty"`
-	SimplifyTriangles int     `json:"simplify_triangles,omitempty"`
-	SimplifyMaxError float64 `json:"simplify_max_error,omitempty"`
-	BooleanOp string `json:"boolean_op,omitempty"`
-	Text []string `json:"text,omitempty"`
-	TextSurface []string `json:"text_surface,omitempty"`
-	ExportFormat string      `json:"export_format,omitempty"`
-	DracoBits    int         `json:"draco_bits,omitempty"`
-	Printer      string      `json:"printer"`
-	Process      string      `json:"process"`
-	Filaments    []string    `json:"filaments"`
-	Overrides    [][2]string `json:"overrides"`
-	Events       []string    `json:"events"`
-	Files        []string    `json:"files"`
-	Plate        bool        `json:"plate"`
-	Output       string      `json:"output"`
-	Filename     string      `json:"filename,omitempty"`
-	ProjectSettings [][2]string `json:"project_settings,omitempty"`
-	ForcePlanar bool `json:"force_planar,omitempty"`
-	Floating bool `json:"floating,omitempty"`
-	Calib       string `json:"calib,omitempty"`
-	CalibParams string `json:"calib_params,omitempty"`
-	CalibHead string `json:"calib_head,omitempty"`
-	Edits bool `json:"edits,omitempty"`
-	Priority string `json:"priority,omitempty"`
-	Session string `json:"session,omitempty"`
-	SliceGroup string `json:"slice_group,omitempty"`
-	PreviewBudget float64 `json:"preview_budget,omitempty"`
+	IgnoredSettings        []string         `json:"ignored_settings,omitempty"`
+	AutoOrient             bool             `json:"auto_orient,omitempty"`
+	Library                *resolve.Request `json:"library,omitempty"`
+	Submission             *submittedConfig `json:"submission,omitempty"`
+	SourcePlates           []projectPlate   `json:"source_plates,omitempty"`
+	PlateIndex             int              `json:"plate_index,omitempty"`
+	Orient                 bool             `json:"orient,omitempty"`
+	OrientScores           bool             `json:"orient_scores,omitempty"`
+	Arrange                bool             `json:"arrange,omitempty"`
+	ArrangeSpacing         float64          `json:"arrange_spacing,omitempty"`
+	ArrangeNoRotation      bool             `json:"arrange_no_rotation,omitempty"`
+	ArrangeMaterials       string           `json:"arrange_materials,omitempty"`
+	WipeTower              bool             `json:"wipe_tower,omitempty"`
+	Explode                bool             `json:"explode,omitempty"`
+	AllowMixedTemperatures bool             `json:"allow_mixed_temperatures,omitempty"`
+	Cut                    string           `json:"cut,omitempty"`
+	CutKeep                string           `json:"cut_keep,omitempty"`
+	CutPlaceLower          bool             `json:"cut_place_lower,omitempty"`
+	CutConnectors          string           `json:"cut_connectors,omitempty"`
+	CutDovetail            string           `json:"cut_dovetail,omitempty"`
+	MeshOp                 string           `json:"mesh_op,omitempty"`
+	SupportFins            bool             `json:"support_fins,omitempty"`
+	SupportFinsNozzle      float64          `json:"support_fins_nozzle,omitempty"`
+	SupportFinsLayer       float64          `json:"support_fins_layer_height,omitempty"`
+	SimplifyRatio          float64          `json:"simplify_ratio,omitempty"`
+	SimplifyTriangles      int              `json:"simplify_triangles,omitempty"`
+	SimplifyMaxError       float64          `json:"simplify_max_error,omitempty"`
+	BooleanOp              string           `json:"boolean_op,omitempty"`
+	Text                   []string         `json:"text,omitempty"`
+	TextSurface            []string         `json:"text_surface,omitempty"`
+	ExportFormat           string           `json:"export_format,omitempty"`
+	DracoBits              int              `json:"draco_bits,omitempty"`
+	Printer                string           `json:"printer"`
+	Process                string           `json:"process"`
+	Filaments              []string         `json:"filaments"`
+	Overrides              [][2]string      `json:"overrides"`
+	Events                 []string         `json:"events"`
+	Files                  []string         `json:"files"`
+	Plate                  bool             `json:"plate"`
+	Output                 string           `json:"output"`
+	Filename               string           `json:"filename,omitempty"`
+	ProjectSettings        [][2]string      `json:"project_settings,omitempty"`
+	ForcePlanar            bool             `json:"force_planar,omitempty"`
+	Floating               bool             `json:"floating,omitempty"`
+	Calib                  string           `json:"calib,omitempty"`
+	CalibParams            string           `json:"calib_params,omitempty"`
+	CalibHead              string           `json:"calib_head,omitempty"`
+	Edits                  bool             `json:"edits,omitempty"`
+	Priority               string           `json:"priority,omitempty"`
+	Session                string           `json:"session,omitempty"`
+	SliceGroup             string           `json:"slice_group,omitempty"`
+	PreviewBudget          float64          `json:"preview_budget,omitempty"`
 }
 
 type Event struct {
@@ -102,6 +104,7 @@ const maxEventBytes = 8 << 20
 type Job struct {
 	ID             string
 	Client         string
+	Owner          string
 	Dir            string
 	Request        JobRequest
 	IdempotencyKey string
@@ -139,7 +142,7 @@ type Job struct {
 	stage         string
 	progress      *float64
 	send          *Transfer
-	resultReady bool
+	resultReady   bool
 }
 
 type JobView struct {
@@ -162,12 +165,13 @@ type JobView struct {
 	RetryOf        string          `json:"retry_of,omitempty"`
 	QueuePosition  int             `json:"queue_position"`
 	ETA            *float64        `json:"eta_seconds,omitempty"`
-	ResultReady bool `json:"result_ready,omitempty"`
-	HasSurfaceGrid bool `json:"has_surface_grid"`
+	ResultReady    bool            `json:"result_ready,omitempty"`
+	HasSurfaceGrid bool            `json:"has_surface_grid"`
 }
 
 func (j *Job) View() JobView {
 	v := j.snapshotView()
+	v.Request.Session = ""
 	var record map[string]json.RawMessage
 	if bytes.Contains(v.Slice, []byte(`"surface_grid"`)) && json.Unmarshal(v.Slice, &record) == nil && record["surface_grid"] != nil {
 		delete(record, "surface_grid")
@@ -394,6 +398,7 @@ type JobManager struct {
 	wg            sync.WaitGroup
 	mu            sync.Mutex
 	jobs          map[string]*Job
+	expired       map[string]time.Time
 	idempotency   map[string]*idempotencyEntry
 	stop          chan struct{}
 	reaped        chan struct{}
@@ -422,7 +427,7 @@ func NewJobManager(cfg Config) (*JobManager, error) {
 	if cfg.NativeHealth == nil {
 		cfg.NativeHealth = newEngineHealth(cfg)
 	}
-	m := &JobManager{cfg: cfg, jobs: map[string]*Job{}, idempotency: map[string]*idempotencyEntry{}, stop: make(chan struct{}), reaped: make(chan struct{}), uploads: map[string]*Job{}, buckets: map[string]tokenBucket{}, stages: &stageHistory{durations: map[string]float64{}}}
+	m := &JobManager{cfg: cfg, jobs: map[string]*Job{}, expired: map[string]time.Time{}, idempotency: map[string]*idempotencyEntry{}, stop: make(chan struct{}), reaped: make(chan struct{}), uploads: map[string]*Job{}, buckets: map[string]tokenBucket{}, stages: &stageHistory{durations: map[string]float64{}}}
 	if err := m.restoreJobs(); err != nil {
 		return nil, err
 	}
@@ -517,6 +522,12 @@ func (m *JobManager) Get(id string) *Job {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.jobs[id]
+}
+
+func (m *JobManager) Expired(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return time.Now().Before(m.expired[id])
 }
 
 func (m *JobManager) Cancel(j *Job) bool {
@@ -646,6 +657,11 @@ func (m *JobManager) reap() {
 			m.mu.Unlock()
 			var old []*Job
 			m.mu.Lock()
+			for id, retainUntil := range m.expired {
+				if !now.Before(retainUntil) {
+					delete(m.expired, id)
+				}
+			}
 			for _, j := range m.jobs {
 				j.mu.Lock()
 				if m.cfg.JobTTL > 0 && j.state.Finished() && now.Sub(j.finished) > m.cfg.JobTTL {
@@ -655,9 +671,15 @@ func (m *JobManager) reap() {
 			}
 			m.mu.Unlock()
 			for _, j := range old {
-				if err := m.Remove(j); err != nil {
-					log.Printf("expire job %s: %v", j.ID, err)
+				m.mu.Lock()
+				if m.jobs[j.ID] == j {
+					if err := m.removeLocked(j); err != nil {
+						log.Printf("expire job %s: %v", j.ID, err)
+					} else {
+						m.expired[j.ID] = now.Add(max(m.cfg.JobTTL, time.Hour))
+					}
 				}
+				m.mu.Unlock()
 			}
 		}
 	}
@@ -716,6 +738,9 @@ func (m *JobManager) toolArgs(j *Job) []string {
 		"--process", r.Process,
 	}
 	args = append(args, stageCacheArgs(m)...)
+	if r.AutoOrient {
+		args = append(args, "--auto-orient")
+	}
 	for _, f := range r.Filaments {
 		args = append(args, "--filament", f)
 	}
@@ -1132,7 +1157,7 @@ func scanLines(r io.Reader, fn func(string)) {
 }
 
 type lastLines struct {
-	lines []string
+	lines                    []string
 	engineCode, engineDetail string
 }
 
@@ -1327,7 +1352,7 @@ func (m *JobManager) Retry(parent *Job, client string) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	j.Request, j.RetryOf = parent.Request, parent.ID
+	j.Request, j.RetryOf, j.Owner = parent.Request, parent.ID, parent.Owner
 	entries, err := os.ReadDir(filepath.Join(parent.Dir, "input"))
 	if err == nil {
 		for _, e := range entries {

@@ -1,7 +1,7 @@
 
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, screen, session, shell, type MenuItemConstructorOptions } from 'electron';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -15,7 +15,6 @@ const WINDOWS = process.platform === 'win32';
 const EXE = WINDOWS ? '.exe' : '';
 const PREFERRED_PORT = 29731;
 const SERVER_GUARD = 'pancakeslicer-server-guard.exe';
-const ACCESS_TOKEN = randomBytes(32).toString('hex');
 const LAUNCH_MODEL = /\.(stl|obj|3mf|step|stp)$/i;
 const MAX_LAUNCH_MODEL_BYTES = 256 * 1024 * 1024;
 const launchModels = new Map<number, Map<number, string>>();
@@ -26,6 +25,7 @@ const DIAGNOSTIC_LOG_LINES = 200;
 let server: ChildProcess | null = null;
 let stoppingServer: Promise<void> | undefined;
 let origin = '';
+let serverToken = '';
 let win: BrowserWindow | null = null;
 let quitting = false;
 let quitReady = false;
@@ -276,7 +276,7 @@ function probePort(port: number): Promise<number> {
   });
 }
 
-async function startServer(): Promise<string> {
+async function startServer(): Promise<{ origin: string; session: string }> {
   const { web, engine } = payload();
   const expected = await bundleIdentity(web, engine);
   const port = await probePort(PREFERRED_PORT).catch((error: NodeJS.ErrnoException) => {
@@ -300,7 +300,9 @@ async function startServer(): Promise<string> {
   const env = { ...process.env };
   const nonce = randomBytes(32).toString('hex');
   env.ORCA_DESKTOP_READY_NONCE = nonce;
-  env.ORCA_WEB_BEARER_TOKEN = ACCESS_TOKEN;
+  const token = `pk_desktop_${randomBytes(32).toString('hex')}`;
+  env.ORCA_WEB_BEARER_TOKEN = token;
+  serverToken = token;
   delete env.ORCA_WEB_SOURCE_ARCHIVE;
   env.ORCA_WEB_SOURCE_URL = 'https://github.com/ZimengXiong/PancakeSlicer';
   delete env.ORCA_BUILD_REVISION;
@@ -348,7 +350,16 @@ async function startServer(): Promise<string> {
   });
   // A cold start on a slow PC with on-access virus scanning can take minutes, so wait for as long as the service lives.
   while (!exited) {
-    if (await healthy(serverOrigin, nonce, expected) && !exited && !quitting) { ready = true; return serverOrigin; }
+    if (await healthy(serverOrigin, nonce, expected) && !exited && !quitting) {
+      const response = await fetch(`${serverOrigin}/api/access`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
+        signal: AbortSignal.timeout(5000),
+      });
+      const cookie = /^pancake_session=([^;]+)/.exec(response.headers.get('set-cookie') ?? '');
+      if (!response.ok || !cookie) throw new Error("Oops! Couldn't sign in to the local slicing service.");
+      ready = true;
+      return { origin: serverOrigin, session: cookie[1] };
+    }
     await new Promise((r) => setTimeout(r, 100));
   }
   await stopServer();
@@ -477,7 +488,7 @@ async function openInBambuConnect(jobId: unknown, filename: unknown) {
   const target = path.join(dir, 'plate.gcode.3mf');
   try {
     const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
-      const request = http.get(`${origin}/api/jobs/${jobId}/download`, resolve);
+      const request = http.get(`${origin}/api/jobs/${jobId}/download`, { headers: { Authorization: `Bearer ${serverToken}` } }, resolve);
       request.setTimeout(30_000, () => request.destroy(new Error('Oops! Grabbing the sliced file took too long—try sending it again.')));
       request.on('error', reject);
     });
@@ -568,7 +579,7 @@ async function start() {
   ipc();
   const serving = startServer();
   void serving.catch(() => {});
-  if (app.commandLine.hasSwitch('service-only')) { origin = await serving; return; }
+  if (app.commandLine.hasSwitch('service-only')) { origin = (await serving).origin; return; }
   const rendererSession = session.fromPartition('orca-service-renderer', { cache: false });
   if (rendererSession.isPersistent() || rendererSession.getStoragePath() !== null) throw new Error('Oops! The app window needs an isolated in-memory session to run safely.');
   win = new BrowserWindow({
@@ -643,9 +654,10 @@ async function start() {
     return { action: 'deny' };
   });
   await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(STARTING_PAGE)}`);
-  origin = await serving;
-  await rendererSession.cookies.set({ url: origin, name: 'orca_access', httpOnly: true, sameSite: 'strict',
-    value: createHmac('sha256', ACCESS_TOKEN).update('orca-web-access-v1').digest('hex') });
+  const service = await serving;
+  origin = service.origin;
+  await rendererSession.cookies.set({ url: origin, name: 'pancake_session', value: service.session,
+    path: '/', httpOnly: true, sameSite: 'strict' });
   if (win && !closing) await win.loadURL(origin);
 }
 

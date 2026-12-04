@@ -9,15 +9,15 @@ import { undoable } from '../state/history';
 import { bakeStl, centred, instanceBox, instanceMatrix, loadMesh, objectMatrix, plateJson, request } from './geometry';
 import { bedArea } from '../actions';
 import { axisAngle, withRotation } from './rotation';
-import { attachFiles, postJob } from '../api/blobs';
+import { attachFiles, postJob, type SliceInput } from '../api/blobs';
 
 let busy = false;
 
 export async function orientJob(o: PlateObject, operation: 'orient' | 'orient-scores'): Promise<Record<string, unknown> | undefined> {
   const s = getState();
   if (!s.api || s.api.mock) throw new Error('Auto-orient requires a connection to the slicing service.');
-  const fd = new FormData();
-  fd.append('operation', operation);
+  const fd = {} as SliceInput;
+  fd.operation = operation;
   await attachFiles(fd, [{ name: 'orient.stl', blob: await bakeStl(o) }]);
   appendLibrary(fd, s, Object.fromEntries(Object.entries(o.settings).map(([key, value]) => [key, jobValue(key, value)])));
   const response = await postJob(fd);
@@ -130,12 +130,12 @@ export async function run(operation: 'orient' | 'split' | 'split-parts', all: bo
   }
 }
 
-export async function plateForm(s: State, operation: string): Promise<FormData> {
+export async function plateForm(s: State, operation: string): Promise<SliceInput> {
   const { plate, files } = await plateJson(s.objects, firstLayer(s));
-  const fd = new FormData();
-  fd.append('operation', operation);
+  const fd = {} as SliceInput;
+  fd.operation = operation;
   await attachFiles(fd, files);
-  fd.append('plate', JSON.stringify(plate));
+  fd.plate = plate;
   appendLibrary(fd, s);
   return fd;
 }
@@ -150,9 +150,9 @@ export async function arrangeNative() {
   try {
     const fd = await plateForm(s, 'arrange');
     const { distance, rotation, multiMaterials } = arrangeSettings();
-    if (distance > 0) fd.append('arrange_spacing', String(distance));
-    fd.append('arrange_rotation', rotation ? '1' : '0');
-    fd.append('arrange_multi_materials', multiMaterials ? '1' : '0');
+    if (distance > 0) fd.arrange_spacing = distance;
+    fd.arrange_rotation = rotation;
+    fd.arrange_multi_materials = multiMaterials;
     const response = await postJob(fd);
     if (!response.ok) throw await responseError(response);
     const { id } = await response.json() as { id: string };

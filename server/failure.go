@@ -50,6 +50,7 @@ func fail(w http.ResponseWriter, status int, code string, args ...any) {
 }
 
 var failureTexts = map[string]failureText{
+	"scope_required":                       {Text: "That needs a token with the %s scope."},
 	"outside_build_plate":                  {Text: "%s sticks out past the edge of the plate (%s).", Step: "Move it fully onto the print bed, then slice again."},
 	"tray_not_sent":                        {Text: "The tray change wasn't sent: %s", Step: "Check the printer and its Connection settings, then retry."},
 	"tray_not_sent_access_code":            {Text: "The tray change wasn't sent: the access code was rejected (%s).", Step: "Check the access code in Connection settings, then retry."},
@@ -95,7 +96,8 @@ var failureTexts = map[string]failureText{
 	"send_timeout":                         {Text: "The printer didn't answer in time.", Step: "Check that the printer is on and on the same network, then retry."},
 	"access_token_required":                {Text: "Access token required."},
 	"access_token_wrong":                   {Text: "That access token isn't right.", Step: "Check the token your admin gave you, then save it again."},
-	"host_not_allowed":                     {Text: "This service only answers on its local address.", Step: "Open it through localhost or 127.0.0.1."},
+	"host_not_allowed":                     {Text: "This service only answers on its local address.", Step: "Open it through localhost or 127.0.0.1, or add your reverse proxy to ORCA_WEB_TRUSTED_PROXIES."},
+	"first_token_local":                    {Text: "You can only create the first access token from this computer.", Step: "Run pancakeslicer token create on the server, open it through localhost, or set ORCA_WEB_BEARER_TOKEN and restart."},
 	"cross_site_request":                   {Text: "Changes from another website are blocked."},
 	"access_token_body":                    {Text: "Send the access token as {\"token\": \"...\"}."},
 	"admission_refused":                    {Text: "%s"},

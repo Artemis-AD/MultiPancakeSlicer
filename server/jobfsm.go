@@ -173,6 +173,7 @@ func (j *Job) setStateLocked(s JobState, reason string) bool {
 type jobRecord struct {
 	ID             string             `json:"id"`
 	Client         string             `json:"client"`
+	Owner          string             `json:"owner,omitempty"`
 	Request        JobRequest         `json:"request"`
 	Created        time.Time          `json:"created"`
 	State          JobState           `json:"state"`
@@ -212,7 +213,7 @@ func atomicJobFile(name string, data []byte) error {
 }
 
 func (j *Job) persistLocked() {
-	r := jobRecord{ID: j.ID, Client: j.Client, Request: j.Request, Created: j.Created, State: j.state,
+	r := jobRecord{ID: j.ID, Client: j.Client, Owner: j.Owner, Request: j.Request, Created: j.Created, State: j.state,
 		Started: j.started, Finished: j.finished, Error: j.errMsg, ErrorCode: j.errCode, ExitCode: j.exitCode, Slice: j.slice,
 		IdempotencyKey: j.IdempotencyKey, RetryOf: j.RetryOf, NextEvent: j.nextEvent, TransitionSeq: j.transitionSeq,
 		Stage: j.stage, Progress: j.progress, QueuePosition: j.queuePosition, StageDurations: j.stageDurations}
@@ -300,7 +301,7 @@ func (m *JobManager) restoreJobs() error {
 			})
 			f.Close()
 		}
-		j := &Job{ID: r.ID, Client: r.Client, Dir: dir, Request: r.Request, Created: r.Created,
+		j := &Job{ID: r.ID, Client: r.Client, Owner: r.Owner, Dir: dir, Request: r.Request, Created: r.Created,
 			state: r.State, started: r.Started, finished: r.Finished, errMsg: r.Error, errCode: r.ErrorCode, exitCode: r.ExitCode, slice: r.Slice,
 			IdempotencyKey: r.IdempotencyKey, RetryOf: r.RetryOf, nextEvent: r.NextEvent, transitionSeq: r.TransitionSeq,
 			stage: r.Stage, progress: r.Progress, queuePosition: 0, stageHistory: m.stages,

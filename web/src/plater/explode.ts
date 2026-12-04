@@ -8,7 +8,7 @@ import type { PlateJson } from '../api/types';
 import { instanceBox, instanceMatrix, setNativePlate } from './geometry';
 import { archivePainting, paintJson, type PaintKind } from './paint';
 import { appendLibrary } from '../slice-input';
-import { attachFiles, postJob } from '../api/blobs';
+import { attachFiles, postJob, type SliceInput } from '../api/blobs';
 
 type Json = Record<string, unknown>;
 type Rows = number[][];
@@ -115,8 +115,8 @@ function volumeType(v: Json): { type: VolumeType; seamMode?: SeamMode } {
 
 export async function explodeProject(file: File): Promise<{ settings: Config; plates: { index: number; name: string; settings: Config; locked?: boolean; objects: PlateObject[]; events: LayerEvent[] }[] }> {
   const s = getState();
-  const fd = new FormData();
-  fd.append('operation', 'explode');
+  const fd = {} as SliceInput;
+  fd.operation = 'explode';
   await attachFiles(fd, [{ name: file.name, blob: file }]);
   appendLibrary(fd, s);
   const response = await postJob(fd);

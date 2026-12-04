@@ -1,6 +1,6 @@
 import { Matrix4 } from 'three';
 import { responseError } from '../api/access';
-import { attachFiles, postJob } from '../api/blobs';
+import { attachFiles, postJob, type SliceInput } from '../api/blobs';
 import { effectiveLayerHeight, slotNozzle } from '../profiles/context';
 import { objectValues } from '../profiles/view';
 import { jobValue } from '../options';
@@ -65,10 +65,11 @@ export async function generateSupportFins(objectId: number) {
   let id: string | undefined;
   try {
     setState({ toast: null });
-    const fd = new FormData();
-    fd.append('operation', 'support-fins');
-    fd.append('support_fins_nozzle', String(nozzle(s, o)));
-    fd.append('support_fins_layer_height', String(effectiveLayerHeight(s)));
+    const fd: SliceInput = {
+      operation: 'support-fins',
+      support_fins_nozzle: nozzle(s, o),
+      support_fins_layer_height: effectiveLayerHeight(s),
+    };
     await attachFiles(fd, [{ name: 'support-fins-input.stl', blob: await bakeStl(o) }]);
     appendLibrary(fd, s, Object.fromEntries(Object.entries(o.settings).map(([key, value]) => [key, jobValue(key, value)])));
     const response = await postJob(fd);

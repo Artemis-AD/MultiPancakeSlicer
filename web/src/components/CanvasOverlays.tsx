@@ -173,7 +173,7 @@ export function AccessNotification() {
         <form className="access-token-form" onSubmit={(event) => {
           event.preventDefault();
           setValue('');
-          saveAccessToken(value).then(() => accessNotice(null), (error: Error) => accessNotice({ status: 401, message: error.message }));
+          saveAccessToken(value).then(() => window.location.reload(), (error: Error) => accessNotice({ status: 401, message: error.message }));
         }}>
           <input type="password" aria-label="Access token" autoComplete="off" value={value} onChange={(event) => setValue(event.target.value)} />
           <button type="submit">Save</button>

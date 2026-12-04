@@ -41,7 +41,7 @@ async function estimate() {
   running = true;
   try {
     const fd = await plateForm(s, 'wipe-tower');
-    fd.append('priority', 'low');
+    fd.priority = 'low';
     const response = await postJob(fd, appUrl('/api/jobs'), { quiet: true });
     if (!response.ok) throw await responseError(response);
     const { id } = await response.json() as { id: string };

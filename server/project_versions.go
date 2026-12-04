@@ -452,6 +452,9 @@ func (s *Server) versionRoutes(mux *http.ServeMux) {
 			return
 		}
 		j := s.jobs.Get(in.Job)
+		if j != nil && !s.ownsJob(r, j) {
+			j = nil
+		}
 		if j != nil {
 			j.AwaitFinished(r.Context())
 		}
@@ -519,7 +522,7 @@ func (s *Server) versionRoutes(mux *http.ServeMux) {
 				workspaceFailure(w, 404, "slice_missing", "This version hasn't been sliced yet!", "slice_again", 0)
 				return
 			}
-			if j := s.jobs.Get(v.Slice.Job); j != nil && sliceJob(j) {
+			if j := s.jobs.Get(v.Slice.Job); j != nil && sliceJob(j) && s.ownsJob(r, j) {
 				writeJSON(w, 200, j.View())
 				return
 			}

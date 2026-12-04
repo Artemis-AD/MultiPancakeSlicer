@@ -7,7 +7,7 @@ import { undoable } from '../state/history';
 import { getState, newId, setState, toast, type Instance, type PlateObject, type Volume } from '../state/store';
 import { bakeStl, centred, instanceBox, instanceMatrix, loadMesh, nearestFreeSpot, objectMatrix } from './geometry';
 import { canPerformCut, cutNormal, cutPoint, cutTarget } from './cut';
-import { attachFiles, postJob } from '../api/blobs';
+import { attachFiles, postJob, type SliceInput } from '../api/blobs';
 
 interface Piece { side: 'upper' | 'lower' | `dowel-${number}`; triangles: number; open_edges: number; volume_mm3: number }
 
@@ -29,12 +29,12 @@ export async function performCut() {
     const n = cutNormal(c).transformDirection(toStl);
     if (n.z < -1 + 1e-9) n.set(1e-5, 0, -1).normalize();
     const joints = c.mode === 'dovetail' || c.connectors?.length ? await import('./cutJoints') : null;
-    const fd = new FormData();
-    fd.append('operation', 'cut');
-    fd.append('cut', [p.x, p.y, p.z, n.x, n.y, n.z].map((v) => v.toFixed(6)).join(','));
-    fd.append('cut_keep', c.toParts || c.keepUpper && c.keepLower ? 'both' : c.keepUpper ? 'upper' : 'lower');
-    if (c.placeLower && !c.toParts) fd.append('cut_place_lower', '1');
-    for (const [k, v] of Object.entries(joints?.jointFields(s, c, toStl, p, n) ?? {})) fd.append(k, v);
+    const fd = {} as SliceInput;
+    fd.operation = 'cut';
+    fd.cut = [p.x, p.y, p.z, n.x, n.y, n.z].map((v) => v.toFixed(6)).join(',');
+    fd.cut_keep = c.toParts || c.keepUpper && c.keepLower ? 'both' : c.keepUpper ? 'upper' : 'lower';
+    if (c.placeLower && !c.toParts) fd.cut_place_lower = true;
+    for (const [k, v] of Object.entries(joints?.jointFields(s, c, toStl, p, n) ?? {})) fd[k] = v;
     await attachFiles(fd, [{ name: 'cut.stl', blob: await bakeStl(o) }]);
     appendLibrary(fd, s);
     const response = await postJob(fd);

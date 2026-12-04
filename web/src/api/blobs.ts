@@ -1,4 +1,5 @@
 import { appUrl } from '../app-url';
+import type { JobLibrary, ProjectValues } from './types';
 import { mutation, type ApiError } from './access';
 import { sha256 } from '../sha256';
 
@@ -6,7 +7,12 @@ export interface JobFile { name: string; blob: Blob }
 
 const digests = new WeakMap<Blob, Promise<string>>();
 const present = new Set<string>();
-const formFiles = new WeakMap<FormData, Map<string, Blob>>();
+export interface SliceInput {
+  files?: { name: string; sha256: string }[];
+  library?: JobLibrary & { project?: ProjectValues };
+  [key: string]: unknown;
+}
+const inputFiles = new WeakMap<SliceInput, Map<string, Blob>>();
 
 export function blobDigest(blob: Blob): Promise<string> {
   let digest = digests.get(blob);
@@ -35,7 +41,7 @@ async function upload(blobs: Map<string, Blob>, signal?: AbortSignal, onUpload?:
   }));
 }
 
-export async function attachFiles(fd: FormData, files: JobFile[], signal?: AbortSignal, onUpload?: (fraction: number) => void) {
+export async function attachFiles(fd: SliceInput, files: JobFile[], signal?: AbortSignal, onUpload?: (fraction: number) => void) {
   const sums = await Promise.all(files.map((f) => blobDigest(f.blob)));
   const blobs = new Map(sums.map((sum, i) => [sum, files[i].blob]));
   const unknown = [...blobs.keys()].filter((sum) => !present.has(sum));
@@ -46,16 +52,18 @@ export async function attachFiles(fd: FormData, files: JobFile[], signal?: Abort
     await upload(new Map(missing.map((sum) => [sum, blobs.get(sum)!])), signal, onUpload);
   }
   onUpload?.(1);
-  fd.set('files', JSON.stringify(files.map((f, i) => ({ name: f.name, sha256: sums[i] }))));
-  formFiles.set(fd, blobs);
+  fd.files = files.map((f, i) => ({ name: f.name, sha256: sums[i] }));
+  inputFiles.set(fd, blobs);
 }
 
-export async function postJob(fd: FormData, url = appUrl('/api/jobs'), init: { headers?: HeadersInit; retry?: boolean; signal?: AbortSignal; quiet?: boolean } = {}) {
-  const post = () => mutation(url, { method: 'POST', headers: init.headers, body: fd }, init.retry, init.signal, undefined, init.quiet);
+export async function postJob(fd: SliceInput, url = appUrl('/api/jobs'), init: { headers?: HeadersInit; retry?: boolean; signal?: AbortSignal; quiet?: boolean } = {}) {
+  const headers = new Headers(init.headers);
+  headers.set('Content-Type', 'application/json');
+  const post = () => mutation(url, { method: 'POST', headers, body: JSON.stringify(fd) }, init.retry, init.signal, undefined, init.quiet);
   try {
     return await post();
   } catch (error) {
-    const blobs = formFiles.get(fd);
+    const blobs = inputFiles.get(fd);
     if (!blobs || (error as ApiError).code !== 'blob_missing') throw error;
     const missing = ((error as ApiError).missing ?? [...blobs.keys()]).filter((sum) => blobs.has(sum));
     missing.forEach((sum) => present.delete(sum));
@@ -65,7 +73,7 @@ export async function postJob(fd: FormData, url = appUrl('/api/jobs'), init: { h
 }
 
 export async function withBlobs<T>(meshes: Blob[], post: (sums: string[]) => Promise<T>, signal?: AbortSignal): Promise<T> {
-  await attachFiles(new FormData(), meshes.map((blob, i) => ({ name: `mesh${i}.stl`, blob })), signal);
+  await attachFiles({}, meshes.map((blob, i) => ({ name: `mesh${i}.stl`, blob })), signal);
   const sums = await Promise.all(meshes.map(blobDigest));
   try {
     return await post(sums);

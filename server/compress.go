@@ -19,8 +19,12 @@ func gzipJSON(next http.Handler) http.Handler {
 		case "gzip":
 			z, err := gzip.NewReader(r.Body)
 			if err != nil {
-				log.Printf("%s %s 400: unreadable gzip request body", logPrefix(r.Method, 32), logPrefix(r.URL.Path, 256))
-				fail(w, 400, "couldnt_read_compressed_request")
+				log.Printf("%s %s 400: unreadable gzip request body", logPrefix(r.Method, 32), logPrefix(logRequestPath(r.URL.Path), 256))
+				if _, versioned := apiPath(r.URL.Path); versioned {
+					writeProblem(w, 400, newFailure("couldnt_read_compressed_request"))
+				} else {
+					fail(w, 400, "couldnt_read_compressed_request")
+				}
 				return
 			}
 			r.Body = struct {
@@ -31,8 +35,12 @@ func gzipJSON(next http.Handler) http.Handler {
 			r.Header.Del("Content-Length")
 			r.ContentLength = -1
 		default:
-			log.Printf("%s %s 415: request Content-Encoding %q", logPrefix(r.Method, 32), logPrefix(r.URL.Path, 256), logPrefix(encoding, 64))
-			fail(w, http.StatusUnsupportedMediaType, "request_bodies_may_gzip")
+			log.Printf("%s %s 415: request Content-Encoding %q", logPrefix(r.Method, 32), logPrefix(logRequestPath(r.URL.Path), 256), logPrefix(encoding, 64))
+			if _, versioned := apiPath(r.URL.Path); versioned {
+				writeProblem(w, http.StatusUnsupportedMediaType, newFailure("request_bodies_may_gzip"))
+			} else {
+				fail(w, http.StatusUnsupportedMediaType, "request_bodies_may_gzip")
+			}
 			return
 		}
 		encoding := ""
