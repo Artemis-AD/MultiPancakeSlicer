@@ -23,7 +23,7 @@ ipcRenderer.on('orca-desktop:menu', (_e, command: string) => {
 contextBridge.exposeInMainWorld('orcaDesktop', {
   version: 1,
   platform: process.platform,
-  arch: process.arch,
+  arch: process.argv.includes('--orca-arm64-translated') ? 'arm64' : process.arch,
 
 
   bambuConnect: (jobId: string, filename: string): Promise<void> => ipcRenderer.invoke('orca-desktop:bambu-connect', jobId, filename),

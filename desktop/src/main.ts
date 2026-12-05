@@ -704,7 +704,8 @@ async function start() {
     title: 'PancakeSlicer',
     autoHideMenuBar: true,
     backgroundColor: '#363636',
-    webPreferences: { session: rendererSession, preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+    webPreferences: { session: rendererSession, preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false,
+      additionalArguments: MAC && app.runningUnderARM64Translation ? ['--orca-arm64-translated'] : [] },
   });
   win.once('ready-to-show', () => {
     win?.show();
