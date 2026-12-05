@@ -1,9 +1,10 @@
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import { preloadable } from '../preloadable';
 import { Glyph } from './Glyph';
 import { Popover } from 'radix-ui';
 import * as THREE from 'three';
-import { setState, updateInstance, updateObject, useStore, markStale } from '../state/store';
+import { isSelected, setState, updateInstance, updateObject, useStore, markStale, type PlateObject, type Instance, type Selected } from '../state/store';
+import { instanceBox } from '../plater/geometry';
 import { undoable } from '../state/history';
 import { Num, type NumIssue } from './Num';
 import { Dropdown } from './Dropdown';
@@ -54,6 +55,47 @@ export function Row({ label, values, onCommit, names, action }: { label: string;
   );
 }
 
+type Picked = { o: PlateObject; i: Instance };
+const pickedOf = (objects: PlateObject[], sel: Selected | null): Picked[] => !sel?.all ? []
+  : objects.filter((o) => !o.project?.placeholder).flatMap((o) => o.instances.filter((i) => isSelected(sel, o.id, i.id)).map((i) => ({ o, i })));
+const boxOf = (items: Picked[]) => items.reduce((b, { o, i }) => b.union(instanceBox(o, i)), new THREE.Box3());
+
+function scalePicked(items: Picked[], factor: number) {
+  if (!items.length || !(factor > 0) || Math.abs(factor - 1) < 1e-9) return;
+  const centre = boxOf(items).getCenter(new THREE.Vector3());
+  const objects = new Set(items.map(({ o }) => o.id)), instances = new Set(items.map(({ o, i }) => `${o.id}:${i.id}`));
+  undoable('Scale', () => setState((s) => ({
+    objects: s.objects.map((o) => !objects.has(o.id) ? o : {
+      ...o, scale: o.scale.map((v) => v * factor) as [number, number, number],
+      instances: o.instances.map((i) => !instances.has(`${o.id}:${i.id}`) ? i
+        : { ...i, x: centre.x + (i.x - centre.x) * factor, y: centre.y + (i.y - centre.y) * factor, ...(i.z ? { z: i.z * factor } : {}) }),
+    }),
+    job: markStale(s.job),
+  })));
+}
+
+function MultiScale({ items }: { items: Picked[] }) {
+  const size = boxOf(items).getSize(new THREE.Vector3()), extent = Math.max(size.x, size.y, size.z);
+  const key = items.map(({ o, i }) => `${o.id}:${i.id}`).join(',');
+  const [base, setBase] = useState<{ key: string; extent: number } | null>(null);
+  if (base?.key !== key) setBase({ key, extent });
+  const start = base?.key === key ? base.extent : extent, pct = start > 0 ? extent / start * 100 : 100;
+  const scaleTo = (p: number) => scalePicked(items, p / pct);
+  return <>
+    <div className="xf-grid">
+      <span className="xf-key">Scale %</span>
+      <Num label="Scale" value={pct} check={aboveZero} onCommit={scaleTo} />
+      <span className="seg xf-steps" role="group" aria-label="Scale steps">{[50, 100, 200].map((p) => <button key={p} type="button" aria-pressed={Math.abs(pct - p) < 1e-6} onClick={() => scaleTo(p)}>{p}%</button>)}</span>
+      <span/>
+      <span className="xf-key">Size mm</span>
+      {[0, 1, 2].map((a) => <Num key={a} axis={AX[a]} label={`Size ${AX[a]}`} value={size.getComponent(a)}
+        check={aboveZero} onCommit={(val) => scalePicked(items, val / Math.max(1e-6, size.getComponent(a)))} />)}
+      <span/>
+    </div>
+    <div className="xf-actions"><button type="button" className="btn-ghost" disabled={Math.abs(pct - 100) < 1e-6} onClick={() => scaleTo(100)}>Reset</button></div>
+  </>;
+}
+
 export function TransformPanel() {
   const gizmo = useStore((s) => s.gizmo);
   const sel = useStore((s) => s.selected);
@@ -63,7 +105,10 @@ export function TransformPanel() {
   const [coordinates, setCoordinates] = useState(moveCoordinates), [more, setMore] = useState(moveCoordinates === 'object');
   const project = useStore((s) => !!s.project);
   const active = gizmo === 'move' || gizmo === 'rotate' || gizmo === 'scale';
-  const valid = !!o && !!inst && !sel?.all && !o.project?.placeholder;
+  const objects = useStore((s) => s.objects);
+  const picked = useMemo(() => (gizmo === 'scale' ? pickedOf(objects, sel) : []), [gizmo, objects, sel]);
+  const multi = gizmo === 'scale' && picked.length > 0;
+  const valid = multi || (!!o && !!inst && !sel?.all && !o.project?.placeholder);
   const close = () => setState({gizmo: 'none'});
   useEffect(() => { if (active && !valid) setState({gizmo: 'none'}); }, [active, valid]);
   const openKey = `${gizmo}|${o?.id}|${inst?.id}`;
@@ -143,6 +188,17 @@ export function TransformPanel() {
     }
   }
   if (!active || !valid) return null;
+  if (multi) return <Popover.Root open onOpenChange={open => { if (!open) close(); }}>
+    <Popover.Anchor asChild><div className="transform-anchor" /></Popover.Anchor>
+    <InLayer portal={Popover.Portal}><Popover.Content className="xf transform-floating" aria-label={`Scale ${picked.length} objects`} side="bottom" align="start" sideOffset={0} collisionPadding={12}
+      onOpenAutoFocus={e => e.preventDefault()} onCloseAutoFocus={e => e.preventDefault()}
+      onInteractOutside={e => e.preventDefault()} onEscapeKeyDown={e => { e.stopPropagation(); close(); }}>
+      <div className="xf-head"><span className="xf-label">Scale</span><button type="button" className="xf-fold" aria-label="Close transform" onClick={close}><Glyph name="close" size={14} /></button></div>
+      <div className="xf-selection">{picked.length} objects</div>
+      <MultiScale items={picked!} />
+    </Popover.Content></InLayer>
+  </Popover.Root>;
+  if (!o) return null;
   return <Popover.Root open onOpenChange={open => { if (!open) close(); }}>
     <Popover.Anchor asChild><div className="transform-anchor" /></Popover.Anchor>
     <InLayer portal={Popover.Portal}><Popover.Content className="xf transform-floating" aria-label={`${title} ${v?.name ?? o.name}`} side="bottom" align="start" sideOffset={0} collisionPadding={12}
