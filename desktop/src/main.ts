@@ -706,7 +706,10 @@ async function start() {
     backgroundColor: '#363636',
     webPreferences: { session: rendererSession, preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
   });
-  win.once('ready-to-show', () => win?.show());
+  win.once('ready-to-show', () => {
+    win?.show();
+    if (MAC && app.runningUnderARM64Translation && win) void dialog.showMessageBox(win, { type: 'warning', message: 'PancakeSlicer is running under Rosetta', detail: 'This is the Intel (mac-x64) build, which runs much slower on Apple Silicon. Download the mac-arm64 build instead.', buttons: ['Open Download Page', 'Dismiss'], defaultId: 0, cancelId: 1 }).then(({ response }) => { if (response === 0) void shell.openExternal('https://github.com/ZimengXiong/PancakeSlicer/releases/latest'); });
+  });
   win.on('close', (e) => {
     if (quitReady) return;
     e.preventDefault();
