@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -219,12 +220,15 @@ func main() {
 	if len(args) > 0 && (args[0] == "--version" || args[0] == "-version" || args[0] == "-v") {
 		os.Exit(runCLI([]string{"version"}))
 	}
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		if args[0] == "serve" {
-			args = args[1:]
-		} else {
-			os.Exit(runCLI(args))
+	if len(args) > 0 && args[0] != "serve" && (!strings.HasPrefix(args[0], "-") || slices.Contains([]string{"url", "token"}, strings.SplitN(strings.TrimLeft(args[0], "-"), "=", 2)[0])) {
+		args = takeGlobalFlags(args)
+		if len(args) == 0 {
+			args = []string{"help"}
 		}
+		os.Exit(runCLI(args))
+	}
+	if len(args) > 0 && args[0] == "serve" {
+		args = args[1:]
 	}
 	cfg := parseConfig(flag.CommandLine, args)
 	if cfg.SourceURL == "" && cfg.SourceArchive == "" {

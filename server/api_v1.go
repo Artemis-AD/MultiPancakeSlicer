@@ -154,7 +154,19 @@ func sliceView(r *http.Request, j *Job) SliceView {
 		v.DownloadURL = base + "/gcode"
 	}
 	links := map[string]string{"self": base, "events": v.EventsURL, "gcode": base + "/gcode", "moves": base + "/moves", "inspect": base + "/inspect", "render": base + "/render"}
-	return SliceView{JobView: v, Links: links, Result: sliceResult(j, v)}
+	view := SliceView{JobView: v, Links: links, Result: sliceResult(j, v)}
+	if r.URL.Query().Get("full") != "1" {
+		if !overlayOutput(view.Request.Output) {
+			view.Slice = nil
+		}
+		view.Request.Overrides, view.Request.ProjectSettings = nil, nil
+		if sub := view.Request.Submission; sub != nil {
+			compact := *sub
+			compact.Profiles = submittedConfig{}.Profiles
+			view.Request.Submission = &compact
+		}
+	}
+	return view
 }
 
 type sliceFilament struct {

@@ -76,6 +76,8 @@ type SliceSpec struct {
 	Printer                *ProfileRef                `json:"printer,omitempty"`
 	Process                *ProfileRef                `json:"process,omitempty"`
 	Filaments              *FilamentRefs              `json:"filaments,omitempty"`
+	Slot                   string                     `json:"slot,omitempty"`
+	Slots                  []string                   `json:"slots,omitempty"`
 	Method                 string                     `json:"method,omitempty"`
 	Settings               map[string]json.RawMessage `json:"settings,omitempty"`
 	Plate                  json.RawMessage            `json:"plate,omitempty"`

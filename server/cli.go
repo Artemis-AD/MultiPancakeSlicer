@@ -28,8 +28,8 @@ const cliHelp = `pancakeslicer COMMAND [flags]   (PANCAKE_URL, PANCAKE_TOKEN; --
   connect URL [--token T]               save server URL and token for CLI and MCP
   disconnect                            clear saved server config
   version                               print build version
-  slice FILE --printer P [--process P] [--filament F]... [--set k=v]... [-o OUT|-] [--local]
-  print FILE --printer SAVED            slice and start on a saved printer
+  slice FILE --printer P [--process P] [--slot S]... [--filament F]... [--set k=v]... [-o OUT|-] [--local]
+  print FILE --printer SAVED [--slot S]...   slice and start on a saved printer
   send SLICE --printer SAVED [--no-start]
   send FILE.gcode|FILE.gcode.3mf --printer SAVED [--start]   upload a file you already have
   status [--printer SAVED]              service health or live printer status
@@ -52,7 +52,9 @@ const cliHelp = `pancakeslicer COMMAND [flags]   (PANCAKE_URL, PANCAKE_TOKEN; --
   folders
   library get | import FILE... | export --data JSON|@FILE [-o OUT]
   token create --name N --scopes read,slice,print,admin | list | revoke ID
-  api METHOD PATH [--data JSON|@FILE|-] [--header "K: V"]... [-o FILE]   any endpoint in /api/v1/openapi.json`
+  api METHOD PATH [--data JSON|@FILE|-|--file FILE] [--header "K: V"]... [-o FILE]   any endpoint in /api/v1/openapi.json
+
+  --url U and --token T work before or after any command.`
 
 const (
 	exitFailed       = 1
@@ -245,8 +247,39 @@ func resolveEndpoint(explicitURL, explicitToken string) (string, string) {
 	return strings.TrimRight(defaultURL(), "/"), cmp.Or(strings.TrimSpace(explicitToken), strings.TrimSpace(os.Getenv("PANCAKE_TOKEN")))
 }
 
+var globalURL, globalToken string
+
+func takeGlobalFlags(args []string) []string {
+	out := make([]string, 0, len(args))
+	cmd := ""
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return append(out, args[i:]...)
+		}
+		name, value, inline := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if strings.HasPrefix(arg, "-") && (name == "url" || name == "token") && cmd != "mcp" && cmd != "connect" {
+			if !inline && i+1 < len(args) {
+				i++
+				value = args[i]
+			}
+			if name == "url" {
+				globalURL = value
+			} else {
+				globalToken = value
+			}
+			continue
+		}
+		if cmd == "" && !strings.HasPrefix(arg, "-") {
+			cmd = arg
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
 func newClientWith(baseURL, token string, asJSON bool) *client {
-	base, tok := resolveEndpoint(baseURL, token)
+	base, tok := resolveEndpoint(cmp.Or(baseURL, globalURL), cmp.Or(token, globalToken))
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	transport.TLSHandshakeTimeout = 10 * time.Second
@@ -286,7 +319,7 @@ func cliConnect(args []string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	raw, err := json.MarshalIndent(cliSavedConfig{URL: base, Token: strings.TrimSpace(*token)}, "", "  ")
+	raw, err := json.MarshalIndent(cliSavedConfig{URL: base, Token: strings.TrimSpace(cmp.Or(*token, globalToken))}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -476,7 +509,8 @@ func cliSlice(verb string, args []string) error {
 	timeout := flags.Duration("timeout", time.Hour, "maximum time to wait")
 	asJSON := flags.Bool("json", false, "print the API JSON")
 	plate := flags.Int("plate-index", 0, "one-based 3MF plate index")
-	var filaments, inlineFilaments, overrides multi
+	var filaments, inlineFilaments, overrides, slots multi
+	flags.Var(&slots, "slot", "printer slot number, tray (ams0.2, ext.L) or slot id, repeat for more")
 	flags.Var(&filaments, "filament", "filament id or name, repeat in slot order")
 	flags.Var(&inlineFilaments, "filament-profile", "inline Orca filament profile JSON file, repeat in slot order")
 	flags.Var(&overrides, "set", "override key=value")
@@ -490,7 +524,7 @@ func cliSlice(verb string, args []string) error {
 	if verb == "print" && *printer == "" {
 		return usage("print needs --printer with a saved printer ID")
 	}
-	spec := SliceSpec{Method: *method, Output: *output, Settings: map[string]json.RawMessage{}}
+	spec := SliceSpec{Method: *method, Output: *output, Slots: slots, Settings: map[string]json.RawMessage{}}
 	if *plate != 0 {
 		spec.PlateIndex = plate
 	}
@@ -530,26 +564,19 @@ func cliSlice(verb string, args []string) error {
 	defer c.withTimeout(*timeout)()
 	connection := ""
 	if verb == "print" {
-		var list struct {
-			Connections []ConnectionView `json:"connections"`
-		}
-		if _, err := c.do("GET", "/api/v1/printer-connections", nil, nil, &list); err != nil {
+		conn, err := c.connection(*printer)
+		if err != nil {
 			return err
 		}
-		for _, conn := range list.Connections {
-			if conn.Printer == *printer || conn.Name == *printer {
-				connection = conn.Printer
-				if *printerProfile == "" {
-					spec.Printer = &ProfileRef{Name: connection}
-				}
-				if conn.Kind == "bambu-lan" && spec.Output == "" {
-					spec.Output = "gcode.3mf"
-				}
-				break
-			}
-		}
-		if connection == "" {
+		if conn == nil {
 			return &cliError{exitUnreachable, fmt.Sprintf("there's no printer connection called %q—run pancakeslicer printers connections to see what's saved", *printer)}
+		}
+		connection = conn.Printer
+		if *printerProfile == "" {
+			spec.Printer = &ProfileRef{Name: connection}
+		}
+		if conn.Kind == "bambu-lan" && spec.Output == "" {
+			spec.Output = "gcode.3mf"
 		}
 	}
 	if *local {
@@ -668,28 +695,48 @@ func (c *client) sendFile(file, printer string, start bool) error {
 		return err
 	}
 	defer f.Close()
-	var list struct {
-		Connections []ConnectionView `json:"connections"`
-	}
-	if _, err := c.do("GET", "/api/v1/printer-connections", nil, nil, &list); err != nil {
+	conn, err := c.connection(printer)
+	if err != nil {
 		return err
 	}
-	connection := ""
-	for _, conn := range list.Connections {
-		if conn.Printer == printer || conn.Name == printer || conn.ID == printer {
-			connection = conn.Printer
-			break
-		}
-	}
-	if connection == "" {
+	if conn == nil {
 		return &cliError{exitUnreachable, fmt.Sprintf("there's no printer connection called %q—run pancakeslicer printers connections to see what's saved", printer)}
 	}
+	connection := conn.Printer
 	query := url.Values{"name": {filepath.Base(file)}, "start": {strconv.FormatBool(start)}}
 	var transfer Transfer
 	if _, err := c.do("POST", "/api/v1/printer-connections/"+url.PathEscape(connection)+"/files?"+query.Encode(), f, nil, &transfer); err != nil {
 		return err
 	}
 	return c.follow("/api/v1/slices/"+url.PathEscape(transfer.Job)+"/send", transfer)
+}
+
+func (c *client) connection(query string) (*ConnectionView, error) {
+	var list struct {
+		Connections []ConnectionView `json:"connections"`
+	}
+	if _, err := c.do("GET", "/api/v1/printer-connections", nil, nil, &list); err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(list.Connections))
+	names := map[string]string{}
+	for _, conn := range list.Connections {
+		if conn.ID == query {
+			return &conn, nil
+		}
+		ids = append(ids, conn.Printer)
+		names[conn.Printer] = conn.Name
+	}
+	id, err := matchName("printer connection", query, ids, names, true)
+	if err != nil {
+		return nil, &cliError{exitUsage, err.Error()}
+	}
+	for _, conn := range list.Connections {
+		if id != "" && conn.Printer == id {
+			return &conn, nil
+		}
+	}
+	return nil, nil
 }
 
 func (c *client) follow(path string, transfer Transfer) error {
@@ -867,6 +914,15 @@ func cliPrinters(args []string) error {
 	verb := "list"
 	if len(pos) > 0 {
 		verb, pos = pos[0], pos[1:]
+	}
+	if len(pos) > 0 && verb != "list" && verb != "connections" && verb != "discover" && verb != "test" {
+		conn, err := c.connection(pos[0])
+		if err != nil {
+			return err
+		}
+		if conn != nil {
+			pos[0] = conn.Printer
+		}
 	}
 	need := func(n int, form string) error {
 		if len(pos) != n {
@@ -1134,6 +1190,7 @@ func cliAPI(args []string) error {
 	flags := newFlags("api")
 	var rawHeaders multi
 	flags.Var(&rawHeaders, "header", "extra request header \"Key: Value\", repeatable")
+	file := flags.String("file", "", "send this file's bytes as the request body")
 	pos, err := parseInterspersed(flags.FlagSet, args)
 	if err != nil {
 		return err
@@ -1154,9 +1211,20 @@ func cliAPI(args []string) error {
 		return err
 	}
 	defer cancel()
+	if *file != "" && *flags.data != "" {
+		return usage("use --data or --file, not both")
+	}
 	body, err := readData(*flags.data)
 	if err != nil {
 		return err
+	}
+	if *file != "" {
+		f, err := os.Open(*file)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		body = rawBody{cmp.Or(mime.TypeByExtension(filepath.Ext(*file)), "application/octet-stream"), f}
 	}
 	method, path := strings.ToUpper(pos[0]), apiCLIPath(pos[1])
 	if *flags.output == "" {
