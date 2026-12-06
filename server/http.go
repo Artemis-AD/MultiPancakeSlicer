@@ -102,7 +102,8 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 		}
 		health["status"], health["queued"], health["running"] = "ok", q, n
 		w.Header().Set("Cache-Control", "no-store")
-		health["access_required"] = s.tokens.required() && s.tokens.identify(r) == nil
+		tokens := s.tokens.required()
+		health["access_required"], health["access_tokens"] = tokens && s.tokens.identify(r) == nil, tokens
 		health["library_schema"] = schemas.Library
 		health["workspace_schema"] = schemas.Workspace
 		health["server_revision"] = buildAbout(c).Revision
