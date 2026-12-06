@@ -521,6 +521,9 @@ func (c *Catalog) Job(lib *Library, in Request) (*SliceConfig, error) {
 		}
 		values := mergeNozzleSpeeds(perNozzle, used, process)
 		layer(values, func(k string) string {
+			if _, ok := in.Project.Process[k]; ok {
+				return "project"
+			}
 			if _, ok := print.Values[k]; ok {
 				return "record"
 			}
