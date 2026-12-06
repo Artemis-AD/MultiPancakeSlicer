@@ -90,6 +90,7 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 	s.blobs.register(mux, c.MaxUploadSize)
 	s.tokenRoutes(mux)
 	s.v1Routes(mux)
+	s.inspectRoutes(mux)
 	mux.Handle(compatPrefix, s.compatHandler())
 	mux.HandleFunc("POST /api/imports/url", s.importFromURL)
 	mux.HandleFunc("GET /api/healthz", func(w http.ResponseWriter, r *http.Request) {

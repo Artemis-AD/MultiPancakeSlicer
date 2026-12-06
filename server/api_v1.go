@@ -153,7 +153,7 @@ func sliceView(r *http.Request, j *Job) SliceView {
 	if v.DownloadURL != "" {
 		v.DownloadURL = base + "/gcode"
 	}
-	links := map[string]string{"self": base, "events": v.EventsURL, "gcode": base + "/gcode", "moves": base + "/moves"}
+	links := map[string]string{"self": base, "events": v.EventsURL, "gcode": base + "/gcode", "moves": base + "/moves", "inspect": base + "/inspect", "render": base + "/render"}
 	return SliceView{JobView: v, Links: links, Result: sliceResult(j, v)}
 }
 
