@@ -216,6 +216,9 @@ func startService(cfg *Config) (*JobManager, *resolve.Catalog, error) {
 
 func main() {
 	args := os.Args[1:]
+	if len(args) > 0 && (args[0] == "--version" || args[0] == "-version" || args[0] == "-v") {
+		os.Exit(runCLI([]string{"version"}))
+	}
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		if args[0] == "serve" {
 			args = args[1:]

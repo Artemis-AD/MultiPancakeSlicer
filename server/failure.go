@@ -210,6 +210,8 @@ var failureTexts = map[string]failureText{
 	"multi_plate_project_pick":             {Text: "Multi-plate project: pick a plate using plate_index."},
 	"multiple_uploads_require_plate":       {Text: "multiple uploads require plate JSON"},
 	"must_v_v":                             {Text: "%s must be %v to %v"},
+	"send_file_name_invalid":               {Text: "File names must end in .gcode or .gcode.3mf and can't contain slashes"},
+	"send_file_empty":                      {Text: "That file was empty or couldn't be read"},
 	"needs_export_job_produced":            {Text: "%s needs a .%s export; this job produced .%s"},
 	"network_scan_run_wait":                {Text: "Network scan was just run—wait a few seconds before scanning again."},
 	"no_active_print_job":                  {Text: "No active print job."},

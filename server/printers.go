@@ -639,7 +639,7 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, map[string]string{"error": refusal, "code": "could_not_curve"})
 		return
 	}
-	if want := map[bool]string{true: "gcode.3mf", false: "gcode"}[p.Kind == "bambu-lan"]; j.Request.Output != want {
+	if want := map[bool]string{true: "gcode.3mf", false: "gcode"}[p.Kind == "bambu-lan"]; j.Request.Output != want && !(p.Kind == "bambu-lan" && j.Request.Output == "gcode" && !start) {
 		fail(w, 400, "needs_export_job_produced", connectionKinds[p.Kind], want, j.Request.Output)
 		return
 	}

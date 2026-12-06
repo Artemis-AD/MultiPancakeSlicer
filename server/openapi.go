@@ -102,6 +102,7 @@ func apiOperations() []apiOperation {
 		{"get", "/printer-connections/{printer}/camera/{camera}", "cameraStream", nil, nil, "multipart/x-mixed-replace"},
 		{"get", "/printer-connections/{printer}/job-thumbnail", "jobThumbnail", nil, nil, "image/png"},
 		{"post", "/printer-connections/{printer}/ams", "refreshAMS", nil, object{}, ""},
+		{"post", "/printer-connections/{printer}/files", "sendFile", nil, Transfer{}, "application/octet-stream"},
 		{"post", "/printer-connections/{printer}/tray", "setTray", struct {
 			Slot     string `json:"slot"`
 			Colour   string `json:"colour" doc:"Hex colour as #RRGGBB"`
@@ -175,7 +176,7 @@ func apiOperations() []apiOperation {
 var apiQueries = map[string][]string{
 	"getSlice": {"request"}, "downloadSlice": {"piece"}, "getSliceMoves": {"extended"}, "getGcodeLines": {"block"},
 	"sendPlan": {"printer"}, "listMethods": {"printer"}, "listSends": {"printer", "offset", "limit"},
-	"listProjects": {"archived"}, "getProject": {"archived"},
+	"sendFile": {"name", "start"}, "listProjects": {"archived"}, "getProject": {"archived"},
 }
 
 func (op apiOperation) scope() string {

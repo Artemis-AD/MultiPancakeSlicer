@@ -174,7 +174,7 @@ func routeScope(r *http.Request) string {
 		id, action, ok := strings.Cut(strings.TrimPrefix(path, "/api/printer-connections/"), "/")
 		if ok && id != "" {
 			switch action {
-			case "control", "device", "tray", "ams":
+			case "control", "device", "tray", "ams", "files":
 				return "print"
 			}
 		}
@@ -204,7 +204,7 @@ func (s *Server) tokenRoutes(mux *http.ServeMux) {
 			fail(w, 403, "first_token_local")
 			return
 		}
-		token, secret, err := s.tokens.create(actor, in.Name, in.Scopes)
+		token, secret, err := s.tokens.create(actor, in.Name, in.Scopes, in.Ephemeral)
 		switch {
 		case errors.Is(err, errTokenRequired):
 			fail(w, 401, "access_token_required")

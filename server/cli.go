@@ -24,9 +24,14 @@ import (
 const cliHelp = `pancakeslicer COMMAND [flags]   (PANCAKE_URL, PANCAKE_TOKEN; --json prints API JSON)
 
   serve [flags]                         run the service
+  mcp [--url U] [--token T] [--local]   run stdio MCP server for AI agents
+  connect URL [--token T]               save server URL and token for CLI and MCP
+  disconnect                            clear saved server config
+  version                               print build version
   slice FILE --printer P [--process P] [--filament F]... [--set k=v]... [-o OUT|-] [--local]
   print FILE --printer SAVED            slice and start on a saved printer
   send SLICE --printer SAVED [--no-start]
+  send FILE.gcode|FILE.gcode.3mf --printer SAVED [--start]   upload a file you already have
   status [--printer SAVED]              service health or live printer status
   jobs                                  list slices
   import-url URL [--name NAME]
@@ -78,6 +83,16 @@ type tokenList struct {
 func runCLI(args []string) int {
 	var err error
 	switch args[0] {
+	case "mcp":
+		err = cliMCP(args[1:])
+	case "connect":
+		err = cliConnect(args[1:])
+	case "disconnect":
+		err = cliDisconnect(args[1:])
+	case "version", "--version", "-v":
+		_, v := buildVersion()
+		fmt.Fprintln(os.Stdout, v)
+		return 0
 	case "slice", "print":
 		err = cliSlice(args[0], args[1:])
 	case "token":
@@ -156,13 +171,161 @@ func defaultURL() string {
 	return "http://" + net.JoinHostPort(host, port) + base
 }
 
-func newClient(asJSON bool) *client {
-	base := strings.TrimRight(cmp.Or(os.Getenv("PANCAKE_URL"), defaultURL()), "/")
+type cliSavedConfig struct {
+	URL   string `json:"url"`
+	Token string `json:"token,omitempty"`
+}
+
+type desktopConn struct {
+	URL   string `json:"url"`
+	Token string `json:"token"`
+	PID   int    `json:"pid"`
+}
+
+func cliConfigPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "pancakeslicer", "config.json"), nil
+}
+
+func readSavedConfig() (cliSavedConfig, bool) {
+	path, err := cliConfigPath()
+	if err != nil {
+		return cliSavedConfig{}, false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return cliSavedConfig{}, false
+	}
+	var cfg cliSavedConfig
+	if json.Unmarshal(raw, &cfg) != nil || strings.TrimSpace(cfg.URL) == "" {
+		return cliSavedConfig{}, false
+	}
+	cfg.URL = strings.TrimRight(strings.TrimSpace(cfg.URL), "/")
+	cfg.Token = strings.TrimSpace(cfg.Token)
+	return cfg, true
+}
+
+func readDesktopConn() (desktopConn, bool) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return desktopConn{}, false
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "PancakeSlicer", "local-connection.json"))
+	if err != nil {
+		return desktopConn{}, false
+	}
+	var conn desktopConn
+	if json.Unmarshal(raw, &conn) != nil || conn.URL == "" || !processAlive(conn.PID) {
+		return desktopConn{}, false
+	}
+	u, err := url.Parse(conn.URL)
+	if err != nil || u.Scheme != "http" || !loopbackHost(u.Host) {
+		return desktopConn{}, false
+	}
+	conn.URL = strings.TrimRight(conn.URL, "/")
+	return conn, true
+}
+
+func resolveEndpoint(explicitURL, explicitToken string) (string, string) {
+	if u := strings.TrimRight(strings.TrimSpace(explicitURL), "/"); u != "" {
+		return u, cmp.Or(strings.TrimSpace(explicitToken), strings.TrimSpace(os.Getenv("PANCAKE_TOKEN")))
+	}
+	if u := strings.TrimRight(strings.TrimSpace(os.Getenv("PANCAKE_URL")), "/"); u != "" {
+		return u, cmp.Or(strings.TrimSpace(explicitToken), strings.TrimSpace(os.Getenv("PANCAKE_TOKEN")))
+	}
+	if cfg, ok := readSavedConfig(); ok {
+		return cfg.URL, cmp.Or(strings.TrimSpace(explicitToken), strings.TrimSpace(os.Getenv("PANCAKE_TOKEN")), cfg.Token)
+	}
+	if conn, ok := readDesktopConn(); ok {
+		return conn.URL, cmp.Or(strings.TrimSpace(explicitToken), strings.TrimSpace(os.Getenv("PANCAKE_TOKEN")), conn.Token)
+	}
+	return strings.TrimRight(defaultURL(), "/"), cmp.Or(strings.TrimSpace(explicitToken), strings.TrimSpace(os.Getenv("PANCAKE_TOKEN")))
+}
+
+func newClientWith(baseURL, token string, asJSON bool) *client {
+	base, tok := resolveEndpoint(baseURL, token)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	transport.TLSHandshakeTimeout = 10 * time.Second
 	transport.ResponseHeaderTimeout = 2 * time.Minute
-	return &client{base: base, token: os.Getenv("PANCAKE_TOKEN"), http: &http.Client{Transport: transport}, ctx: context.Background(), json: asJSON}
+	return &client{base: base, token: tok, http: &http.Client{Transport: transport}, ctx: context.Background(), json: asJSON}
+}
+
+func newClient(asJSON bool) *client {
+	return newClientWith("", "", asJSON)
+}
+
+func cliConnect(args []string) error {
+	flags := flag.NewFlagSet("connect", flag.ContinueOnError)
+	token := flags.String("token", "", "bearer token for the server")
+	pos, err := parseInterspersed(flags, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return usage("connect URL [--token TOKEN]")
+	}
+	u, err := url.Parse(strings.TrimSpace(pos[0]))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return usage("connect needs an http:// or https:// server URL")
+	}
+	base := strings.TrimRight(u.String(), "/")
+	c := newClientWith(base, *token, false)
+	defer c.withTimeout(10 * time.Second)()
+	var health map[string]any
+	if _, err := c.do("GET", "/api/healthz", nil, nil, &health); err != nil {
+		return err
+	}
+	path, err := cliConfigPath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(cliSavedConfig{URL: base, Token: strings.TrimSpace(*token)}, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(append(raw, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stdout, "connected to %s (%s)\n", base, path)
+	return nil
+}
+
+func cliDisconnect(args []string) error {
+	if len(args) > 0 {
+		return usage("disconnect doesn't take any arguments")
+	}
+	path, err := cliConfigPath()
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	fmt.Fprintln(os.Stdout, "disconnected")
+	return nil
 }
 
 func (c *client) withTimeout(d time.Duration) context.CancelFunc {
@@ -228,7 +391,7 @@ func (c *client) do(method, path string, body any, headers map[string]string, ou
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, &cliError{exitTimeout, "the service took too long to answer"}
 		}
-		return nil, &cliError{exitUnreachable, "couldn't reach " + c.base + ": " + err.Error()}
+		return nil, &cliError{exitUnreachable, "couldn't reach " + c.base + ": " + err.Error() + " (open PancakeSlicer desktop, run pancakeslicer connect URL, or set PANCAKE_URL)"}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
@@ -493,6 +656,43 @@ func (c *client) send(id, printer string, start bool) error {
 	if _, err := c.do("POST", path, map[string]any{"printer": printer, "start": start}, nil, &transfer); err != nil {
 		return err
 	}
+	return c.follow(path, transfer)
+}
+
+func (c *client) sendFile(file, printer string, start bool) error {
+	if printer == "" {
+		return usage("send needs a saved printer ID")
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var list struct {
+		Connections []ConnectionView `json:"connections"`
+	}
+	if _, err := c.do("GET", "/api/v1/printer-connections", nil, nil, &list); err != nil {
+		return err
+	}
+	connection := ""
+	for _, conn := range list.Connections {
+		if conn.Printer == printer || conn.Name == printer || conn.ID == printer {
+			connection = conn.Printer
+			break
+		}
+	}
+	if connection == "" {
+		return &cliError{exitUnreachable, fmt.Sprintf("there's no printer connection called %q—run pancakeslicer printers connections to see what's saved", printer)}
+	}
+	query := url.Values{"name": {filepath.Base(file)}, "start": {strconv.FormatBool(start)}}
+	var transfer Transfer
+	if _, err := c.do("POST", "/api/v1/printer-connections/"+url.PathEscape(connection)+"/files?"+query.Encode(), f, nil, &transfer); err != nil {
+		return err
+	}
+	return c.follow("/api/v1/slices/"+url.PathEscape(transfer.Job)+"/send", transfer)
+}
+
+func (c *client) follow(path string, transfer Transfer) error {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for last := TransferState(""); ; {
@@ -593,7 +793,8 @@ func esc(s string) string { return url.PathEscape(s) }
 func cliResource(verb string, args []string) error {
 	flags := newFlags(verb)
 	printer := flags.String("printer", "", "printer id")
-	noStart := flags.Bool("no-start", false, "upload without starting the print")
+	noStart := flags.Bool("no-start", false, "upload a slice without starting the print")
+	startFile := flags.Bool("start", false, "start the print after uploading a G-code file")
 	name := flags.String("name", "", "file name for import-url")
 	pos, err := parseInterspersed(flags.FlagSet, args)
 	if err != nil {
@@ -610,9 +811,12 @@ func cliResource(verb string, args []string) error {
 	switch verb {
 	case "send":
 		if len(pos) != 1 {
-			return usage("send needs a slice ID")
+			return usage("send needs a slice ID or a .gcode file")
 		}
-		return c.send(pos[0], *printer, !*noStart)
+		if jobIDPattern.MatchString(pos[0]) {
+			return c.send(pos[0], *printer, !*noStart)
+		}
+		return c.sendFile(pos[0], *printer, *startFile)
 	case "import-url":
 		if len(pos) != 1 {
 			return usage("import-url needs one URL")
@@ -990,7 +1194,7 @@ func cliToken(args []string) error {
 			return usage("token create --name NAME --scopes read,slice,print,admin")
 		}
 		var result createdToken
-		if _, err := c.do("POST", "/api/v1/tokens", tokenRequest{*name, strings.Split(*scopes, ",")}, nil, &result); err != nil {
+		if _, err := c.do("POST", "/api/v1/tokens", tokenRequest{Name: *name, Scopes: strings.Split(*scopes, ",")}, nil, &result); err != nil {
 			return err
 		}
 		if *asJSON {
