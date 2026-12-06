@@ -431,7 +431,7 @@ func (sc *scene) side(c *canvas, r image.Rectangle, title string, world box) {
 func (sc *scene) top(c *canvas, r image.Rectangle, title string, li int, view box, mark *hotspot, legend bool) {
 	area := sc.panel(c, r, title)
 	v := fit(area, func(x, y, z float64) (float64, float64) { return x, -y }, corners(view))
-	v.minW, v.maxW = 1, math.Inf(1)
+	v.minW, v.maxW = 1, 12
 	if li > 0 {
 		sc.draw(c, v, []int{li - 1}, true)
 	}
@@ -572,6 +572,9 @@ func (sc *scene) pick(q map[string][]string) (layerPick, string) {
 			v[i] = n
 		}
 		view := box{math.Min(v[0], v[2]), math.Min(v[1], v[3]), 0, math.Max(v[0], v[2]), math.Max(v[1], v[3]), 0}
+		if view.x1-view.x0 < 1 || view.y1-view.y0 < 1 {
+			return p, "bbox width and height must be at least 1 mm."
+		}
 		p.view = &view
 	}
 	if !p.picked {
@@ -591,7 +594,15 @@ func (sc *scene) layerView(p layerPick) box {
 	return pad(sc.layerBox(p.layer, true), 3)
 }
 
+var renderSem = make(chan struct{}, 2)
+
 func (s *Server) renderSlice(w http.ResponseWriter, r *http.Request) {
+	select {
+	case renderSem <- struct{}{}:
+		defer func() { <-renderSem }()
+	case <-r.Context().Done():
+		return
+	}
 	j := s.job(w, r)
 	if j == nil {
 		return

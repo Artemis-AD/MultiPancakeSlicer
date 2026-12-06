@@ -180,9 +180,15 @@ func mcpTools() []mcpTool {
 			"kind":    map[string]any{"type": "string", "enum": []string{"processes", "filaments", "methods"}, "description": "Profile category to list."},
 			"printer": str("Optional printer name or ID to filter methods."),
 		}, "kind")},
-		{Name: "slice_model", Description: "Upload a local STL/OBJ/3MF/STEP model and slice it. Returns SliceView (or running job ID if slicing exceeds wait_seconds).", InputSchema: obj(map[string]any{
+		{Name: "profile_search", Description: "Search printers, processes, filaments, or slicer setting definitions (returns exact keys, types, defaults, and allowed values).", InputSchema: obj(map[string]any{
+			"kind":  map[string]any{"type": "string", "enum": []string{"printers", "processes", "filaments", "settings"}, "description": "Category to search."},
+			"query": str("Substring or keyword filter (e.g. 'h2d', 'asa', 'brim', 'overhang')."),
+		}, "kind")},
+		{Name: "slice_model", Description: "Upload a local STL/OBJ/3MF/STEP/DRC model and slice it. Returns a compact SliceView (or running job ID if slicing exceeds wait_seconds).", InputSchema: obj(map[string]any{
 			"file_path":    str("Absolute or relative path to the local model file."),
-			"printer":      str("Library printer ID/name or bundled printer variant."),
+			"printer":      str("Library printer ID/name/alias (e.g. 'h2d') or bundled printer variant."),
+			"slot":         str("Optional 1-based slot number, tray ('ams0.2', 'ext.L'), or slot ID on a saved printer."),
+			"slots":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional list of slots in extruder order."},
 			"process":      str("Optional process profile ID or name."),
 			"filaments":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional filament IDs/names in slot order."},
 			"method":       str("Optional slicing method id from list_profiles kind=methods (e.g. off, nonplanar_top for curved tops, slant, conformal_layers, or the wave mode whole)."),
@@ -191,6 +197,27 @@ func mcpTools() []mcpTool {
 			"plate_index":  num("Optional 1-based 3MF plate index."),
 			"wait_seconds": num("Seconds to wait for completion before returning (0..55, default 25). Poll with get_job if still running."),
 		}, "file_path", "printer")},
+		{Name: "slice_inspect", Description: "Compact diagnostic audit of a finished slice: temps, flow, min layer time, adhesion, spatial hotspots (floating islands, overhangs, bridges), non-planar proof, or metric diff against compare_to.", InputSchema: obj(map[string]any{
+			"job_id":     str("Finished slice job ID."),
+			"compare_to": str("Optional second slice job ID to return numeric deltas."),
+		}, "job_id")},
+		{Name: "slice_render", Description: "Render a finished slice as a crisp PNG (default 2x2 diagnostic contact sheet, or single-layer zoom). Returns inline image/png unless output_path is set.", InputSchema: obj(map[string]any{
+			"job_id":       str("Finished slice job ID."),
+			"mode":         map[string]any{"type": "string", "enum": []string{"sheet", "layer"}, "description": "sheet (2x2 contact sheet, default) or layer (single layer top-down)."},
+			"layer":        num("1-based print layer index for mode=layer."),
+			"z":            num("Z height in mm for mode=layer."),
+			"bbox":         str("Optional crop box 'x0,y0,x1,y1' in mm."),
+			"zoom":         str("Optional hotspot zoom target such as 'hotspot:0'."),
+			"color_by":     map[string]any{"type": "string", "enum": []string{"feature", "speed", "flow", "extruder", "z_delta"}},
+			"show_travels": boo("Draw travel moves."),
+			"compare_to":   str("Optional second slice job ID for side-by-side comparison."),
+			"output_path":  str("Optional file path to save the PNG instead of returning inline image."),
+		}, "job_id")},
+		{Name: "printer_preflight", Description: "Hardware preflight before sending a slice: live printer status, HMS alerts, AMS slot/material verification (/send/plan), and an inline fresh chamber camera JPEG.", InputSchema: obj(map[string]any{
+			"job_id":         str("Finished slice job ID."),
+			"printer":        str("Saved printer ID, name, or alias (e.g. 'h2d')."),
+			"include_camera": boo("Include a fresh chamber camera JPEG image (default true)."),
+		}, "job_id", "printer")},
 		{Name: "get_job", Description: "Get status and results for a slice job, optionally waiting up to 55 seconds.", InputSchema: obj(map[string]any{
 			"job_id":       str("Slice job ID."),
 			"wait_seconds": num("Optional seconds to wait (0..55, default 0)."),
@@ -269,18 +296,14 @@ func clampWait(v *int, def int) int {
 }
 
 func (m *mcpServer) resolvePrinterID(c *client, name string) (string, error) {
-	var list struct {
-		Connections []ConnectionView `json:"connections"`
-	}
-	if _, err := c.do("GET", "/api/v1/printer-connections", nil, nil, &list); err != nil {
+	conn, err := c.connection(name)
+	if err != nil {
 		return "", err
 	}
-	for _, conn := range list.Connections {
-		if conn.Printer == name || strings.EqualFold(conn.Name, name) {
-			return conn.Printer, nil
-		}
+	if conn == nil {
+		return name, nil
 	}
-	return name, nil
+	return conn.Printer, nil
 }
 
 func (m *mcpServer) callTool(name string, rawArgs json.RawMessage) mcpCallResult {
@@ -335,10 +358,103 @@ func (m *mcpServer) callTool(name string, rawArgs json.RawMessage) mcpCallResult
 		}
 		return mcpText(out)
 
+	case "profile_search":
+		var in struct {
+			Kind  string `json:"kind"`
+			Query string `json:"query"`
+		}
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return mcpErr(err.Error())
+		}
+		q := strings.ToLower(strings.TrimSpace(in.Query))
+		words := strings.Fields(q)
+		matches := func(haystack string) bool {
+			if len(words) == 0 {
+				return true
+			}
+			low := strings.ToLower(haystack)
+			for _, w := range words {
+				if !strings.Contains(low, w) {
+					return false
+				}
+			}
+			return true
+		}
+		switch in.Kind {
+		case "settings":
+			var wire struct {
+				Options map[string]struct {
+					Type       string   `json:"type"`
+					Label      string   `json:"label"`
+					Default    any      `json:"default"`
+					EnumValues []string `json:"enum_values"`
+					Category   string   `json:"category"`
+				} `json:"options"`
+			}
+			if _, err := c.do("GET", "/api/v1/options", nil, nil, &wire); err != nil {
+				return mcpErr(err.Error())
+			}
+			type optHit struct {
+				Key        string   `json:"key"`
+				Label      string   `json:"label,omitempty"`
+				Type       string   `json:"type,omitempty"`
+				Default    any      `json:"default,omitempty"`
+				EnumValues []string `json:"enum_values,omitempty"`
+			}
+			var hits []optHit
+			for k, v := range wire.Options {
+				if matches(k + " " + v.Label + " " + v.Category) {
+					hits = append(hits, optHit{Key: k, Label: v.Label, Type: v.Type, Default: v.Default, EnumValues: v.EnumValues})
+					if len(hits) >= 25 {
+						break
+					}
+				}
+			}
+			return mcpText(map[string]any{"count": len(hits), "matches": hits})
+		case "printers", "processes", "filaments":
+			var rawBuckets map[string]json.RawMessage
+			if _, err := c.do("GET", "/api/v1/"+in.Kind, nil, nil, &rawBuckets); err != nil {
+				return mcpErr(err.Error())
+			}
+			out := map[string][]map[string]any{}
+			for bucket, raw := range rawBuckets {
+				var items []map[string]any
+				if json.Unmarshal(raw, &items) != nil {
+					var objMap map[string]map[string]any
+					if json.Unmarshal(raw, &objMap) == nil {
+						for id, item := range objMap {
+							if _, has := item["id"]; !has {
+								item["id"] = id
+							}
+							items = append(items, item)
+						}
+					}
+				}
+				var filtered []map[string]any
+				for _, item := range items {
+					b, _ := json.Marshal(item)
+					if matches(string(b)) {
+						filtered = append(filtered, item)
+						if len(filtered) >= 25 {
+							break
+						}
+					}
+				}
+				if len(filtered) > 0 {
+					out[bucket] = filtered
+				}
+			}
+			return mcpText(out)
+		default:
+			return mcpErr("kind must be printers, processes, filaments, or settings")
+		}
+
 	case "slice_model":
 		var in struct {
 			FilePath    string                     `json:"file_path"`
 			Printer     string                     `json:"printer"`
+			Slot        string                     `json:"slot"`
+			Slots       []string                   `json:"slots"`
 			Process     string                     `json:"process"`
 			Filaments   []string                   `json:"filaments"`
 			Method      string                     `json:"method"`
@@ -360,6 +476,8 @@ func (m *mcpServer) callTool(name string, rawArgs json.RawMessage) mcpCallResult
 		spec := SliceSpec{
 			Files:      []SpecFile{file},
 			Printer:    &ProfileRef{Name: in.Printer},
+			Slot:       in.Slot,
+			Slots:      in.Slots,
 			Method:     in.Method,
 			Output:     in.Output,
 			Settings:   in.Settings,
@@ -384,6 +502,130 @@ func (m *mcpServer) callTool(name string, rawArgs json.RawMessage) mcpCallResult
 			return mcpErr(err.Error())
 		}
 		return mcpText(view)
+
+	case "slice_inspect":
+		var in struct {
+			JobID     string `json:"job_id"`
+			CompareTo string `json:"compare_to"`
+		}
+		if err := json.Unmarshal(rawArgs, &in); err != nil || in.JobID == "" {
+			return mcpErr("job_id is required")
+		}
+		path := "/api/v1/slices/" + url.PathEscape(in.JobID) + "/inspect"
+		if in.CompareTo != "" {
+			path = "/api/v1/slices/" + url.PathEscape(in.JobID) + "/compare?to=" + url.QueryEscape(in.CompareTo)
+		}
+		var out json.RawMessage
+		if _, err := c.do("GET", path, nil, nil, &out); err != nil {
+			return mcpErr(err.Error())
+		}
+		return mcpText(out)
+
+	case "slice_render":
+		var in struct {
+			JobID       string   `json:"job_id"`
+			Mode        string   `json:"mode"`
+			Layer       *int     `json:"layer"`
+			Z           *float64 `json:"z"`
+			BBox        string   `json:"bbox"`
+			Zoom        string   `json:"zoom"`
+			ColorBy     string   `json:"color_by"`
+			ShowTravels bool     `json:"show_travels"`
+			CompareTo   string   `json:"compare_to"`
+			OutputPath  string   `json:"output_path"`
+		}
+		if err := json.Unmarshal(rawArgs, &in); err != nil || in.JobID == "" {
+			return mcpErr("job_id is required")
+		}
+		q := url.Values{}
+		if in.Mode != "" {
+			q.Set("mode", in.Mode)
+		}
+		if in.Layer != nil && *in.Layer > 0 {
+			q.Set("layer", strconv.Itoa(*in.Layer))
+		}
+		if in.Z != nil {
+			q.Set("z", strconv.FormatFloat(*in.Z, 'f', -1, 64))
+		}
+		if in.BBox != "" {
+			q.Set("bbox", in.BBox)
+		}
+		if in.Zoom != "" {
+			q.Set("zoom", in.Zoom)
+		}
+		if in.ColorBy != "" {
+			q.Set("color_by", in.ColorBy)
+		}
+		if in.ShowTravels {
+			q.Set("show_travels", "1")
+		}
+		if in.CompareTo != "" {
+			q.Set("compare_to", in.CompareTo)
+		}
+		path := "/api/v1/slices/" + url.PathEscape(in.JobID) + "/render"
+		if enc := q.Encode(); enc != "" {
+			path += "?" + enc
+		}
+		var buf bytes.Buffer
+		if _, err := c.do("GET", path, nil, nil, &buf); err != nil {
+			return mcpErr(err.Error())
+		}
+		if in.OutputPath != "" {
+			if err := os.MkdirAll(filepath.Dir(in.OutputPath), 0o755); err != nil {
+				return mcpErr(err.Error())
+			}
+			if err := os.WriteFile(in.OutputPath, buf.Bytes(), 0o644); err != nil {
+				return mcpErr(err.Error())
+			}
+			return mcpText(map[string]any{"path": in.OutputPath, "bytes": buf.Len()})
+		}
+		return mcpCallResult{Content: []mcpContent{{Type: "image", Data: base64.StdEncoding.EncodeToString(buf.Bytes()), MimeType: "image/png"}}}
+
+	case "printer_preflight":
+		var in struct {
+			JobID         string `json:"job_id"`
+			Printer       string `json:"printer"`
+			IncludeCamera *bool  `json:"include_camera"`
+		}
+		if err := json.Unmarshal(rawArgs, &in); err != nil || in.JobID == "" || in.Printer == "" {
+			return mcpErr("job_id and printer are required")
+		}
+		id, err := m.resolvePrinterID(c, in.Printer)
+		if err != nil {
+			return mcpErr(err.Error())
+		}
+		var status, plan json.RawMessage
+		if _, err := c.do("GET", "/api/v1/printers/"+url.PathEscape(id)+"/status", nil, nil, &status); err != nil {
+			return mcpErr(err.Error())
+		}
+		var planErr string
+		if _, err := c.do("GET", "/api/v1/slices/"+url.PathEscape(in.JobID)+"/send/plan?printer="+url.QueryEscape(id), nil, nil, &plan); err != nil {
+			planErr = err.Error()
+		}
+		payload := map[string]any{"printer": id, "status": status}
+		if len(plan) > 0 {
+			payload["send_plan"] = plan
+		}
+		if planErr != "" {
+			payload["send_plan_error"] = planErr
+		}
+		raw, _ := json.MarshalIndent(payload, "", "  ")
+		content := []mcpContent{{Type: "text", Text: string(raw)}}
+		wantCam := in.IncludeCamera == nil || *in.IncludeCamera
+		if wantCam {
+			var cams struct {
+				Cameras []struct {
+					ID string `json:"id"`
+				} `json:"cameras"`
+			}
+			if _, err := c.do("GET", "/api/v1/printer-connections/"+url.PathEscape(id)+"/camera", nil, nil, &cams); err == nil && len(cams.Cameras) > 0 {
+				var img bytes.Buffer
+				if _, err := c.do("GET", "/api/v1/printer-connections/"+url.PathEscape(id)+"/camera/"+url.PathEscape(cams.Cameras[0].ID), nil, nil, &img); err == nil && img.Len() > 0 {
+					content = append(content, mcpContent{Type: "image", Data: base64.StdEncoding.EncodeToString(img.Bytes()), MimeType: "image/jpeg"})
+				}
+			}
+		}
+		return mcpCallResult{Content: content}
 
 	case "get_job":
 		var in struct {
@@ -468,7 +710,7 @@ func (m *mcpServer) callTool(name string, rawArgs json.RawMessage) mcpCallResult
 			return mcpErr(err.Error())
 		}
 		var out json.RawMessage
-		if _, err := c.do("GET", "/api/v1/printer-connections/"+url.PathEscape(id)+"/status", nil, nil, &out); err != nil {
+		if _, err := c.do("GET", "/api/v1/printers/"+url.PathEscape(id)+"/status", nil, nil, &out); err != nil {
 			return mcpErr(err.Error())
 		}
 		return mcpText(out)
@@ -594,7 +836,7 @@ func (m *mcpServer) callTool(name string, rawArgs json.RawMessage) mcpCallResult
 					ID string `json:"id"`
 				} `json:"cameras"`
 			}
-			if _, err := c.do("GET", "/api/v1/printer-connections/"+url.PathEscape(id)+"/cameras", nil, nil, &cams); err != nil {
+			if _, err := c.do("GET", "/api/v1/printer-connections/"+url.PathEscape(id)+"/camera", nil, nil, &cams); err != nil {
 				return mcpErr(err.Error())
 			}
 			if len(cams.Cameras) == 0 {
@@ -603,7 +845,7 @@ func (m *mcpServer) callTool(name string, rawArgs json.RawMessage) mcpCallResult
 			cam = cams.Cameras[0].ID
 		}
 		var buf bytes.Buffer
-		if _, err := c.do("GET", "/api/v1/printer-connections/"+url.PathEscape(id)+"/cameras/"+url.PathEscape(cam)+"/snapshot", nil, nil, &buf); err != nil {
+		if _, err := c.do("GET", "/api/v1/printer-connections/"+url.PathEscape(id)+"/camera/"+url.PathEscape(cam), nil, nil, &buf); err != nil {
 			return mcpErr(err.Error())
 		}
 		if in.OutputPath != "" {

@@ -29,6 +29,9 @@ const cliHelp = `pancakeslicer COMMAND [flags]   (PANCAKE_URL, PANCAKE_TOKEN; --
   disconnect                            clear saved server config
   version                               print build version
   slice FILE --printer P [--process P] [--slot S]... [--filament F]... [--set k=v]... [-o OUT|-] [--local]
+  inspect SLICE                         compact diagnostic audit (hotspots, flow, non-planar proof)
+  compare SLICE_A SLICE_B               metric delta between two slices
+  preview SLICE [-o OUT.png] [--mode sheet|layer] [--layer N|--z MM] [--color-by feature|speed|flow|extruder|z_delta] [--compare-to B]
   print FILE --printer SAVED [--slot S]...   slice and start on a saved printer
   send SLICE --printer SAVED [--no-start]
   send FILE.gcode|FILE.gcode.3mf --printer SAVED [--start]   upload a file you already have
@@ -107,6 +110,10 @@ func runCLI(args []string) int {
 		err = cliLibrary(args[1:])
 	case "api":
 		err = cliAPI(args[1:])
+	case "inspect", "compare":
+		err = cliInspect(args[0], args[1:])
+	case "preview":
+		err = cliPreview(args[1:])
 	case "send", "status", "jobs", "filaments", "processes", "methods", "options", "folders", "resolve", "import-url":
 		err = cliResource(args[0], args[1:])
 	case "help", "-h", "--help":
@@ -1184,6 +1191,107 @@ func apiCLIPath(path string) string {
 		}
 	}
 	return "/api/v1" + path
+}
+
+func cliInspect(verb string, args []string) error {
+	flags := newFlags(verb)
+	pos, err := parseInterspersed(flags.FlagSet, args)
+	if err != nil {
+		return err
+	}
+	c, cancel, err := flags.client()
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	if verb == "compare" {
+		if len(pos) != 2 {
+			return usage("compare needs two slice IDs: compare SLICE_A SLICE_B")
+		}
+		return c.show("GET", "/api/v1/slices/"+esc(pos[0])+"/compare?to="+esc(pos[1]), nil)
+	}
+	if len(pos) != 1 {
+		return usage("inspect needs one slice ID")
+	}
+	return c.show("GET", "/api/v1/slices/"+esc(pos[0])+"/inspect", nil)
+}
+
+func cliPreview(args []string) error {
+	flags := newFlags("preview")
+	mode := flags.String("mode", "sheet", "sheet or layer")
+	layer := flags.Int("layer", 0, "1-based print layer for mode=layer")
+	z := flags.String("z", "", "Z height in mm for mode=layer")
+	bbox := flags.String("bbox", "", "crop box x0,y0,x1,y1 in mm")
+	zoom := flags.String("zoom", "", "hotspot:N zoom target")
+	colorBy := flags.String("color-by", "feature", "feature, speed, flow, extruder, or z_delta")
+	showTravels := flags.Bool("show-travels", false, "draw travel moves")
+	compareTo := flags.String("compare-to", "", "second slice ID for side-by-side comparison")
+	pos, err := parseInterspersed(flags.FlagSet, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return usage("preview needs one slice ID")
+	}
+	q := url.Values{}
+	if *mode != "" {
+		q.Set("mode", *mode)
+	}
+	if *layer > 0 {
+		q.Set("layer", strconv.Itoa(*layer))
+	}
+	if *z != "" {
+		q.Set("z", *z)
+	}
+	if *bbox != "" {
+		q.Set("bbox", *bbox)
+	}
+	if *zoom != "" {
+		q.Set("zoom", *zoom)
+	}
+	if *colorBy != "" {
+		q.Set("color_by", *colorBy)
+	}
+	if *showTravels {
+		q.Set("show_travels", "1")
+	}
+	if *compareTo != "" {
+		q.Set("compare_to", *compareTo)
+	}
+	outPath := *flags.output
+	if outPath == "" {
+		outPath = pos[0] + ".png"
+	}
+	c, cancel, err := flags.client()
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	path := "/api/v1/slices/" + esc(pos[0]) + "/render"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	if outPath == "-" {
+		_, err = c.do("GET", path, nil, nil, os.Stdout)
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(outPath), ".pancake-preview-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = c.do("GET", path, nil, nil, tmp)
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), outPath); err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stdout, outPath)
+	return nil
 }
 
 func cliAPI(args []string) error {
