@@ -174,7 +174,7 @@ export function ProfileEditor({type, name, draft, update, onBack, onClose, onSav
   const mixedFlow = useStore((st) => usedNozzles.some((n) => new Set(n.slots.filter((slot) => usedSlots.split(',').map(Number).includes(slot + 1))
     .map((slot) => String([selectionValues(st, 'filament', slot).values.filament_max_volumetric_speed].flat()[0] ?? ''))).size > 1));
   const speedResolution = { details: usedNozzles[0]?.speeds ?? {}, nozzles: usedNozzles, missingReference: !!speedModel && resolved.state === 'ready' && !resolved.nozzles?.length };
-  const shown = useMemo(() => draftProfile ? {...values, ...normalizeConfig(draftProfile.values, true)} : values, [values, draftProfile]);
+  const shown = useMemo(() => draftProfile ? {...values, ...normalizeConfig(draftProfile.values, true), ...Object.fromEntries(Object.entries(changes).filter(([k]) => draftProfile.layers?.[k]?.calibration !== undefined))} : values, [values, draftProfile, changes]);
   const lifted = useMemo(() => type !== 'process' ? {} : Object.fromEntries((['top', 'bottom'] as const).flatMap((side) => {
     const e = effectiveShells(shown, side, height);
     return e.lifted ? [[`${side}_shell_layers`, `${e.effective} at ${height} mm to keep ≥ ${e.thickness} mm`]] : [];
