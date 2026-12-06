@@ -185,7 +185,7 @@ func mcpTools() []mcpTool {
 			"printer":      str("Library printer ID/name or bundled printer variant."),
 			"process":      str("Optional process profile ID or name."),
 			"filaments":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional filament IDs/names in slot order."},
-			"method":       str("Optional slicing method (e.g. off, curved_tops, slant, wave, conformal)."),
+			"method":       str("Optional slicing method id from list_profiles kind=methods (e.g. off, nonplanar_top for curved tops, slant, conformal_layers, or the wave mode whole)."),
 			"output":       map[string]any{"type": "string", "enum": []string{"gcode", "gcode.3mf"}, "description": "Output format."},
 			"settings":     map[string]any{"type": "object", "description": "Optional per-job slicer setting overrides (key -> value)."},
 			"plate_index":  num("Optional 1-based 3MF plate index."),
