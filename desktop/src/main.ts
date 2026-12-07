@@ -624,7 +624,7 @@ function deviceHttpUrl(address: unknown) {
   const url = typeof address === 'string' ? URL.parse(address) : null;
   if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port === URL.parse(origin)?.port) return null;
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '127.0.0.1' || host.startsWith('127.')) return null;
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '::' || host === '0.0.0.0' || host.startsWith('127.') || host.startsWith('::ffff:127.') || host.startsWith('::ffff:7f') || host.startsWith('::ffff:0.0.0.0') || host.startsWith('::ffff:0:')) return null;
   // Origins are interpolated into CSP source expressions.
   if (!/^(?:[a-z0-9.-]+|\[[0-9a-f:]+\])$/.test(url.hostname)) return null;
   return url;

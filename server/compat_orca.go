@@ -96,7 +96,7 @@ func (s *Server) compatHandler() http.Handler {
 		case r.Method == "POST" && rest == "slice":
 			s.compatSlice(w, r)
 		case r.Method == "GET" && strings.HasPrefix(rest, "slice/progress/"):
-			s.compatSliceProgress(w, strings.TrimPrefix(rest, "slice/progress/"))
+			s.compatSliceProgress(w, r, strings.TrimPrefix(rest, "slice/progress/"))
 		case r.Method == "GET" && rest == "profiles/bundled":
 			s.compatBundled(w)
 		case r.Method == "POST" && rest == "profiles/resolve":
@@ -336,7 +336,7 @@ var compatStages = []struct {
 	weight float64
 }{{"preparing", 5}, {"slice", 60}, {"export", 15}, {"verify", 10}, {"json", 3}, {"package", 5}, {"storing", 2}}
 
-func (s *Server) compatSliceProgress(w http.ResponseWriter, id string) {
+func (s *Server) compatSliceProgress(w http.ResponseWriter, r *http.Request, id string) {
 	value, ok := s.compatJobs.Load(id)
 	if !ok {
 		compatError(w, 404, "No progress yet for that request", id)
@@ -344,7 +344,7 @@ func (s *Server) compatSliceProgress(w http.ResponseWriter, id string) {
 	}
 	p := value.(compatProgress)
 	j := s.jobs.Get(p.job)
-	if j == nil {
+	if j == nil || !s.ownsJob(r, j) {
 		compatError(w, 404, "No progress yet for that request", id)
 		return
 	}
