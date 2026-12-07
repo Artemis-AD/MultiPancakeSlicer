@@ -96,7 +96,7 @@ var failureTexts = map[string]failureText{
 	"send_timeout":                         {Text: "The printer didn't answer in time.", Step: "Check that the printer is on and on the same network, then retry."},
 	"access_token_required":                {Text: "Access token required."},
 	"access_token_wrong":                   {Text: "That access token isn't right.", Step: "Check the token your admin gave you, then save it again."},
-	"host_not_allowed":                     {Text: "This service only answers on its local address.", Step: "Open it through localhost or 127.0.0.1, or add your reverse proxy to ORCA_WEB_TRUSTED_PROXIES."},
+	"host_not_allowed":                     {Text: "This service doesn't accept requests for that host name.", Step: "Open it through localhost or its IP address, or add the host to ORCA_WEB_ALLOWED_HOSTS (or your reverse proxy to ORCA_WEB_TRUSTED_PROXIES)."},
 	"first_token_local":                    {Text: "You can only create the first access token from this computer.", Step: "Run pancakeslicer token create on the server, open it through localhost, or set ORCA_WEB_BEARER_TOKEN and restart."},
 	"cross_site_request":                   {Text: "Changes from another website are blocked."},
 	"access_token_body":                    {Text: "Send the access token as {\"token\": \"...\"}."},

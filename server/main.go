@@ -52,6 +52,7 @@ type Config struct {
 	RequestLog            bool
 	Metrics               bool
 	TrustedProxies        []netip.Prefix
+	AllowedHosts          []string
 	PrinterNetwork        string
 	ReleaseFeed           string
 	ReleaseToken          string
@@ -121,6 +122,7 @@ func parseConfig(flags *flag.FlagSet, args []string) Config {
 	flags.StringVar(&c.ReleaseFeed, "release-feed", env("ORCA_WEB_RELEASE_FEED", ""), "GitHub owner/repo whose latest release the update notice offers; empty offers none (ORCA_WEB_RELEASE_FEED)")
 	flags.StringVar(&c.ReleaseToken, "release-token", env("ORCA_WEB_RELEASE_TOKEN", ""), "token for a private -release-feed, sent only to GitHub's API (ORCA_WEB_RELEASE_TOKEN)")
 	proxies := flags.String("trusted-proxies", env("ORCA_WEB_TRUSTED_PROXIES", ""), "comma-separated trusted proxy CIDRs (ORCA_WEB_TRUSTED_PROXIES)")
+	allowedHosts := flags.String("allowed-hosts", env("ORCA_WEB_ALLOWED_HOSTS", ""), "comma-separated host names accepted in Host headers without a token (ORCA_WEB_ALLOWED_HOSTS)")
 	if err := flags.Parse(args); err != nil {
 		log.Fatal(err)
 	}
@@ -137,6 +139,18 @@ func parseConfig(flags *flag.FlagSet, args []string) Config {
 				log.Fatal(err)
 			}
 			c.TrustedProxies = append(c.TrustedProxies, prefix)
+		}
+	}
+	if *allowedHosts != "" {
+		for _, entry := range strings.Split(*allowedHosts, ",") {
+			if strings.TrimSpace(entry) == "" {
+				continue
+			}
+			host, err := parseAllowedHost(entry)
+			if err != nil {
+				log.Fatal(err)
+			}
+			c.AllowedHosts = append(c.AllowedHosts, host)
 		}
 	}
 	if c.MaxJobs < 1 {
