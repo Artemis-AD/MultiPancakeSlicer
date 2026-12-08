@@ -2,8 +2,11 @@ import { IDLE_JOB, getState, markStale, newId, setState, subscribeStore, toast, 
 import { documentGeneration, undoable } from '../state/history';
 import { bedArea, canExport, exportFilename, slice } from '../actions';
 import { arrange, nextFreeSpot } from './geometry';
-import { promptDialog } from '../components/Ask';
-import { hasPrintableObjects } from '../slice-input';
+import { confirmDialog, numberDialog, promptDialog } from '../components/Ask';
+import { hasPrintableObjects, outputKind } from '../slice-input';
+import { appUrl } from '../app-url';
+import { mutation, responseError } from '../api/access';
+import { output } from '../flow/output';
 
 export const OBJECT_DRAG = 'application/x-orca-object';
 
@@ -226,6 +229,58 @@ export async function exportAll() {
     a.href = href; a.download = `${name}.zip`; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(href), 60000);
   } catch (e) {
+    toast('export_failed', { detail: e instanceof Error ? e.message : e });
+  }
+}
+
+function chainPlates(s: State): State[] {
+  const plates = currentPlates(s);
+  return plates.map((plate) => ({ ...s, projectPlates: plates, objects: plate.objects, events: plate.events ?? [], plateIndex: plate.index, job: plateJob(s, plate.index) }))
+    .filter(hasPrintableObjects).sort((a, b) => a.plateIndex - b.plateIndex);
+}
+
+export const canChainPlates = (s: State) => !!s.api && !s.api.mock && !busy(s) && outputKind(s) === 'gcode.3mf' && chainPlates(s).length > 1;
+
+export async function exportPrintChain(all: boolean) {
+  const start = getState();
+  if (!start.api || start.api.mock || (all ? !canChainPlates(start) : !canExport(start))) return;
+  const count = all ? chainPlates(start).length : 1;
+  const maxRepeats = Math.floor(99 / count);
+  const generation = documentGeneration();
+  if (maxRepeats < 1) return void toast('export_failed', { detail: 'A PrintChain can contain up to 99 plates.' });
+  const repeats = await numberDialog(all ? 'Export all plates as PrintChain' : 'Export sequential copies', all ? 'Sequence repeats' : 'Copies', all ? 1 : 2, all ? 1 : 2, maxRepeats);
+  const loopCount = count * (repeats ?? 0);
+  if (repeats == null || !await confirmDialog('Confirm Auto unload', `Export ${loopCount} consecutive prints only after testing Auto unload on this printer. The printer’s time and material estimates cover one loop.`, ['Auto unload tested', 'Cancel'])) return;
+
+  const task = output.begin('exporting');
+  try {
+    if (documentGeneration() !== generation || getState().printer !== start.printer) throw new Error('The project or printer changed. Reopen the export for the current project.');
+    if (all && chainPlates(getState()).some((plate) => !canExport(plate))) await sliceAll();
+    const current = getState();
+    const plates = all ? chainPlates(current) : [current];
+    if (documentGeneration() !== generation || current.printer !== start.printer || (!all && current.job.id !== start.job.id) || plates.length !== count || plates.some((plate) => !canExport(plate) || !plate.job.id)) {
+      throw new Error('The plates changed or could not finish slicing. Check the selected printer and slice results, then try again.');
+    }
+    if (!task.current()) return;
+    const r = await mutation(appUrl('/api/print-chain'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: task.signal,
+      body: JSON.stringify({ jobs: plates.map((plate) => plate.job.id), repeats, tested_unload: true }),
+    });
+    if (!r.ok) throw await responseError(r);
+    const blob = await r.blob();
+    if (!task.current()) return;
+    const href = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = `PC_${exportFilename(plates[0]).replace(/^PC_/i, '')}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(href), 60000);
+    task.done();
+  } catch (e) {
+    if (!task.current()) return;
+    task.fail(e);
     toast('export_failed', { detail: e instanceof Error ? e.message : e });
   }
 }

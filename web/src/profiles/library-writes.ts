@@ -1,5 +1,5 @@
 import { createMachine } from '../flow/fsm';
-import { getRecord, setRecord, sameRecord, type AnyRecord, type LibraryRecords } from './records';
+import { activeGcodeSet, getRecord, machineGcodeKey, ownMachineGcode, setRecord, sameRecord, type AnyRecord, type LibraryRecords } from './records';
 import type { State } from '../state/store';
 import { randomId } from '../random-id';
 
@@ -62,17 +62,23 @@ type Fields = Record<string, unknown>;
 function mergeRecord(base: AnyRecord | undefined, latest: AnyRecord | undefined, next: AnyRecord | undefined, force = false): AnyRecord | undefined | 'conflict' {
   if (sameRecord(latest, base)) return next;
   if (!base || !latest || !next) return force ? next : 'conflict';
+  const switchingSet = activeGcodeSet(base) !== activeGcodeSet(next);
+  const switchedElsewhere = activeGcodeSet(base) !== activeGcodeSet(latest);
+  if (!force && (switchingSet && !sameField(ownMachineGcode(base), ownMachineGcode(latest))
+    || switchedElsewhere && !sameField(ownMachineGcode(base), ownMachineGcode(next)))) return 'conflict';
   const b0 = base as unknown as Fields, l0 = latest as unknown as Fields, n0 = next as unknown as Fields;
   const out: Fields = { ...l0 };
   const take = (b: unknown, l: unknown, n: unknown) => sameField(b, l) || sameField(l, n) || force;
   for (const field of new Set([...Object.keys(b0), ...Object.keys(l0), ...Object.keys(n0)])) {
     if (field === 'revision' || field === 'edited') continue;
     const b = b0[field], l = l0[field], n = n0[field];
-    if (sameField(b, n)) continue;
+    const replaceGcode = field === 'machine' && switchingSet;
+    if (sameField(b, n) && !replaceGcode) continue;
     if (SETTING_MAPS.has(field)) {
       const bm = (b ?? {}) as Fields, lm = (l ?? {}) as Fields, nm = (n ?? {}) as Fields, merged: Fields = { ...lm };
-      for (const key of new Set([...Object.keys(bm), ...Object.keys(nm)])) {
-        if (sameField(bm[key], nm[key])) continue;
+      const keys = new Set([...Object.keys(bm), ...Object.keys(nm), ...(replaceGcode ? Object.keys(lm).filter(machineGcodeKey) : [])]);
+      for (const key of keys) {
+        if (sameField(bm[key], nm[key]) && !(replaceGcode && machineGcodeKey(key))) continue;
         if (!take(bm[key], lm[key], nm[key])) return 'conflict';
         if (nm[key] === undefined) delete merged[key]; else merged[key] = nm[key];
       }

@@ -42,25 +42,36 @@ func (l *Library) Problems() map[string]*Problem {
 }
 
 type Printer struct {
-	ID       string        `json:"id"`
-	Name     string        `json:"name"`
-	Revision *uint64       `json:"revision"`
-	Archived *ArchivedMark `json:"archived,omitempty"`
-	Edited         string                     `json:"edited,omitempty"`
-	Vendor         string                     `json:"vendor"`
-	Model          string                     `json:"model"`
-	Nozzles        []Nozzle                   `json:"nozzles"`
-	NozzlePresets  []NozzlePreset             `json:"nozzlePresets,omitempty"`
-	Machine        map[string]json.RawMessage `json:"machine,omitempty"`
-	PrintOverrides map[string]json.RawMessage `json:"printOverrides,omitempty"`
-	Process        string                     `json:"process,omitempty"`
-	Swap           string                     `json:"swap"`
-	Slots          []Slot                     `json:"slots"`
-	Units          []Unit                     `json:"units,omitempty"`
-	Mixes []Mix `json:"mixes,omitempty"`
-	Plate    string    `json:"plate,omitempty"`
-	Flushing *Flushing `json:"flushing,omitempty"`
-	Problem *Problem `json:"-"`
+	ID               string                     `json:"id"`
+	Name             string                     `json:"name"`
+	Revision         *uint64                    `json:"revision"`
+	Archived         *ArchivedMark              `json:"archived,omitempty"`
+	Edited           string                     `json:"edited,omitempty"`
+	Vendor           string                     `json:"vendor"`
+	Model            string                     `json:"model"`
+	Nozzles          []Nozzle                   `json:"nozzles"`
+	NozzlePresets    []NozzlePreset             `json:"nozzlePresets,omitempty"`
+	Machine          map[string]json.RawMessage `json:"machine,omitempty"`
+	MachineGcodeSets *MachineGcodeSets          `json:"machineGcodeSets,omitempty"`
+	PrintOverrides   map[string]json.RawMessage `json:"printOverrides,omitempty"`
+	Process          string                     `json:"process,omitempty"`
+	Swap             string                     `json:"swap"`
+	Slots            []Slot                     `json:"slots"`
+	Units            []Unit                     `json:"units,omitempty"`
+	Mixes            []Mix                      `json:"mixes,omitempty"`
+	Plate            string                     `json:"plate,omitempty"`
+	Flushing         *Flushing                  `json:"flushing,omitempty"`
+	Problem          *Problem                   `json:"-"`
+}
+
+type MachineGcodeSets struct {
+	Active   string            `json:"active"`
+	Inactive []MachineGcodeSet `json:"inactive"`
+}
+
+type MachineGcodeSet struct {
+	Name   string                     `json:"name"`
+	Values map[string]json.RawMessage `json:"values"`
 }
 
 type Nozzle struct {

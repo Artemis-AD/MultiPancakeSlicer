@@ -12,10 +12,22 @@ import { buildStartup, devStartup, startupGroups } from './dev-startup.ts';
 import { devBuildSwitch } from './dev-build-switch.ts';
 import { devServiceWorkerReset } from './dev-sw-reset.ts';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+
+const unloadSource = fileURLToPath(new URL('../contrib/farm/gcode/auto-unload/letterloop-auto-unload.gcode', import.meta.url));
+const unloadModule = 'virtual:letterloop-auto-unload';
 
 export default defineConfig(({ mode, command }) => ({
   base: command === 'build' ? './' : '/',
-  plugins: [...(mode === 'demo' ? [demoBuild()] : []), devServiceWorkerReset(), devCompression(), devBuildSwitch(), devStartup(), buildStartup(), react(), orcaAssets(), optionAssets(), bambuChecks(), bundleReport(), licenceNotices(), ...(mode === 'demo' ? [] : [buildCompression()])],
+  plugins: [...(mode === 'demo' ? [demoBuild()] : []), devServiceWorkerReset(), devCompression(), devBuildSwitch(), devStartup(), buildStartup(), react(), orcaAssets(), optionAssets(), bambuChecks(), bundleReport(), licenceNotices(), {
+    name: 'letterloop-auto-unload',
+    resolveId(id) { if (id === unloadModule) return `\0${id}`; },
+    load(id) {
+      if (id !== `\0${unloadModule}`) return;
+      this.addWatchFile(unloadSource);
+      return `export default ${JSON.stringify(readFileSync(unloadSource, 'utf8'))};`;
+    },
+  }, ...(mode === 'demo' ? [] : [buildCompression()])],
   worker: { format: 'es', plugins: () => [...(mode === 'demo' ? [demoBuild()] : []), optionAssets(false), licenceNotices(false)] },
   server: {
     port: 20120,

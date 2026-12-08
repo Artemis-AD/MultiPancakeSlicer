@@ -14,7 +14,7 @@ import { profileSaveFor } from '../flow/profile-save';
 import type { ProfileDraft } from './ProfileEditor';
 import { configureLibraryWrites, knowLibrary, libraryWritesPending, LibraryWriteError, submitLibraryWrite,
   type EntityKey, type LibraryChange, type LibraryWriteIntent } from './library-writes';
-import { getRecord, recordKey, sameRecord, setRecord, type AnyRecord, type FilamentRecord, type LibraryRecords, type PrinterRecord, type ProcessRecord, type RecordKind } from './records';
+import { activeGcodeSet, getRecord, machineGcodeKey, recordKey, sameRecord, setRecord, type AnyRecord, type FilamentRecord, type LibraryRecords, type PrinterRecord, type ProcessRecord, type RecordKind } from './records';
 import { uniqueName } from './catalog';
 import { randomId } from '../random-id';
 
@@ -80,7 +80,11 @@ function adoptLibrary(doc:LibraryRecords,published:LibraryWriteIntent[],written:
     for(const k of remote){
       const [type,id]=JSON.parse(k) as [PresetType,string],rk=recordKey(kindOf(type),id),now=getRecord(library,rk);
       if((now as {archived?:unknown}|undefined)?.archived)continue;
-      const diff=settingChanges(getRecord(before.records,rk),now),mine=draftChanges(before,type,id);
+      const prior=getRecord(before.records,rk),diff=settingChanges(prior,now),mine=draftChanges(before,type,id);
+      if (type === 'machine' && activeGcodeSet(prior) !== activeGcodeSet(now) && Object.keys(mine).some(machineGcodeKey)) {
+        conflicted.push([k, [{label:'Machine G-code set',from:activeGcodeSet(prior),to:activeGcodeSet(now)}]]);
+        continue;
+      }
       const clash=diff.filter(([key,,b])=>key in mine && !sameValue(key,mine[key],b));
       if(clash.length){conflicted.push([k,clash.map(([key,,b])=>({label:OPTIONS[key]?.label||key,from:display(key,mine[key]),to:display(key,b)}))]);continue;}
       const draft=before.libraryDrafts[k];

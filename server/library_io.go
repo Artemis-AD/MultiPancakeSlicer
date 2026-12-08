@@ -839,6 +839,9 @@ func (s *Server) planImport(presets []parsedPreset, lib *resolve.Library) []impo
 					if len(current.PrintOverrides) > 0 {
 						record["printOverrides"] = current.PrintOverrides
 					}
+					if current.Model == m.ID && current.MachineGcodeSets != nil {
+						record["machineGcodeSets"] = current.MachineGcodeSets
+					}
 					if len(current.Units) > 0 {
 						record["units"] = current.Units
 					}

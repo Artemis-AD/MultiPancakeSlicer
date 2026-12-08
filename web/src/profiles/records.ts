@@ -20,6 +20,7 @@ export interface PrinterRecord extends RecordBase {
   vendor: string; model: string; nozzles: NozzleRecord[];
   nozzlePresets?: NozzlePreset[];
   machine?: Config;
+  machineGcodeSets?: { active: string; inactive: { name: string; values: Config }[] };
   printOverrides?: Config;
   process?: string; swap?: SwapMode; slots: SlotRecord[]; units?: FeedUnit[]; mixes?: MixRecord[];
   plate?: string;
@@ -47,6 +48,10 @@ export const emptyLibrary = (): LibraryRecords => ({ schema: LIBRARY_SCHEMA, rev
 export type RecordKind = 'printer' | 'filament' | 'process' | 'calibration';
 const lists = { printer: 'printers', filament: 'filaments', process: 'processes', calibration: 'calibrations' } as const;
 export type AnyRecord = PrinterRecord | FilamentRecord | ProcessRecord | CalibrationRecord;
+export const DEFAULT_GCODE_SET = 'Default';
+export const machineGcodeKey = (key: string) => key.endsWith('_gcode') && key !== 'emit_machine_limits_to_gcode';
+export const activeGcodeSet = (record?: AnyRecord) => (record as PrinterRecord | undefined)?.machineGcodeSets?.active ?? DEFAULT_GCODE_SET;
+export const ownMachineGcode = (record?: AnyRecord): Config => Object.fromEntries(Object.entries((record as PrinterRecord | undefined)?.machine ?? {}).filter(([key]) => machineGcodeKey(key)));
 export const recordKey = (kind: RecordKind, id: string) => `${kind}:${id}`;
 export function parseRecordKey(key: string): [RecordKind, string] {
   const at = key.indexOf(':');

@@ -1,0 +1,6 @@
+.machine-gcode-sets { display: grid; flex: none; gap: var(--s-2); padding: var(--s-3); border-bottom: 1px solid var(--line); }
+.machine-gcode-set-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+.machine-gcode-set-controls > span { font: var(--t-label); }
+.machine-gcode-set-controls > .dropdown { min-width: 9em; max-width: min(22em, 100%); }
+.machine-gcode-sets p { margin: 0; color: var(--ink-2); font: var(--t-small); }
+.machine-gcode-sets [role=alert] { color: var(--danger); }

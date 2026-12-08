@@ -40,6 +40,7 @@ import { effectiveLayerHeight, type SettingOrigin } from './context';
 import { askedValues, ownValues, recordKind, recordOf, selectionValues, useAskedValues, valueBelow, withOwnValues, type ProfileRecord } from './view';
 import { plateSlots } from '../printers/slot-check';
 import { extruderLabel } from '../multinozzle/config';
+import { MachineGcodeSets } from './MachineGcodeSets';
 import { DynamicBadge } from '../components/DynamicBadge';
 import { Sep, joinParts } from '../separator';
 import { slotFilaments } from './slots';
@@ -77,7 +78,8 @@ export function ProfileEditor({type, name, draft, update, onBack, onClose, onSav
   const fieldsRef = useRef<HTMLFieldSetElement>(null);
   useEffect(() => { const visible = () => !!fieldsRef.current?.getClientRects().length && document.visibilityState === 'visible';
     librarySync.send({type: 'EDITOR_SHOWN', key, visible}); return () => librarySync.send({type: 'EDITOR_HIDDEN', key, visible}); }, [key]);
-  const saving = snap.value === 'saving' || snap.value === 'renaming', error = snap.value === 'failed' ? snap.context.error : null;
+  const [savingGcodeSet, setSavingGcodeSet] = useState(false);
+  const saving = snap.value === 'saving' || snap.value === 'renaming' || savingGcodeSet, error = snap.value === 'failed' ? snap.context.error : null;
   const setError = (message: string | null) => m.send(message ? {type: 'REJECT', error: message} : {type: 'DISMISS'});
   useEffect(() => {onSavingChange?.(saving);}, [saving]);
   useEffect(() => () => {if (m.get().value === 'saving' || m.get().value === 'renaming') onSavingChange?.(false);}, []);
@@ -330,7 +332,9 @@ export function ProfileEditor({type, name, draft, update, onBack, onClose, onSav
     {snap.value === 'conflict' && <div className="pf-editor-error" role="alert">Changed elsewhere: {profileName}{snap.context.conflict?.length ? `: ${movesText(snap.context.conflict)}` : ''} (saved in another tab or device while you were editing it).
       <span className="pf-conflict-actions"><button type="button" className="btn" onClick={() => {update(key, rebasedProfileDraft(latest.current, recordOf(getState(), type, name), resolvePreset(getState(), type, name).config)); m.send({type: 'KEEP'});}}>Keep my edits on the newer version</button>
       <button type="button" className="btn-ghost" onClick={() => {update(key, null); m.send({type: 'DISCARD'});}}>Discard my edits</button></span></div>}
-    <fieldset ref={fieldsRef} className="pf-editor-fields" disabled={saving} aria-busy={saving}><SettingsTab type={type} hidePreset editor={editor} auxiliary={!source ? undefined : type === 'process' ? (dynamic ? {label: '✦ Dynamic', modified: scalesDirty || speedDirty, content: <DynamicTab config={shown} speedModel={speedModel} speeds={speedResolution.details} nozzleSpeeds={speedResolution.nozzles?.map((n) => ({ label: `${extruderLabel(n.extruder, speedNozzleCount, speedVendor === 'BBL')} ${n.diameter} mm`, speeds: n.speeds }))} missingReference={speedResolution.missingReference} slowerNote={mixedFlow} onSpeedModel={setSpeedModel} onUseMultiplier={useMultiplier} rows={scales} nozzle={nozzle} height={height} minHeight={minHeight} maxHeight={maxHeight} readOnly={saving} onChange={setScales} fromPrinter={{name: printerName, values: fromPrinter, printer: printer as PrinterRecord | undefined}}/>} : undefined) : type === 'filament' ? {label:'Printers',initial:scopeSnap.context.returned,content:<FilamentPrinters filament={name} dirty={dirty}/>}
+    <fieldset ref={fieldsRef} className="pf-editor-fields" disabled={saving} aria-busy={saving}><SettingsTab type={type} hidePreset editor={editor} readOnly={savingGcodeSet}
+      machineGcodeControls={type === 'machine' && source && <MachineGcodeSets key={source.id} printer={source as PrinterRecord} config={values} dirty={dirty} disabled={saving || !ready} onPending={setSavingGcodeSet} />}
+      auxiliary={!source ? undefined : type === 'process' ? (dynamic ? {label: '✦ Dynamic', modified: scalesDirty || speedDirty, content: <DynamicTab config={shown} speedModel={speedModel} speeds={speedResolution.details} nozzleSpeeds={speedResolution.nozzles?.map((n) => ({ label: `${extruderLabel(n.extruder, speedNozzleCount, speedVendor === 'BBL')} ${n.diameter} mm`, speeds: n.speeds }))} missingReference={speedResolution.missingReference} slowerNote={mixedFlow} onSpeedModel={setSpeedModel} onUseMultiplier={useMultiplier} rows={scales} nozzle={nozzle} height={height} minHeight={minHeight} maxHeight={maxHeight} readOnly={saving} onChange={setScales} fromPrinter={{name: printerName, values: fromPrinter, printer: printer as PrinterRecord | undefined}}/>} : undefined) : type === 'filament' ? {label:'Printers',initial:scopeSnap.context.returned,content:<FilamentPrinters filament={name} dirty={dirty}/>}
       : [{label: 'Print overrides', modified: overridesDirty, content: <PrintOverrides value={overrides} defaults={overrideDefaults} printer={source as PrinterRecord | undefined} readOnly={saving} onChange={setOverrides}/>}, ...(connections ? [{label:'Connection',content:<Suspense fallback={null}><ConnectionEditor printer={source.id} name={profileName}/></Suspense>}] : [])]}/></fieldset>
   </DetailPane>;
 }

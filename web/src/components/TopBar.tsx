@@ -24,7 +24,7 @@ import { toggleHistory } from '../projects/versions';
 import { openUpdate, startUpdateChecks, useUpdate } from '../update-check';
 import { APP_VERSION, reportProblem } from '../build-info';
 import { Caret } from './Caret';
-import { canAddPlate, duplicatePlate, exportAll, exportablePlates, sliceAll } from '../plater/plates';
+import { canAddPlate, canChainPlates, duplicatePlate, exportAll, exportablePlates, exportPrintChain, sliceAll } from '../plater/plates';
 import { openGcode } from '../preview/jump';
 import { subscribeVisibleToolpaths, visibleToolpaths } from '../preview/visible';
 import { toggleViewOption, useViewOptions } from '../plater/viewOptions';
@@ -62,6 +62,7 @@ export function TopBar() {
   const plates = useStore((s) => s.projectPlates.length > 1);
   const plateTools = useStore(canAddPlate);
   const exportAllEnabled = useStore((s) => s.projectPlates.length > 1 && s.job.state !== 'running' && s.job.state !== 'submitting' && exportablePlates(s).length > 0);
+  const chainAllEnabled = useStore(canChainPlates);
   const stale = useStore((s) => s.job.stale);
   const hasObjects = useStore((s) => s.objects.length > 0);
   const hasProjectObjects = useStore((s) => s.objects.length > 0 || s.projectPlates.some((p) => p.objects.length > 0));
@@ -92,7 +93,9 @@ export function TopBar() {
           { label: 'Import profiles…', action: () => setState({ presetUx: { kind: 'import' } }), tip: 'Load printer, filament and process profiles' },
           'sep',
           { label: exportLabel, shortcut: `${MOD}+G`, action: download, disabled: !exportEnabled, tip: stale ? STALE_RESULT_TIP : exportTip },
+          { label: 'Export sequential copies…', output: true, action: () => void exportPrintChain(false), disabled: !exportEnabled || !!mock },
           ...(plates ? [{ label: 'Export sliced files for all plates', output: true, action: () => void exportAll(), disabled: !exportAllEnabled, tip: 'Export sliced files for all plates' }] : []),
+          ...(plates && kind === 'gcode.3mf' ? [{ label: 'Export all plates as PrintChain…', output: true, action: () => void exportPrintChain(true), disabled: !chainAllEnabled }] : []),
           ...(hasPrinters ? [{ label: 'Send…', output: true, action: () => setState({ appDialog: 'send' }), disabled: !exportEnabled || undecided, tip: undecided ? OFFER_UNDECIDED : 'Upload the sliced file to a printer' }] : []),
           { label: 'Export all objects as one STL', output: true, action: () => void exportStl(false), disabled: !hasMeshes, tip: 'Export all objects as one STL' },
           { label: 'Export all objects as STLs', output: true, action: () => void exportStl(true), disabled: !hasMeshes, tip: 'Export all objects as STLs' },
@@ -203,7 +206,10 @@ export function TabBar() {
   const outside = useStore(outsideVolumeWarning);
   const busy = job.state === 'running' || job.state === 'submitting';
   const exportEnabled = useStore(canExport);
-  const exportLabel = useStore(outputKind) === 'gcode.3mf' ? 'Export sliced file' : 'Export G-code';
+  const kind = useStore(outputKind);
+  const exportLabel = kind === 'gcode.3mf' ? 'Export sliced file' : 'Export G-code';
+  const chainAllEnabled = useStore(canChainPlates);
+  const mock = useStore((s) => s.api?.mock);
   const undecided = useMachine(projectSlots, (m) => choicePending(m.value, m.context.offer));
   const printer = useStore(printerReady) && !undecided;
   const hasPrinters = useStore((s) => s.printerConnections.enabled);
@@ -224,10 +230,12 @@ export function TabBar() {
   const more: MenuEntry[] = [
     ...(folded ? [sliceMethods] : []),
     ...(folded && changed ? [{label: 'Slice and compare', action: compareSlice, disabled: !printer || busy || !!outside, tip: 'Slice with your updated settings and compare side by side with the previous slice'}] : []),
-    ...(folded ? [{label: exportLabel, action: download, disabled: !exportEnabled, tip: job.stale ? STALE_RESULT_TIP : 'Slice the plate first'}] : []),
+    ...(folded ? [{label: exportLabel, action: download, disabled: !exportEnabled, tip: job.stale ? STALE_RESULT_TIP : 'Slice the plate first'},
+      {label: 'Export sequential copies…', action: () => void exportPrintChain(false), disabled: !exportEnabled || !!mock}] : []),
     ...(!wide && hasPrinters ? [{label: 'Send to printer', action: () => setState({appDialog: 'send'}), disabled: !exportEnabled || undecided}] : []),
     ...(tier === 'phone' && saved ? [{label: 'Version history', action: toggleHistory} satisfies MenuEntry] : []),
     ...(!wide && plates ? [{label: 'Slice all plates', action: () => void sliceAll(), disabled: !printer || busy}, {label: 'Export all plates', output: true, action: () => void exportAll(), disabled: !exportAllEnabled}] : []),
+    ...(!wide && plates && kind === 'gcode.3mf' ? [{label: 'Export all plates as PrintChain…', action: () => void exportPrintChain(true), disabled: !chainAllEnabled}] : []),
   ];
   return (
     <div className="tabbar">

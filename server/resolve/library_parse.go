@@ -387,6 +387,9 @@ func (c *Catalog) printerProblem(l *Library, p *Printer) *Problem {
 	if pr := c.keysProblem(p.Name, p.Machine, allowed, "printer"); pr != nil {
 		return pr
 	}
+	if pr := machineGcodeSetsProblem(p, allowed); pr != nil {
+		return pr
+	}
 	if pr := renamedProblem(p.Name, p.Machine, p.PrintOverrides); pr != nil {
 		return pr
 	}

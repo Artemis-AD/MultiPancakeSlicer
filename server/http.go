@@ -119,6 +119,7 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 	mux.HandleFunc("POST /api/access", s.saveAccess)
 	mux.HandleFunc("DELETE /api/access", s.forgetAccess)
 	mux.HandleFunc("POST /api/jobs", s.createJob)
+	mux.HandleFunc("POST /api/print-chain", s.exportPrintChain)
 	mux.HandleFunc("POST /api/patch-preview", s.createJob)
 	mux.HandleFunc("POST /api/top-surfaces", s.topSurfaces)
 	mux.HandleFunc("POST /api/top-surfaces/plan", s.createJob)
