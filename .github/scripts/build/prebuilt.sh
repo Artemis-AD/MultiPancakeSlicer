@@ -7,13 +7,14 @@
 set -euo pipefail
 release=prebuilt
 repo=${GITHUB_REPOSITORY:-ZimengXiong/PancakeSlicer}
+fallback_repo=${PREBUILT_FALLBACK_REPO-ZimengXiong/PancakeSlicer}
 artifact_dir=${PREBUILT_ARTIFACT_DIR:-}
 cmd=$1 asset=$2 dir=$3
 shift 3
 
 assets() {
-  local out
-  if out=$(gh release view "$release" --repo "$repo" --json assets --jq '.assets[].name' 2>&1); then
+  local out from=${1:-$repo}
+  if out=$(gh release view "$release" --repo "$from" --json assets --jq '.assets[].name' 2>&1); then
     printf '%s\n' "$out"
   elif grep -q 'release not found' <<<"$out"; then
     return 0
@@ -31,14 +32,19 @@ case "$cmd" in
       echo "Fetched $asset from this run's artifacts"
       exit 0
     fi
-    names=$(assets)
-    if ! grep -qxF "$asset" <<<"$names"; then echo "$asset is not published"; exit 3; fi
+    from=
+    for candidate in "$repo" "$fallback_repo"; do
+      [ -n "$candidate" ] || continue
+      names=$(assets "$candidate")
+      if grep -qxF "$asset" <<<"$names"; then from=$candidate; break; fi
+    done
+    if [ -z "$from" ]; then echo "$asset is not published"; exit 3; fi
     tmp=$(mktemp -d)
     trap 'rm -f -- "$tmp/$asset"; rmdir -- "$tmp"' EXIT
-    gh release download "$release" --repo "$repo" --pattern "$asset" --dir "$tmp"
+    gh release download "$release" --repo "$from" --pattern "$asset" --dir "$tmp"
     mkdir -p "$dir"
     tar -xzf "$tmp/$asset" -C "$dir"
-    echo "Fetched $asset ($(du -h "$tmp/$asset" | cut -f1))"
+    echo "Fetched $asset from $from ($(du -h "$tmp/$asset" | cut -f1))"
     ;;
   publish)
     if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
