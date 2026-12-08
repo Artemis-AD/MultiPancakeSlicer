@@ -487,6 +487,8 @@ func (c *Catalog) Job(lib *Library, in Request) (*SliceConfig, error) {
 		usedSlots := printUsedSlots(in.UsedSlots, out.Config, len(in.Filaments))
 		for _, e := range used {
 			d := printer.Nozzles[e].Diameter
+			variant := installedVariant(out.Config, e)
+			column := printVariantColumn(out.print.Values, e, variant)
 			overrides, overrideSources := map[string]json.RawMessage{}, map[string]string{}
 			for _, f := range profileRules.SpeedFeatures {
 				for _, row := range print.Scales {
@@ -495,13 +497,13 @@ func (c *Catalog) Job(lib *Library, in Request) (*SliceConfig, error) {
 					}
 				}
 				if v, ok := print.Values[f.Key]; ok {
-					overrides[f.Key], overrideSources[f.Key] = v, "library"
+					overrides[f.Key], overrideSources[f.Key] = speedOverrideAt(v, column), "library"
 				}
 				if v, ok := in.Project.Process[f.Key]; ok {
-					overrides[f.Key], overrideSources[f.Key] = v, "project"
+					overrides[f.Key], overrideSources[f.Key] = speedOverrideAt(v, column), "project"
 				}
 			}
-			nozzle := resolvedNozzle{Extruder: e, Name: nozzleName(printer, e), Diameter: d, Variant: installedVariant(out.Config, e), Slots: []int{}}
+			nozzle := resolvedNozzle{Extruder: e, Name: nozzleName(printer, e), Diameter: d, Variant: variant, Slots: []int{}}
 			flow := 0.
 			for j, on := range keptNozzle {
 				if on == e {

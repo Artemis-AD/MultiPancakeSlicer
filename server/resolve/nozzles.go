@@ -197,6 +197,41 @@ func installedVariant(config map[string]json.RawMessage, e int) string {
 	return at("extruder_type", "Direct Drive") + " " + at("nozzle_volume_type", "Standard")
 }
 
+func printVariantColumn(config map[string]json.RawMessage, extruder int, variant string) int {
+	ids := ConfigList(config["print_extruder_id"])
+	first := -1
+	for column, name := range ConfigList(config["print_extruder_variant"]) {
+		id := 1
+		if column < len(ids) {
+			id, _ = strconv.Atoi(strings.TrimSpace(ids[column]))
+		}
+		if id != extruder+1 {
+			continue
+		}
+		if name == variant {
+			return column
+		}
+		if first < 0 {
+			first = column
+		}
+	}
+	return max(0, first)
+}
+
+func speedOverrideAt(value json.RawMessage, column int) json.RawMessage {
+	if column == 0 {
+		return value
+	}
+	var entries []json.RawMessage
+	if json.Unmarshal(value, &entries) == nil && column < len(entries) {
+		return entries[column]
+	}
+	if entries := ConfigList(value); column < len(entries) {
+		return must(json.Marshal(entries[column]))
+	}
+	return value
+}
+
 type resolvedNozzle struct {
 	Extruder int                      `json:"extruder"`
 	Name     string                   `json:"name"`

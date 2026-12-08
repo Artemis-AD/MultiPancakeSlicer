@@ -91,6 +91,7 @@ export const Field = memo(function Field(props: {
   type: PresetType;
   slot?: number;
   value: ConfigValue | undefined;
+  editBase?: ConfigValue;
   systemValue: ConfigValue | undefined;
   dirty: boolean;
   disabled?: boolean;
@@ -130,7 +131,8 @@ export const Field = memo(function Field(props: {
   const set = props.onSet ?? ((k: string, v: ConfigValue) => { setOption(props.type, k, v, props.slot); prompt(k); });
   const reset = props.onReset ?? ((k: string) => { resetOption(props.type, k, props.slot); prompt(k); });
   const commit = (el: ConfigValue) => {
-    const next = normalizeConfigValue(key, vector ? withElement((current ?? system)!, idx, el) : el);
+    const base = props.editBase === undefined ? current ?? system : normalizeConfigValue(key, props.editBase);
+    const next = normalizeConfigValue(key, vector ? withElement(base, idx, el) : el);
     if (system !== undefined && sameValue(key, next, system) && !props.onSet) reset(key);
     else set(key, next);
   };

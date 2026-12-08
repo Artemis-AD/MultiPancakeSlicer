@@ -96,7 +96,7 @@ export function ProfileEditor({type, name, draft, update, onBack, onClose, onSav
   const scales = type === 'process' ? draft?.scales ?? savedScales : [];
   const savedSpeedModel = (source as ProcessRecord | undefined)?.speedModel, speedModel = type === 'process' ? draft?.speedModel === null ? undefined : draft?.speedModel ?? savedSpeedModel : undefined;
   const savedSpeedOverrides: Config = Object.fromEntries(Object.entries(ownValues(type, source)).filter(([k]) => SPEED_KEYS.has(k)));
-  const speedOverrides: Config = draft?.speedOverrides ?? {...savedSpeedOverrides, ...Object.fromEntries(Object.entries(changes).filter(([k]) => SPEED_KEYS.has(k)))};
+  const speedOverrides: Config = {...(draft?.speedOverrides ?? savedSpeedOverrides), ...Object.fromEntries(Object.entries(changes).filter(([k]) => SPEED_KEYS.has(k) && !draft?.cleared?.includes(k)))};
   const dynamic = scales.length > 0 || !!speedModel;
   const speedDirty = JSON.stringify(speedModel) !== JSON.stringify(savedSpeedModel) || JSON.stringify(speedOverrides) !== JSON.stringify(savedSpeedOverrides);
   const put = (next: ProfileDraft) => {
@@ -123,8 +123,8 @@ export function ProfileEditor({type, name, draft, update, onBack, onClose, onSav
     const rows = submitted.scales ?? savedScales, model = submitted.speedModel === null ? undefined : submitted.speedModel ?? savedSpeedModel;
     if (rows.length || model) for (const k of SPEED_KEYS) {
       delete own[k];
-      const explicit = submitted.speedOverrides ?? {...savedSpeedOverrides, ...Object.fromEntries(Object.entries(edited).filter(([k]) => SPEED_KEYS.has(k)))};
-      if (explicit[k] !== undefined) own[k] = explicit[k] as Config[string];
+      const explicit = {...(submitted.speedOverrides ?? savedSpeedOverrides), ...Object.fromEntries(Object.entries(edited).filter(([k]) => SPEED_KEYS.has(k)))};
+      if (explicit[k] !== undefined && !submitted.cleared?.includes(k)) own[k] = explicit[k];
     }
     return {...withOwnValues(type, current, own), scales: rows.length ? rows : undefined, speedModel: model} as ProcessRecord;
   };
@@ -203,9 +203,7 @@ export function ProfileEditor({type, name, draft, update, onBack, onClose, onSav
     if (speedModel && SPEED_KEYS.has(k)) {
       const first = String(Array.isArray(value) ? value[0] ?? '' : value ?? '');
       if (first === 'nil' || first === '') { useMultiplier(k); return; }
-      const unset = speedResolution.details[k]?.unset;
-      if (k in savedSpeedOverrides && unset !== undefined && Math.abs(Number(first) - unset) < 1e-6) { restoreOverride(k); return; }
-      put({...current, values: {...current.values, [k]: value}, speedOverrides: {...speedOverrides, [k]: value}}); return;
+      put({...current, values: {...current.values, [k]: value}, speedOverrides: {...speedOverrides, [k]: value}, cleared: current.cleared?.filter((key) => key !== k)}); return;
     }
     update(key, {...current, values: {...current.values, [k]: value}, ...(rows.some((r) => r.key === k) ? {scales: rows.filter((r) => r.key !== k)} : {})}); }, [key, update, savedScales, speedModel, speedOverrides, speedResolution]); // eslint-disable-line react-hooks/exhaustive-deps
   const relink = useCallback((k: string): void => {
@@ -220,10 +218,9 @@ export function ProfileEditor({type, name, draft, update, onBack, onClose, onSav
     if (type !== 'process' || !saved || rows.some((r) => r.key === k)) { reset(k); return; }
     const next = {...current.values}; if (current.baseline[k] === undefined) delete next[k]; else next[k] = current.baseline[k];
     update(key, {...current, values: next, scales: inSavedOrder([...rows, saved])}); }, [type, key, update, reset, savedScales, speedModel, restoreOverride]); // eslint-disable-line react-hooks/exhaustive-deps
-  const overridden = useCallback((k: string) => dynamic && SPEED_KEYS.has(k) ? k in speedOverrides : undefined, [dynamic, speedOverrides]);
   const editorChanges = useMemo(() => { const moved = [...SPEED_KEYS].filter((k) => (k in speedOverrides) !== (k in savedSpeedOverrides));
     return moved.length ? {...changes, ...Object.fromEntries(moved.map((k) => [k, shown[k]]))} : changes; }, [changes, speedOverrides, savedSpeedOverrides, shown]);
-  const editor: ProfileFields = useMemo(() => ({name, overridden, readOnlyKeys: dynamic ? SPEED_KEYS : swapText ? SWAP_KEYS : undefined, config: shown, baseline, changes: editorChanges, set: type === 'process' ? setOrUnlink : set, reset: resetEdit, mode: type === 'process' ? 'develop' : mode, sources, sourceText, resetToBase: type === 'process' ? relink : resetToBase, state: resolved.state, error: resolved.error}), [name, overridden, shown, baseline, editorChanges, set, setOrUnlink, resetEdit, mode, type, sources, sourceText, resetToBase, relink, dynamic, swapText, resolved.state, resolved.error]);
+  const editor: ProfileFields = useMemo(() => ({name, speedOverrides: speedModel ? speedOverrides : undefined, readOnlyKeys: swapText ? SWAP_KEYS : undefined, config: shown, baseline, changes: editorChanges, set: type === 'process' ? setOrUnlink : set, reset: resetEdit, mode: type === 'process' ? 'develop' : mode, sources, sourceText, resetToBase: type === 'process' ? relink : resetToBase, state: resolved.state, error: resolved.error}), [name, speedModel, speedOverrides, shown, baseline, editorChanges, set, setOrUnlink, resetEdit, mode, type, sources, sourceText, resetToBase, relink, swapText, resolved.state, resolved.error]);
   const dirty = Object.keys(changes).length > 0 || !!draft?.cleared?.length || !!draft?.locked?.length || scalesDirty || speedDirty || overridesDirty || !!draft?.staged;
   const revert = () => {update(key, null); setError(null);};
   const discarded = (e: unknown) => {if ((e as {code?: string}).code === 'discarded') update(key, null);};

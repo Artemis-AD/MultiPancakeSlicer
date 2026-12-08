@@ -4,6 +4,7 @@ export { sameValue } from './value-equality';
 import { isHidden, profileHolds } from '../options';
 import { effectiveConfig, PRESET_META, presetEdits, type State } from './store';
 import { valueBelow, selectionValues } from '../profiles/view';
+import { SPEED_KEYS } from '../profiles/speed-rules';
 
 export type ChangeScope = 'project' | 'object' | 'part' | 'range';
 export interface ChangeTarget { object?: number; volume?: number; range?: number }
@@ -63,13 +64,15 @@ export function selectChanges(s: State, type: PresetType, slot = 0): SettingChan
   const edits = presetEdits(s, type, slot);
   const project = type === 'filament' ? s.projectPresets?.filaments[slot] : s.projectPresets?.[type];
   const plate = type === 'process' ? s.projectPlates.find((p) => p.index === s.plateIndex) : undefined;
+  const print = type === 'process' ? s.records.processes.find((p) => p.id === s.process) : undefined;
   const global = effectiveConfig(s, type, slot);
   const globalValue = (key: string): ConfigValue | undefined => global[key];
   for (const key of new Set([...Object.keys(project ?? {}), ...Object.keys(plate?.settings ?? {}), ...Object.keys(edits)])) {
-    const now = global[key];
+    const dynamicSpeed = !!print?.speedModel && SPEED_KEYS.has(key);
+    const now = (dynamicSpeed ? edits[key] ?? project?.[key] : undefined) ?? global[key];
     if (now === undefined || !profileHolds(type, key)) continue;
     const owner: ChangeOwner = plateOwns(edits, plate, key) && plate ? { name: plate.name || `Plate ${plate.index}`, plate: plate.index } : { name: 'Project' };
-    add(key, presetValue(s, type, key, slot), now, 'project', owner);
+    add(key, (dynamicSpeed ? print.values?.[key] : undefined) ?? presetValue(s, type, key, slot), now, 'project', owner);
   }
   if (type !== 'process') return rows;
   for (const object of s.objects) {

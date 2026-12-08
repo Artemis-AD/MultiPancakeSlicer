@@ -3,7 +3,7 @@ import { useEngineHealth } from '../flow/engine-health';
 import { ExtruderSwitch, perExtruderKeys, useExtruderSelection } from '../multinozzle/NozzleControls';
 import { SettingsSkeleton } from './SettingsSkeleton';
 import { ExtruderRows } from '../profiles/ExtruderRows';
-import { optionIndex, selectedOptionValues, type ExtruderSelection } from '../multinozzle/config';
+import { optionIndex, selectedOptionValues, valueAt, type ExtruderSelection } from '../multinozzle/config';
 import { PresetBar } from '../profiles/PresetBar';
 import { methodModes, RETIRED_GROUPS, SurfaceSettings, TOP_METHOD_KEYS } from './SurfaceSettings';
 import { methodAvailability } from '../profiles/method-context';
@@ -33,6 +33,7 @@ import { undoable } from '../state/history';
 import './settings.css';
 import { slotFilaments } from '../profiles/slots';
 import { unsavedRule } from '../state/changes';
+import { SPEED_KEYS } from '../profiles/speed-rules';
 
 const BedShapeDialog = preloadable(() => import('./BedShapeDialog'));
 const nozzleCount = (s: State, printer: string) => (recordOf(s, 'machine', printer) as PrinterRecord | undefined)?.nozzles.length || 1;
@@ -51,8 +52,7 @@ const TYPE_NAME: Record<PresetType, string> = { process: 'Process', filament: 'F
 
 export interface ProfileFields { readOnlyKeys?: ReadonlySet<string>; name: string;
   state?: 'resolving' | 'ready' | 'failed'; error?: string;  printer?: string; config: Config; baseline: Config; changes: Config; mode?: OptionMode; set(key: string, value: ConfigValue): void; reset(key: string): void;
-  sources?: Record<string, SettingSource>; sourceText?: Record<string, string>; resetToBase?(key: string): void;
-  overridden?(key: string): boolean | undefined }
+  sources?: Record<string, SettingSource>; sourceText?: Record<string, string>; resetToBase?(key: string): void; speedOverrides?: Config }
 export interface Aux { label: string; icon?: string; content: React.ReactNode; modified?: boolean; initial?: boolean }
 export function SettingsTab({ type, slot = 0, compact, hidePreset, editor, overrides, readOnly = false, auxiliary, machineGcodeControls }: { type: PresetType; slot?: number; compact?: boolean; hidePreset?: boolean; editor?: ProfileFields;
   overrides?: ObjectOverrides | null; readOnly?: boolean; auxiliary?: Aux | Aux[]; machineGcodeControls?: React.ReactNode }) {
@@ -86,6 +86,7 @@ export function SettingsTab({ type, slot = 0, compact, hidePreset, editor, overr
   const projectMode = useStore(effectiveMode);
   const uiMode = editor?.mode ?? projectMode;
   const projectDirty = useStore((s) => presetEdits(s, type, slot));
+  const projectPrint = useStore((s) => s.projectPresets?.process);
   const fields = editor ?? overrides ?? undefined;
   const dirty = fields?.changes ?? projectDirty;
   const records = useStore((s) => s.records), catalogReads = useStore((s) => s.catalogReads);
@@ -97,10 +98,15 @@ export function SettingsTab({ type, slot = 0, compact, hidePreset, editor, overr
   useExtruderSelection(type, config, extruderPrinter, extruderSelection, setExtruderSelection);
   const unedited = useMemo(() => belowProject(selected.layers), [selected.layers]);
   const sidebarProfile = useStore((s) => type === 'machine' ? s.printer : type === 'process' ? s.process : slotFilaments(s)[slot ?? 0]);
+  const sidebarPrint = type === 'process' && !fields ? records.processes.find((record) => record.id === sidebarProfile) : undefined;
+  const dynamicSpeeds = editor?.speedOverrides ?? (sidebarPrint?.speedModel ? { ...sidebarPrint.values, ...projectPrint, ...projectDirty } : undefined);
   const savedSources = useMemo(() => fields || !sidebarProfile ? undefined : settingSources(getState(), type, sidebarProfile), [fields, type, sidebarProfile, selected.layers, records]); // eslint-disable-line react-hooks/exhaustive-deps
   const sources = editor?.sources ?? savedSources;
   const system = fields?.baseline ?? unedited;
-  const unsaved = useMemo(() => unsavedRule(dirty, config, system, sources), [dirty, config, system, sources]);
+  const unsaved = useMemo(() => {
+    const rule = unsavedRule(dirty, config, system, sources);
+    return (key: string) => (key in dirty && SPEED_KEYS.has(key) && dynamicSpeeds?.[key] !== undefined) || rule(key);
+  }, [dirty, config, system, sources, dynamicSpeeds]);
 
   const sideMachine = useAskedValues(type !== 'machine' && editor?.printer ? { type: 'machine', id: editor.printer } : null);
   const env = useMemo(() => {
@@ -255,19 +261,26 @@ export function SettingsTab({ type, slot = 0, compact, hidePreset, editor, overr
             const index = !overrides && !line.index_labels ? optionIndex(key, type, config, extruderSelection, column) : null;
             const indexedKey = index === null ? k : `${key}#${index}`;
             const source = sources?.[key];
+            const dynamicSpeed = !!dynamicSpeeds && SPEED_KEYS.has(key);
+            const authored = dynamicSpeed ? dynamicSpeeds[key] : undefined;
+            const requested = valueAt(authored, index ?? column);
+            const fixed = requested !== '' && requested !== 'nil';
+            const resolved = valueAt(config[key], index ?? column);
+            const help = dynamicSpeed ? [fixed ? 'This is an absolute speed override.' : 'Enter an absolute speed to override the Dynamic multiplier.',
+              fixed && resolved && resolved !== requested ? `Currently resolved to ${resolved} mm/s.` : '', tooltip || OPTIONS[key]?.tooltip].filter(Boolean).join('\n') : tooltip;
+            const def = definition(key, line);
             return <Field widget={type === 'machine' && key === 'printable_area' ? <button type="button" className="btn" onClick={() => setBedDialog(true)}>Set bed shape</button>
               : type === 'machine' && key === 'nonplanar_head' ? <Suspense fallback={null}><HeadPicker value={String(config[key] ?? '')} onCommit={(v) => editor ? editor.set(key, v) : v === String(system[key] ?? '') ? resetOption(type, key) : setOption(type, key, v)} /></Suspense>
-              : undefined} key={`${k}:${i}`} optKey={indexedKey} type={type} value={config[key]} systemValue={system[key]} dirty={unsaved(key)}
+              : undefined} key={`${k}:${i}`} optKey={indexedKey} type={type} value={fixed ? authored : config[key]} editBase={authored} systemValue={system[key]} dirty={unsaved(key)}
               slot={slot} onSet={fields?.set} onReset={fields?.reset} mixed={overrides?.mixed[key]} resetTitle={overrides ? 'Reset to project' : undefined} mode={method}
               source={source} sourceText={editor?.sourceText?.[key]}
               disabled={readOnly || states[key]?.enabled === false}
-              definition={editor?.readOnlyKeys?.has(key) ? { ...definition(key, line), readonly: true } : definition(key, line)}
+              definition={editor?.readOnlyKeys?.has(key) ? { ...def, readonly: true } : dynamicSpeed ? { ...def, nullable: false } : def}
               inheritedValue={env[key.replace(/^filament_/, '')] as ConfigValue}
-              overrideChecked={editor?.overridden?.(key)}
               overrideDisabled={readOnly}
               label={labels?.[i] ?? (shared ? line.overrides?.[key]?.label ?? OPTIONS[key]?.label : line.label)}
               hideLabel={hide || g.lines.length === 1 && keys.length === 1 && !!OPTIONS[key]?.multiline && (line.label ?? OPTIONS[key]?.label ?? '').trim().toLowerCase() === g.title.trim().toLowerCase()}
-              overriddenBy={overriddenBy[key]?.join(', ')} tooltip={tooltip} />;
+              overriddenBy={overriddenBy[key]?.join(', ')} tooltip={help} />;
           };
           const own = groupSwitch(g), ownLine = own >= 0 ? g.lines[own] : undefined, fixed = !!ownLine && g.lines.length === 1;
           const sub = (l: TabLine, k: string) => l.overrides?.[splitKey(k)[0]]?.label ?? OPTIONS[splitKey(k)[0]]?.label ?? '';
