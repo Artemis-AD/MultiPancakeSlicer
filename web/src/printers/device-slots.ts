@@ -22,13 +22,18 @@ export function editSetup(printer: string, change: (record: PrinterRecord) => Pr
   return import('../profiles/transactions').then(({ commitRecords }) => commitRecords([{ kind: 'printer', record: next }], { label: 'Printer setup', optimistic: true })).then(() => undefined);
 }
 
-export function reportedUnits(trays: readonly Tray[], nozzles: number): FeedUnit[] {
-  const ids = [...new Set(trays.filter((t) => t.kind !== 'external' && t.id !== 254 && t.id !== 255).map((t) => t.ams))].sort((a, b) => a - b);
-  return Array.from({ length: ids.length ? ids[ids.length - 1] + 1 : 0 }, (_, u): FeedUnit => ({ nozzle: nozzles > 1 ? trays.find((t) => t.ams === u)?.extruder ?? 0 : 0 }));
+export function reportedUnits(trays: readonly Tray[], nozzles: number, maxUnits: number): FeedUnit[] {
+  const units = trays.filter((t) => t.kind !== 'external' && t.kind !== 'ams-ht' && t.ams < maxUnits);
+  const count = Math.max(0, ...units.map((t) => t.ams + 1));
+  return Array.from({ length: count }, (_, u): FeedUnit => ({ nozzle: nozzles > 1 ? units.find((t) => t.ams === u)?.extruder ?? 0 : 0 }));
 }
 
 export async function pickSlotFilament(printer: string, tray: string, filament: string, units?: FeedUnit[], spool?: boolean) {
-  await editSetup(printer, (setup) => ({ ...setup, slots: setup.slots.map((slot) => slot.tray === tray ? { ...slot, filament } : slot) }), units);
+  await editSetup(printer, (setup) => {
+    const layout = layoutSetup(setup, units, true);
+    if (!layout.slots.some((slot) => slot.tray === tray)) return setup;
+    return { ...layout, slots: layout.slots.map((slot) => slot.tray === tray ? { ...slot, filament } : slot) };
+  });
   if (spool) await rememberSpool(printer, tray, filament || null);
 }
 
