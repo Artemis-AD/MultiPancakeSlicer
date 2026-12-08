@@ -1,0 +1,55 @@
+name: Docker image
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tags:
+    name: Image tags
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      tags: ${{ steps.tags.outputs.tags }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: tree:0
+      - id: tags
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          image=ghcr.io/${GITHUB_REPOSITORY,,}
+          version=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null || echo v0.0.0)
+          tags="$image:sha-${GITHUB_SHA::7}"
+          case "$GITHUB_REF" in
+            refs/tags/v*) tags="$tags $image:${GITHUB_REF_NAME#v}" ;;
+            refs/pull/*) tags="$tags $image:pr-$PR" ;;
+            "refs/heads/$DEFAULT_BRANCH") tags="$tags $image:${version#v}-a3d.$GITHUB_RUN_NUMBER $image:latest $image:$DEFAULT_BRANCH" ;;
+            refs/heads/*) tags="$tags $image:$(tr -c 'a-zA-Z0-9._\n-' - <<<"$GITHUB_REF_NAME")" ;;
+          esac
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "Image tags: $tags"
+
+  image:
+    name: Build and push
+    needs: tags
+    uses: ./.github/workflows/release.yml
+    permissions:
+      contents: write
+      packages: write
+    with:
+      targets: linux-x64
+      image_tags: ${{ needs.tags.outputs.tags }}

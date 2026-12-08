@@ -13,6 +13,7 @@ import { responseError } from '../api/access';
 import { controlPrinter, deviceWebUi, presenceStatus, statusLine, type PrinterConnection, type PrinterStatus, type StatusTone } from './connections';
 import { printerCapabilities } from './capabilities';
 import { DeviceCamera } from './DeviceCamera';
+import { PrinterDashboard } from './PrinterDashboard';
 import { Dropdown } from '../components/Dropdown';
 import { Skeleton } from '../components/Skeleton';
 import { outcomeLabel, outcomeTone } from './sendOutcome';
@@ -255,15 +256,17 @@ function OfflinePanel({ printer, name, cover }: { printer: string; name: string;
 export function DeviceView({ hidden = false }: { hidden?: boolean }) {
   const connections = useStore((s) => s.printerConnections);
   const records = useStore((s) => s.records.printers);
-  const platePrinter = useStore((s) => s.printer), [selected, select] = useState(platePrinter);
+  const asked = useStore((s) => s.device);
+  const [selected, select] = useState<string | null>(() => asked.printer || null);
   const setups = records.filter((r) => !r.archived).map((r) => ({ key: r.id, name: r.name, vendor: r.vendor, model: r.model })).sort((a, b) => a.name.localeCompare(b.name));
   const printers = setups.map((setup) => ({ setup, connection: connections.connections.find((c) => c.printer === setup.key) }));
-  const current = printers.find((p) => p.setup.key === selected) ?? printers[0];
-  const asked = useStore((s) => s.device);
-  useEffect(() => { if (asked.at && asked.printer) select(asked.printer); }, [asked.at]); // eslint-disable-line react-hooks/exhaustive-deps
+  const current = printers.find((p) => p.setup.key === selected);
+  useEffect(() => { if (asked.at) select(asked.printer || null); }, [asked]);
   useEffect(() => { if (!hidden) document.querySelector('.device-printer[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [current?.setup.key, hidden]);
   return <main className="device-view" aria-label="Device" hidden={hidden}>
-    <aside className="device-list" aria-label="Printers"><h2>Printers</h2><div className="device-printer-rows">{printers.map(({ setup, connection }) => {
+    <aside className="device-list" aria-label="Printers">
+      <button type="button" className="btn fleet-dashboard-nav" aria-pressed={!current} onClick={() => select(null)}>Dashboard</button>
+      <h2>Printers</h2><div className="device-printer-rows">{printers.map(({ setup, connection }) => {
       const own = connection?.name && connection.name !== setup.name ? connection.name : connection?.serial ? `Serial ${connection.serial.slice(-4)}` : undefined;
       const cover = printerCover(setup.vendor, {}, setup.model);
       const state = connection ? presenceStatus(connections.live, connection, connections.status[connection.printer], true) : { label: 'Not connected', tone: 'offline' as const };
@@ -275,6 +278,6 @@ export function DeviceView({ hidden = false }: { hidden?: boolean }) {
         <button type="button" className="btn device-manage" onClick={() => openLibrary('machine')}>Manage printers</button></div></aside>
     {current?.connection ? <DevicePanel key={current.setup.key} connection={{ ...current.connection, name: current.setup.name }} model={current.setup.model || current.connection.model || ''} cover={printerCover(current.setup.vendor, {}, current.setup.model)} status={connections.status[current.setup.key]} live={connections.live} hidden={hidden} />
       : current ? <OfflinePanel key={current.setup.key} printer={current.setup.key} name={current.setup.name} cover={printerCover(current.setup.vendor, {}, current.setup.model)}/>
-      : <div className="device-empty"><h1>Add a printer</h1><p>Add your printer to start slicing for it and keep all its filaments handy here.</p></div>}
+      : !hidden && <PrinterDashboard connections={connections} setups={setups} onSelect={select} />}
   </main>;
 }

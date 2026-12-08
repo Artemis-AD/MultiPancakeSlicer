@@ -30,13 +30,17 @@ on:
       targets:
         type: string
         default: ''
+      image_tags:
+        description: Space-separated image references to push the linux-x64 image to, without making a release
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 env:
   TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag || 'v0.0.0-main' }}
-  PUBLISH: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || inputs.publish == true }}
+  PUBLISH: ${{ inputs.image_tags == '' && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || inputs.publish == true) }}
   CMAKE_POLICY_VERSION_MINIMUM: '3.10'
   CMAKE_BUILD_PARALLEL_LEVEL: '4'
   PYTHONUTF8: '1'
@@ -309,6 +313,7 @@ jobs:
       publish: ${{ needs.prepare.outputs.publish == 'true' }}
       engine-artifact: ${{ needs.engine-linux-x64.outputs.prebuilt-artifact }}
       reference-artifact: ${{ needs.reference.outputs.prebuilt-artifact }}
+      image-tags: ${{ inputs.image_tags }}
 
   platform-linux-arm64:
     needs: [prepare, engine-linux-arm64, reference]
@@ -372,6 +377,7 @@ jobs:
           done
           $ok
       - name: Tag the Docker images
+        if: github.repository == 'ZimengXiong/PancakeSlicer'
         env:
           TARGETS: ${{ needs.prepare.outputs.targets }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}

@@ -1,11 +1,10 @@
-import { appUrl } from '../app-url';
 import type { Config } from '../api/types';
 import { getState, type State } from '../state/store';
+import { writeTrayFilament } from '../printers/connections';
 import { editSetup } from '../printers/device-slots';
 import { paletteName } from '../components/filament-palette';
 import { DEFAULT_FILAMENT_COLOUR as DEFAULT_COLOUR } from './metadata';
 import { isExternalTray } from '../multinozzle/ams';
-import { mutation, responseError } from '../api/access';
 import { mixAt, slotAt, slotMixes } from './slots';
 import { blend } from '../plater/mixColour';
 
@@ -50,9 +49,7 @@ export async function applySlotColour(slot: number, colour: string, printer = ge
   const s = getState(), value = hex(colour), target = slotAt(s, printer, slot), connection = s.printerConnections.connections.find((c) => c.printer === printer);
   if (!value) throw new Error('Pick a color first.');
   if (connection?.kind === 'bambu-lan' && target?.tray?.startsWith('ams') && reportedTray(s, slot, printer)) {
-    const r = await mutation(appUrl(`/api/printer-connections/${encodeURIComponent(printer)}/tray`), { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ slot: target?.tray, colour: value, filament: target?.filament ?? '' }) });
-    if (!r.ok) throw await responseError(r);
+    await writeTrayFilament(printer, { slot: target.tray, colour: value, filament: target.filament });
     return undefined;
   }
   await setSlotColour(slot, value, printer);
