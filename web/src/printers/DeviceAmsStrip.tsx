@@ -4,10 +4,11 @@ import { Skeleton } from '../components/Skeleton';
 import { inkOn } from '../components/SlotChip';
 import { FilamentColourMenu } from '../profiles/FilamentColourMenu';
 import { colourName, EMPTY_SLOT_COLOUR, slotColour } from '../profiles/filament-colour';
+import { DEFAULT_FILAMENT_COLOUR } from '../profiles/metadata';
 import { profileInfo } from '../profiles/view';
 import { trayFilament } from '../multinozzle/ams';
 import { getState, useStore } from '../state/store';
-import type { Tray } from './connections';
+import { writeTrayFilament, type Tray } from './connections';
 import { pickSlotFilament, reportedUnits, setupOf } from './device-slots';
 import { NozzleBar } from './DeviceSlots';
 import { feedOf } from './feeds';
@@ -51,7 +52,7 @@ function Tile({ printer, tray, where, slot, colour, name, chosen, selected, sele
   </button>;
 }
 
-function SlotBar({ printer, tray, where, slot, report, chosen, choices, busy, choose }: { printer: string; tray: Tray; where: string; slot?: number; report?: SlotReport; chosen: string; choices: Choice[]; busy: boolean; choose(filament: string): void }) {
+function SlotBar({ printer, tray, where, slot, report, chosen, choices, busy, choose }: { printer: string; tray: Tray; where: string; slot?: number; report?: SlotReport; chosen: string; choices: Choice[]; busy: boolean; choose(filament: string, writeToPrinter?: boolean): void }) {
   const mine = choices.find((c) => c.key === chosen), type = useFilamentType(printer, chosen, tray.extruder ?? 0);
   const note = mine ? materialNote(tray.type, mine.name, type) : null, bad = !!mine && mismatch(tray.type, type ?? '');
   const found = useStore((s) => trayLibraryFilament(s, printer, report) ?? ''), match = choices.some((c) => c.key === found) && found !== chosen ? found : '';
@@ -63,7 +64,7 @@ function SlotBar({ printer, tray, where, slot, report, chosen, choices, busy, ch
         <span>{tray.type ? [trayFilament(tray), colour && colourName(colour), remaining != null && `${remaining}%`].filter(Boolean).join(', ') : 'Empty'}{tray.active && <>, <span className="status-text" data-tone="printing">in use</span></>}</span></>}</span>
     <Dropdown className="combo device-bar-pick" value={chosen} placeholder="Pick a filament…" disabled={busy} aria-label={`Your filament in ${where}`}
       options={[{ value: '', label: 'Pick a filament…' }, ...choices.map((c) => ({ value: c.key, label: c.name, search: `${c.name} ${c.type}` }))]}
-      onValueChange={(next) => next !== chosen && choose(next)} />
+      onValueChange={(next) => next !== chosen && choose(next, true)} />
     <span className="device-bar-colour">{slot != null && <FilamentColourMenu printer={printer} slot={slot}/>}</span>
     <button type="button" className={match && tray.type && (!mine || bad) ? 'btn primary' : 'btn'} disabled={busy || !match} onClick={() => choose(match)}>Match</button>
     <button type="button" className="btn" disabled={busy || !chosen} onClick={() => choose('')}>Clear</button>
@@ -83,7 +84,18 @@ export function AmsCard({ printer, model, trays, busy, act }: { printer: string;
   const chosenOf = (t: Tray) => stored?.slots.find((x) => x.tray === slotOf(t))?.filament ?? '';
   const reportOf = (t: Tray) => reports.slots?.slots.find((x) => x.slot === slotOf(t));
   const colourOf = (t: Tray) => { const i = slotAt(t), c = i == null ? (t.type ? hexOf(t.color) : undefined) : colours[i]; return c === EMPTY_SLOT_COLOUR ? undefined : c; };
-  const choose = (t: Tray) => (filament: string) => { setChoosing(true); void act(() => pickSlotFilament(printer, slotOf(t), filament, reportedUnits(trays, stored?.nozzles.length ?? 1), !!reportOf(t)?.spool)).finally(() => setChoosing(false)); };
+  const choose = (t: Tray) => (filament: string, writeToPrinter = false) => {
+    const slot = slotOf(t);
+    setChoosing(true);
+    void act(async () => {
+      if (writeToPrinter && filament && slot.startsWith('ams')) {
+        const colour = (t.type && hexOf(t.color)) || stored?.slots.find((s) => s.tray === slot)?.colour || DEFAULT_FILAMENT_COLOUR;
+        await writeTrayFilament(printer, { slot, colour, filament });
+      }
+      const units = reportedUnits(trays, stored?.nozzles.length ?? 1, feedOf(stored?.model)?.maxUnits ?? 0);
+      await pickSlotFilament(printer, slot, filament, units, !!reportOf(t)?.spool);
+    }).finally(() => setChoosing(false));
+  };
   return <section className="device-card device-ams"><div className="device-slots-head"><h2>AMS & filament</h2><NozzleBar printer={printer}/></div>
     <Strip sizes={groups.map((g) => g.trays.length)}>{groups.map((g) => <div key={g.key} className="device-strip-group" role="group" aria-label={g.label} data-n={g.trays.length} style={{ '--n': Math.min(4, g.trays.length) } as CSSProperties}>
       <span className="device-strip-label">{g.label}</span>

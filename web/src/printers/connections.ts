@@ -86,6 +86,7 @@ export const discoverPrinters = () => call<{ printers: Discovered[]; notes: stri
 export const controlPrinter = (printer: string, action: 'stop' | 'pause' | 'resume') => call<void>(path(printer, '/control'), json('POST', { action }));
 export const controlDevice = (printer: string, command: { control: 'fan' | 'chamber' | 'nozzle' | 'bed' | 'speed' | 'light'; fan?: string; extruder?: number; value: number }) => call<void>(path(printer, '/device'), json('POST', command), true);
 export const readTrays = (printer: string) => call<{ trays: Tray[] }>(path(printer, '/ams'), json('POST'), true).then((r) => r.trays ?? []);
+export const writeTrayFilament = (printer: string, tray: { slot: string; colour: string; filament: string }) => call<void>(path(printer, '/tray'), json('POST', tray));
 
 export interface SendPlanSlot {
   filament: number; slot: string; tray?: string; used: boolean; state?: 'unassigned' | 'assigned' | 'confirmed' | 'mismatch';
