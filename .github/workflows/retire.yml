@@ -31,12 +31,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
-          owner=${GITHUB_REPOSITORY_OWNER,,}
-          ids=$(gh api --paginate "users/$owner/packages/container/pancakeslicer/versions" \
+          owner=${GITHUB_REPOSITORY_OWNER,,} package=${GITHUB_REPOSITORY#*/} package=${package,,}
+          ids=$(gh api --paginate "users/$owner/packages/container/$package/versions" \
             --jq ".[] | select(.metadata.container.tags | any(. == \"$VERSION\" or . == \"$VERSION-amd64\" or . == \"$VERSION-arm64\")) | .id")
-          for id in $ids; do gh api -X DELETE "users/$owner/packages/container/pancakeslicer/versions/$id"; echo "deleted GHCR version $id"; done
+          for id in $ids; do gh api -X DELETE "users/$owner/packages/container/$package/versions/$id"; echo "deleted GHCR version $id"; done
           [ -n "$ids" ] || echo "no GHCR version tagged $VERSION"
       - name: Delete the Docker Hub tags
+        if: github.repository == 'ZimengXiong/PancakeSlicer'
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
