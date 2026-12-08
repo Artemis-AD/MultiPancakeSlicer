@@ -110,7 +110,7 @@ function PrinterStill({ cover }: { cover?: string }) {
   return cover && failed !== cover ? <img className="device-camera-still" src={cover} alt="" onError={() => fail(cover)} /> : null;
 }
 
-export function DeviceCamera({ printer, cover, light, lightLabel, cameraLabel, busy, onLight }: { printer: string; cover?: string; light?: boolean; lightLabel: string; cameraLabel?: string; busy: boolean; onLight(): void }) {
+export function DeviceCamera({ printer, cover, light, lightLabel, cameraLabel, busy, onLight }: { printer: string; cover?: string; light?: boolean; lightLabel?: string; cameraLabel?: string; busy?: boolean; onLight?(): void }) {
   const frame = useRef<HTMLElement>(null);
   const [ratio, setRatio] = useState(16 / 9);
   const [fullscreenError, setFullscreenError] = useState('');
@@ -144,7 +144,8 @@ export function DeviceCamera({ printer, cover, light, lightLabel, cameraLabel, b
     const why = error.replace(/^Camera unavailable\.?\s*/i, '');
     return <section className="device-camera device-camera-off" aria-label="Camera"><PrinterStill cover={cover} />
       {error && <div className="device-camera-why" role="status"><strong>Camera unavailable</strong>{why && <span>{why}</span>}
-        <button type="button" className="btn" onClick={() => retry(attempt + 1)}>Reconnect</button></div>}</section>;
+        <button type="button" className="btn" onClick={() => retry(attempt + 1)}>Reconnect</button></div>}
+      {!error && <p className="device-camera-why">No camera available</p>}</section>;
   }
   return <section ref={frame} className={`device-camera ${watching ? '' : 'camera-hidden'}`} aria-label="Camera">
     {!watching ? <div className="device-camera-hidden"><span>Camera hidden</span><button type="button" className="btn" onClick={() => watch(true)}>Show camera</button></div>
@@ -156,7 +157,7 @@ export function DeviceCamera({ printer, cover, light, lightLabel, cameraLabel, b
       </div><div className="device-camera-toolbar">
         <span className="device-camera-label">{cameraLabel ?? camera?.name ?? 'Camera'}</span>
         {cameras.length > 1 && <select aria-label="Camera" value={selected} onChange={(e) => { select(e.target.value); setError(''); }}>{cameras.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>}
-        {light != null && <button type="button" aria-label={lightLabel} aria-pressed={light} disabled={busy} onClick={onLight}><Icon name={light ? 'monitor_lamp_on' : 'monitor_lamp_off'} size={18} /></button>}
+        {light != null && onLight && <button type="button" aria-label={lightLabel} aria-pressed={light} disabled={busy} onClick={onLight}><Icon name={light ? 'monitor_lamp_on' : 'monitor_lamp_off'} size={18} /></button>}
         {camera && <button type="button" aria-label="Fullscreen camera" onClick={fullscreen}><Glyph name="fullscreen" size={18} /></button>}
         {camera && <button type="button" aria-label="Hide camera" onClick={() => watch(false)}><Glyph name="minus" size={18} /></button>}
       </div>{fullscreenError && <span className="device-camera-note" role="status">{fullscreenError}</span>}</>}
