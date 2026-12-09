@@ -140,7 +140,8 @@ html.orca-parity, :where(.orca-parity) body, :where(.orca-parity) #root { margin
 :where(.orca-parity) .chk { width: 16px; height: 16px; accent-color: var(--accent-text); margin: 0; }
 :where(.orca-parity) .color { width: 44px; height: 24px; border: 1px solid var(--border); padding: 0 2px; background: var(--bg); }
 
-:where(.orca-parity) .canvas-area { flex: 1; position: relative; min-width: 0; background: var(--canvas); overflow: clip; }
+:where(.orca-parity) .canvas-workspace { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; background: var(--canvas); }
+:where(.orca-parity) .canvas-area { flex: 1; position: relative; min-width: 0; min-height: 0; background: var(--canvas); overflow: clip; }
 :where(.orca-parity) .title-zone { flex: 1 1 0; min-width: 0; display: flex; justify-content: center; padding: 0 var(--s-3); }
 
 :where(.orca-parity) .view-tab { display: inline-flex; align-items: center; gap: var(--s-2); }
@@ -265,8 +266,10 @@ html.orca-parity, :where(.orca-parity) body, :where(.orca-parity) #root { margin
 :where(.orca-parity) .ol-sinking:disabled { cursor: default; opacity: 1; }
 :where(.orca-parity) .ol-menu { position: fixed; z-index: 200; min-width: 170px; }
 
-:where(.orca-parity) .plate-choice { position: absolute; left: 16px; top: 110px; display: flex; gap: 6px; max-width: calc(100% - 32px); overflow-x: auto; z-index: 5; }
-:where(.orca-parity) .plate-choice.in-preview { left: 340px; top: 12px; }
+:where(.orca-parity) .plate-choice { display: flex; gap: 6px; overflow-x: auto; }
+:where(.orca-parity) .canvas-workspace > .plate-choice { flex: none; padding: var(--s-2) var(--s-4); }
+:where(.orca-parity) .canvas-workspace > .plate-choice button { white-space: nowrap; }
+:where(.orca-parity) .plate-choice.in-preview { position: absolute; left: 340px; top: 12px; max-width: calc(100% - 32px); z-index: 5; }
 :where(.orca-parity) .plate-choice button { min-height: var(--h-control); padding: 0 var(--s-4); border: 1px solid var(--border-control); border-radius: var(--control-radius); background: var(--control-bg); color: var(--ink); font: var(--t-body); white-space: normal; cursor: pointer; }
 :where(.orca-parity) .plate-choice button:hover:not(:disabled) { background: var(--hover); }
 :where(.orca-parity) .plate-choice button[aria-pressed="true"] { background: var(--segment-active); }

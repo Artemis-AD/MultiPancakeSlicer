@@ -318,39 +318,42 @@ export default function App() {
       <div style={{ display: projects || tab === 'device' || tab === 'library' ? 'none' : undefined }} className={`main ${sidebarHidden ? 'sidebar-hidden' : ''} ${dragOver ? 'drag-over' : ''}`}>
         <Suspense fallback={<SidebarSkeleton />}><WorkspaceRail><Suspense fallback={<SidebarSkeleton />}><Sidebar /></Suspense></WorkspaceRail></Suspense>
         {!sidebarHidden && <RailResizer />}
-        <div className="canvas-area" data-viewport={tab}>
-          <PageScope page="prepare">{!empty && tab === 'prepare' && <Suspense fallback={null}><ObjectsPanel/></Suspense>}
-          {sidebarHidden && (
-            <button type="button" className="btn sidebar-reveal" aria-expanded={false} onClick={() => toggleSidebar(false)}>Settings</button>
-          )}
-          <div style={{ display: tab === 'prepare' ? 'contents' : 'none' }}>
-            {platerLoaded && <Suspense fallback={null}><Plater3D /></Suspense>}
-            <Suspense fallback={null}><CanvasToolbar /></Suspense>
-            {!projects && tab === 'prepare' && (gizmo === 'move' || gizmo === 'rotate' || gizmo === 'scale') && <Suspense fallback={null}><TransformPanel /></Suspense>}
-            <Suspense fallback={null}><CutPanel /><SlantPanel /><PaintPanel /><LayerHeightPanel /><LayerHeightBar /></Suspense>
-            {gizmo === 'measure' && <Suspense fallback={null}><MeasurePanel /></Suspense>}
-            {!empty && <Suspense fallback={null}><CanvasTools /></Suspense>}
-            {!empty && <Suspense fallback={null}><ObjectInfo /></Suspense>}
-            {gizmo === 'brimears' && <Suspense fallback={null}><BrimEarsPanel /></Suspense>}
-            {gizmo === 'boolean' && <Suspense fallback={null}><BooleanPanel /></Suspense>}
-            {gizmo === 'text' && <Suspense fallback={null}><TextPanel /></Suspense>}
-            {gizmo === 'svg' && <Suspense fallback={null}><SvgPanel /></Suspense>}
-            {assemblyOn && <Suspense fallback={null}><AssemblyBar /></Suspense>}
-            {empty && !loading && <Suspense fallback={null}><EmptyPlate /></Suspense>}
-            {slideOutOpened.current && <Suspense fallback={null}><ProfileSlideOut /></Suspense>}
-          </div></PageScope>
-          {previewOpened.current && (<PageScope page="preview">
-            <div style={{ display: tab === 'preview' ? 'contents' : 'none' }}>
-              {graphicsCapability().webgl2 ? <Suspense fallback={<div role="status">Loading preview…</div>}>
-                <Viewer />
-              </Suspense> : <NoGraphics />}
-            </div>
-          </PageScope>)}
-          {multiPlate && <Suspense fallback={null}><PlateChoice /></Suspense>}
-          <Suspense fallback={null}><Navigator /></Suspense>
-          <Suspense fallback={null}><ProjectStatus /></Suspense>
-          <Suspense fallback={null}><SliceNotification /></Suspense>
-          {loading ? <LoadingState text={loading} /> : <Suspense fallback={null}><PreviewLoading /></Suspense>}
+        <div className="canvas-workspace">
+          {multiPlate && tab === 'prepare' && <Suspense fallback={null}><PlateChoice /></Suspense>}
+          <div className="canvas-area" data-viewport={tab}>
+            <PageScope page="prepare">{!empty && tab === 'prepare' && <Suspense fallback={null}><ObjectsPanel/></Suspense>}
+            {sidebarHidden && (
+              <button type="button" className="btn sidebar-reveal" aria-expanded={false} onClick={() => toggleSidebar(false)}>Settings</button>
+            )}
+            <div style={{ display: tab === 'prepare' ? 'contents' : 'none' }}>
+              {platerLoaded && <Suspense fallback={null}><Plater3D /></Suspense>}
+              <Suspense fallback={null}><CanvasToolbar /></Suspense>
+              {!projects && tab === 'prepare' && (gizmo === 'move' || gizmo === 'rotate' || gizmo === 'scale') && <Suspense fallback={null}><TransformPanel /></Suspense>}
+              <Suspense fallback={null}><CutPanel /><SlantPanel /><PaintPanel /><LayerHeightPanel /><LayerHeightBar /></Suspense>
+              {gizmo === 'measure' && <Suspense fallback={null}><MeasurePanel /></Suspense>}
+              {!empty && <Suspense fallback={null}><CanvasTools /></Suspense>}
+              {!empty && <Suspense fallback={null}><ObjectInfo /></Suspense>}
+              {gizmo === 'brimears' && <Suspense fallback={null}><BrimEarsPanel /></Suspense>}
+              {gizmo === 'boolean' && <Suspense fallback={null}><BooleanPanel /></Suspense>}
+              {gizmo === 'text' && <Suspense fallback={null}><TextPanel /></Suspense>}
+              {gizmo === 'svg' && <Suspense fallback={null}><SvgPanel /></Suspense>}
+              {assemblyOn && <Suspense fallback={null}><AssemblyBar /></Suspense>}
+              {empty && !loading && <Suspense fallback={null}><EmptyPlate /></Suspense>}
+              {slideOutOpened.current && <Suspense fallback={null}><ProfileSlideOut /></Suspense>}
+            </div></PageScope>
+            {previewOpened.current && (<PageScope page="preview">
+              <div style={{ display: tab === 'preview' ? 'contents' : 'none' }}>
+                {graphicsCapability().webgl2 ? <Suspense fallback={<div role="status">Loading preview…</div>}>
+                  <Viewer />
+                </Suspense> : <NoGraphics />}
+              </div>
+            </PageScope>)}
+            {multiPlate && tab === 'preview' && <Suspense fallback={null}><PlateChoice /></Suspense>}
+            <Suspense fallback={null}><Navigator /></Suspense>
+            <Suspense fallback={null}><ProjectStatus /></Suspense>
+            <Suspense fallback={null}><SliceNotification /></Suspense>
+            {loading ? <LoadingState text={loading} /> : <Suspense fallback={null}><PreviewLoading /></Suspense>}
+          </div>
         </div>
       </div>
       <Suspense fallback={<div role="status">Loading dialog…</div>}>

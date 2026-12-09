@@ -28,6 +28,7 @@
   :where(.orca-parity) .compact-topbar .pt-status { padding-inline: var(--s-1); }
   :where(.orca-parity) .canvas-area { isolation: isolate; }
   :where(.orca-parity) .workspace-settings-launch { position: absolute; z-index: 8; top: 8px; left: max(8px,env(safe-area-inset-left)); }
+  :where(.orca-parity) .main:has(.workspace-settings-launch) .canvas-workspace > .plate-choice { padding-left: calc(max(8px, env(safe-area-inset-left)) + var(--canvas-chip) + 8px); }
   :where(.orca-parity) .workspace-rail { display: none; position: absolute; inset: 0 auto 0 0; z-index: 12; width: min(400px, calc(100% - 48px)); min-width: 0; background: var(--panel); border-right: 1px solid var(--line-strong); box-shadow: var(--shadow-pop); flex-direction: column; padding-bottom: env(safe-area-inset-bottom); }
   :where(.orca-parity) .workspace-rail[data-open=true] { display: flex; }
   :where(.orca-parity) .workspace-scrim { display: block; position: absolute; inset: 0; z-index: 11; background: var(--scrim); }

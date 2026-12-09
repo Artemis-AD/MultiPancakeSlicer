@@ -13,9 +13,9 @@ export default function WorkspaceRail({ children }: { children: ReactNode }) {
 
   useEffect(() => { if (!overlay) setSettingsSheet(false); }, [overlay]);
   useEffect(() => {
-    const canvas = panel.current?.parentElement?.querySelector<HTMLElement>('.canvas-area');
-    if (canvas) canvas.inert = modal;
-    return () => { if (canvas) canvas.inert = false; };
+    const workspace = panel.current?.parentElement?.querySelector<HTMLElement>('.canvas-workspace');
+    if (workspace) workspace.inert = modal;
+    return () => { if (workspace) workspace.inert = false; };
   }, [modal]);
   useEffect(() => { if (open) handle.current?.focus({ preventScroll: true }); }, [open]);
   const close = () => {
