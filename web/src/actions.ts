@@ -30,7 +30,8 @@ import { clearPlateJobs, currentPlates } from './plater/plates';
 import { nativeSupportCapable } from './settings-env';
 import { preferredHeight } from './profiles/context';
 import { loadPreviewView } from './components/preview-loader';
-import { slotFilaments } from './profiles/slots';
+import { matchingSlotNumbers, slotFilaments, stripOf } from './profiles/slots';
+import { followPlacement } from './flow/project-placement';
 import { filamentColor } from './plater/filamentColor';
 import { DEMO } from './demo/config';
 import { recordWarnings } from './engine-warnings';
@@ -93,7 +94,10 @@ function applyPresetSwitch(type: PresetType, slot: number, name: string, edits: 
     }));
   };
   if (type === 'machine') {
-    selectPrinter(name);
+    selectPrinter(name, (s, printer) => {
+      const map = matchingSlotNumbers(stripOf(s), stripOf({ ...s, printer }));
+      return map.some((n, i) => n !== i + 1) ? followPlacement(s, map) : {};
+    });
     const selected = getState();
     if (selected.printer === name && selected.printer !== before.printer) savePreferences({'orca.printer':name,'orca.vendor':resolvePreset(selected,'machine',name).base?.vendor ?? ''});
     return {kept,dropped};

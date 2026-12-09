@@ -578,7 +578,7 @@ func (s *Server) getSendPlan(w http.ResponseWriter, r *http.Request) {
 	if status, ok := s.sends.hub.current(p.Printer); ok && status.Online {
 		trays = status.Trays
 	}
-	plan, err := sendPlanOf(lib, j.Request.Library, sliced, trays)
+	plan, err := sendPlanOf(lib, j.Request.Library, p.Printer, sliced, trays)
 	if err != nil {
 		fail(w, 409, "slot_identity", err.Error())
 		return
@@ -704,7 +704,7 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 			libraryFailure(w, 503, "library_unavailable", "Profiles could not be read.", "retry_storage", 0)
 			return
 		}
-		plan, err := sendPlanOf(lib, j.Request.Library, sliced, status.Trays)
+		plan, err := sendPlanOf(lib, j.Request.Library, p.Printer, sliced, status.Trays)
 		if err != nil {
 			fail(w, 409, "slot_identity", err.Error())
 			return

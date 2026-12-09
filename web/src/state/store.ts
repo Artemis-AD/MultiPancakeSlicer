@@ -422,7 +422,7 @@ export function printerPreset(s: State): PrinterPreset | undefined {
 
 
 
-export function selectPrinter(name: string) {
+export function selectPrinter(name: string, remap?: (state: State, printer: string) => Partial<State>) {
   const initial=getState();
   if(initial.profileLibraryLoad.state!=='ready')throw new Error('Wait for your profile library to finish loading before switching printers (your current setup is safe!).');
   const target=findProfile(initial,'machine',name);
@@ -439,7 +439,7 @@ export function selectPrinter(name: string) {
     const live = (id?: string) => !!id && s.records.processes.some((p) => p.id === id && !p.archived);
     const context = remembered && (!remembered.process || live(remembered.process)) ? remembered : undefined;
     const preferred = (target as PrinterRecord).process;
-    return { printer: setup.printer, filamentEdits: setup.filamentEdits, profileRecoveries: setup.recoveries,
+    return { ...remap?.(s, setup.printer), printer: setup.printer, filamentEdits: setup.filamentEdits, profileRecoveries: setup.recoveries,
       ...(context ?? { process: live(preferred) ? preferred! : live(s.process) ? s.process : '', processVariant: null,
         projectPresets: null, profileSnapshots: null, dirty: { machine: {}, process: {} } }),
       projectProfileContexts: contexts, job: markStale(s.job) };

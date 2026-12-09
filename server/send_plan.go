@@ -27,29 +27,40 @@ type sendPlan struct {
 	Slots []sendSlot `json:"slots"`
 }
 
-func sendPlanOf(lib *resolve.Library, req *resolve.Request, sliced *BambuJobMapping, trays []AMSTray) (sendPlan, error) {
+func sendPlanOf(lib *resolve.Library, req *resolve.Request, destination string, sliced *BambuJobMapping, trays []AMSTray) (sendPlan, error) {
 	if req == nil {
 		return sendPlan{}, fmt.Errorf("This job names no library printer. Slice again.")
 	}
 	printer := lib.Printers[req.Printer]
-	if printer == nil || len(req.Slots) != len(req.Filaments) {
+	target := lib.Printers[destination]
+	if printer == nil || target == nil || len(req.Slots) != len(req.Filaments) {
 		return sendPlan{}, fmt.Errorf("This job's printer or slots are no longer in your library. Slice again.")
 	}
 	plan := sendPlan{Slots: []sendSlot{}}
 	for i, id := range req.Slots {
 		row := sendSlot{Filament: i + 1, Slot: id}
-		at := printer.SlotIndex(id)
-		if m := printer.MixByID(id); at < 0 && m != nil && len(m.Components) > 0 {
-			at = printer.SlotIndex(m.Components[0])
-		}
-		if at < 0 {
-			return sendPlan{}, fmt.Errorf("Filament %d's slot is no longer on %s. Slice again.", i+1, printer.Name)
-		}
-		row.Tray = printer.Slots[at].Tray
 		for _, m := range sliced.Materials {
 			if m.Slot == i+1 {
 				row.Used = m.Object || m.Support
 				row.Expected = sendMaterial{m.Type, m.Color}
+			}
+		}
+		at := printer.SlotIndex(id)
+		mix := printer.MixByID(id)
+		if destination == req.Printer {
+			if at < 0 && mix != nil && len(mix.Components) > 0 {
+				at = printer.SlotIndex(mix.Components[0])
+			}
+			if at < 0 {
+				return sendPlan{}, fmt.Errorf("Filament %d's slot is no longer on %s. Slice again.", i+1, printer.Name)
+			}
+			row.Tray = printer.Slots[at].Tray
+		} else if row.Used {
+			if mix != nil || strings.HasPrefix(id, "mix:") {
+				return sendPlan{}, fmt.Errorf("Filament %d is a mix. Slice for %s to use its mix and tray assignments.", i+1, target.Name)
+			}
+			if slot := destinationSlot(target, req.Filaments[i], row.Expected.Color, trays); slot != nil {
+				row.Slot, row.Tray = slot.ID, slot.Tray
 			}
 		}
 		if row.Used {
@@ -74,6 +85,47 @@ func sendPlanOf(lib *resolve.Library, req *resolve.Request, sliced *BambuJobMapp
 		plan.Slots = append(plan.Slots, row)
 	}
 	return plan, nil
+}
+
+func destinationSlot(printer *resolve.Printer, filament, colour string, trays []AMSTray) *resolve.Slot {
+	if filament == "" {
+		return nil
+	}
+	rgb := func(hex string) string {
+		hex = strings.ToUpper(strings.TrimPrefix(strings.TrimSpace(hex), "#"))
+		if len(hex) == 8 {
+			return hex[:6]
+		}
+		return hex
+	}
+	want := rgb(colour)
+	var only, matched *resolve.Slot
+	onlyColour := ""
+	count := 0
+	for i := range printer.Slots {
+		slot := &printer.Slots[i]
+		ref, ok := resolve.ParseTray(slot.Tray)
+		if slot.Filament != filament || !ok {
+			continue
+		}
+		count++
+		only = slot
+		actual := slot.Colour
+		for _, tray := range trays {
+			if slotID(tray) == ref.String() && tray.Color != "" {
+				actual = tray.Color
+				break
+			}
+		}
+		onlyColour = rgb(actual)
+		if want != "" && want == onlyColour && matched == nil {
+			matched = slot
+		}
+	}
+	if matched == nil && count == 1 && (want == "" || onlyColour == "") {
+		return only
+	}
+	return matched
 }
 
 func (plan sendPlan) mapping(override []string) ([]int, []bambuTrayAddress, *sendSlot) {

@@ -63,6 +63,39 @@ export function stripOf(s: Pick<State, 'records' | 'printer'>): Strip {
   return record ? stripOfRecord(record) : { ids: [], filaments: [], colours: [], mixes: NO_MIXES };
 }
 
+export function matchingSlotNumbers(from: Strip, to: Strip): number[] {
+  if (!to.filaments.length) return from.filaments.map((_, i) => i + 1);
+  const map = from.filaments.map(() => 0), taken = new Set<number>();
+  const match = (i: number, eligible: (j: number) => boolean) => {
+    if (map[i]) return;
+    const free = (j: number) => !taken.has(j) && eligible(j);
+    const next = i < to.filaments.length && free(i) ? i : to.filaments.findIndex((_, j) => free(j));
+    if (next < 0) return;
+    map[i] = next + 1;
+    taken.add(next);
+  };
+  const colour = (s: Strip, i: number) => s.colours[i]?.toLowerCase() ?? '';
+  const physical = (i: number, j: number) => !(i in from.mixes || j in to.mixes) && !!from.filaments[i] && from.filaments[i] === to.filaments[j];
+  map.forEach((_, i) => match(i, (j) => physical(i, j) && colour(from, i) === colour(to, j)));
+  map.forEach((_, i) => match(i, (j) => physical(i, j)));
+  for (const [slot, mix] of Object.entries(from.mixes)) {
+    const components = mix.components.map((n) => map[n - 1]);
+    if (components.some((n) => !n)) continue;
+    match(Number(slot), (j) => {
+      const other = to.mixes[j];
+      return !!other && mix.gradient === other.gradient && mix.perPart === other.perPart &&
+        other.components.length === components.length && components.every((n, k) => n === other.components[k] && mix.ratios[k] === other.ratios[k]);
+    });
+  }
+  map.forEach((n, i) => { if (!n && !taken.has(i)) { map[i] = i + 1; taken.add(i); } });
+  let next = 0;
+  return map.map((n) => {
+    if (n) return n;
+    while (taken.has(next)) next++;
+    return ++next;
+  });
+}
+
 export function documentStrip(doc: { printer?: string; profileSnapshots?: State['profileSnapshots']; filamentSlots?: unknown; slotColours?: unknown; mixes?: unknown }): Strip | null {
   if (Array.isArray(doc.filamentSlots)) return { ids: doc.filamentSlots.map(() => undefined), filaments: doc.filamentSlots.map(String), colours: Array.isArray(doc.slotColours) ? [...doc.slotColours] : [],
     mixes: doc.mixes && typeof doc.mixes === 'object' ? doc.mixes as Record<number, Mix> : NO_MIXES };
