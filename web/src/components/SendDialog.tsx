@@ -27,6 +27,7 @@ import { printerCapabilities } from '../printers/capabilities';
 import { noticeSend, openDevice, sendOutcome } from '../printers/sendOutcome';
 import '../printers/printers.css';
 import { slotFilaments } from '../profiles/slots';
+import { canSendCopies, sendSequence } from '../plater/plates';
 
 const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const errorText = (e: unknown) => sentence(e instanceof Error ? e.message : String(e));
@@ -90,6 +91,17 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
   const output = useStore(outputKind);
   const kind = connection.kind, bambu = kind === 'bambu-lan';
   const fits = connectionOutput(kind) === output;
+  const farm = useStore((s) => fits && kind !== 'bambu-connect' && s.printer === printer && canSendCopies(s));
+  const sequenceKey = useStore((s) => farm && s.printer === printer ? JSON.stringify(sendSequence(s)) : '[]');
+  const sequence = useMemo(() => JSON.parse(sequenceKey) as ReturnType<typeof sendSequence>, [sequenceKey]);
+  const [allPlates, setAllPlates] = useState(false);
+  const [copies, setCopies] = useState('1');
+  const [attempt, setAttempt] = useState<{ job: string; repeats: number; sequence: string | null }>();
+  const count = Number(copies), plateCount = allPlates ? sequence.length : 1;
+  const maxCopies = Math.floor(99 / Math.max(1, plateCount));
+  const wantsChain = allPlates || count > 1;
+  const invalidCopies = !/^\d+$/.test(copies) || count < 1 || count > maxCopies;
+  const farmBlocked = (farm || wantsChain) && (invalidCopies || !farm || allPlates && !sequence.length);
   const machineConfig = useStore((s) => effectiveConfig(s, 'machine'));
   const record = useStore((s) => setupOf(s, printer));
   const capabilities = printerCapabilities(useStore((s) => printerModel(s, printer)) || connection.model || '');
@@ -160,13 +172,22 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
   const warnings = bambu && record ? [...preprintWarnings(record, machineConfig, status, filaments, shown, trays ?? []), ...materials.filter((row) => !row.blocked).map((row) => row.message), ...materialNotes] : [];
   const materialBlocks = materials.filter((row) => row.blocked);
   const send = async (start: boolean) => {
-    if (!jobId) return;
+    if (!jobId || farmBlocked) return;
+    const chain = wantsChain ? { jobs: allPlates ? sequence.map((p) => p.job) : [jobId], repeats: count, tested_unload: true } : undefined;
+    if (chain && !await confirmDialog('Confirm Auto unload', `Continue with ${plateCount * count} prints only after testing Auto unload on ${connection.name}. The printer’s time and material estimates cover one plate.`, ['Auto unload tested', 'Cancel'])) return;
     if (start && warnings.length && !await confirmDialog('Check printer setup', warnings.join('\n'), ['Print anyway', 'Cancel'])) return;
     if (start && mismatched.length && !await confirmDialog('Print from these trays?', mismatched.map((row) =>
       `Filament ${row.filament} (${where(row)}): the printer reports ${row.reported!.type} there; this print expects ${row.expected.type || 'another material'}.`).join('\n'), ['Print anyway', 'Cancel'])) return;
     const options = elegoo ? { bed_leveling: leveling, timelapse } : !bambu ? {} : { bed_leveling: leveling, flow_cali: flowCali, vibration_cali: vibration, timelapse: capabilities.timelapse && timelapse,
       ...(start && mismatched.length ? { override: mismatched.map((row) => row.slot) } : {}) };
-    await printerSend.submit(printer, jobId, { start, filename: exportFilename(), ...options });
+    const current = getState();
+    if (current.job.id !== jobId || current.job.stale || chain && (current.printer !== printer || !canSendCopies(current) ||
+      allPlates && JSON.stringify(sendSequence(current)) !== sequenceKey)) {
+      toast('senddialog_failed', { detail: 'The slices changed. Check the current plates and try again.' });
+      return;
+    }
+    setAttempt(chain ? { job: jobId, repeats: count, sequence: allPlates ? sequenceKey : null } : undefined);
+    await printerSend.submit(printer, jobId, { start, filename: exportFilename(current), ...options, ...(chain ? { chain } : {}) });
   };
   const handOff = async () => {
     if (!jobId) return;
@@ -188,10 +209,13 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
     : unmappedNozzle?.length ? { error: true, text: `Filament ${unmappedNozzle.join(', ')} ${unmappedNozzle.length > 1 ? "aren't" : "isn't"} assigned to a nozzle in this slice. Slice again.` } : null;
   const needsNozzleMap = !!nozzleNote;
   const needsMap = needsNozzleMap || bambu && (!plan || unmapped.length > 0);
-  const file = <p className="send-file" title={exportFilename()}><span>{exportFilename()}</span><span>Plate {plateIndex}</span></p>;
+  const filename = shownTransfer?.filename ?? exportFilename();
+  const file = <p className="send-file" title={filename}><span>{filename}</span><span>{shownTransfer?.prints ? `${shownTransfer.prints} prints` : allPlates && sequence.length ? `Plates ${sequence.map((p) => p.index).join(', ')}` : `Plate ${plateIndex}`}</span></p>;
 
   if (outcome && (busy || sendState.value === 'sent' || mine?.state === 'failed' || mine?.state === 'cancelled')) {
     const t = shownTransfer, settled = !busy, failedSend = outcome.tone === 'error';
+    const retryChain = t?.prints && (attempt?.job !== jobId || attempt?.repeats !== count ||
+      attempt?.sequence !== (allPlates ? sequenceKey : null) || plateCount * count !== t.prints || farmBlocked);
     const jobLine = settled && t?.outcome === 'printing' && status?.online ? status.state === 'busy' ? 'Preparing to print…'
       : status.state === 'printing' || status.state === 'paused' ? [status.state === 'paused' ? 'Paused' : '', status.progress != null ? `${Math.round(status.progress * 100)}%` : '',
         status.remaining_s ? `${Math.round(status.remaining_s / 60)} min left` : ''].filter(Boolean).join(SEP) : '' : '';
@@ -214,7 +238,8 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
       <ModalFooter>
         {busy && t?.state !== 'starting' ? <button type="button" className="btn" disabled={t?.state !== 'uploading'} onClick={() => printerSend.cancel()}>Cancel upload</button> : busy ? <button type="button" className="btn-primary" onClick={close}>Done</button> : failedSend ? <>
           {t?.reason === 'credentials' && <button type="button" className="btn" onClick={() => { printerSend.reset(); edit(); }}>Connection settings</button>}
-          <button type="button" className="btn-primary" disabled={!!blocked} onClick={() => void send(!!t?.start)}>Retry</button>
+          {retryChain ? <button type="button" className="btn-primary" onClick={() => printerSend.reset()}>Back to Send</button>
+            : <button type="button" className="btn-primary" disabled={!!blocked || farmBlocked} onClick={() => void send(!!t?.start)}>Retry</button>}
         </> : <>
           <button type="button" className="btn" onClick={() => { close(); openDevice(); }}>Open in Device</button>
           <button type="button" className="btn-primary" onClick={close}>Done</button>
@@ -228,6 +253,20 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
       {file}
       {nozzleNote && <div className={nozzleNote.error ? 'warning-text' : 'send-meta'} role={nozzleNote.error ? 'alert' : 'status'}>{nozzleNote.text}</div>}
       {blocked && <div className="warning-text">{blocked}</div>}
+      {farm && <section className="send-section" aria-label="Auto unload">
+        {sequence.length > 0 && <label className="modal-check"><Check checked={allPlates} disabled={busy} onCheckedChange={(checked) => {
+          setAllPlates(checked);
+          if (checked && count > Math.floor(99 / sequence.length)) setCopies('1');
+        }} />Send all plates in sequence</label>}
+        <label className="send-copies">
+          <span>{allPlates ? 'Copies of the sequence' : 'Copies to print'}</span>
+          <input className="text num" type="number" inputMode="numeric" min={1} max={maxCopies} step={1}
+            value={copies} disabled={busy} aria-invalid={invalidCopies} onChange={(e) => setCopies(e.target.value)} />
+        </label>
+        {invalidCopies ? <p className="warning-text">Enter a whole number from 1 to {maxCopies}.</p>
+          : wantsChain && !farmBlocked && <p className="send-meta">{plateCount * count} prints total</p>}
+      </section>}
+      {farmBlocked && wantsChain && !invalidCopies && <p className="warning-text">The Auto unload slices changed. Reopen Send after slicing again.</p>}
       {bambu && fits && <div className="send-options" role="group" aria-label="Print options">
         <label className="modal-check"><Check checked={leveling} disabled={busy} onCheckedChange={setLeveling} />Bed leveling</label>
         <label className="modal-check"><Check checked={flowCali} disabled={busy} onCheckedChange={setFlowCali} />Flow calibration</label>
@@ -259,8 +298,8 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
       {kind === 'bambu-connect' ? (window.orcaDesktop?.bambuConnect
         ? <button type="button" className="btn-primary" disabled={!!blocked || !!working} onClick={() => void handOff()}>Open in Bambu Connect</button>
         : <button type="button" className="btn-primary" disabled={!!blocked} onClick={() => void download()}>Download .gcode.3mf</button>) : <>
-        <button type="button" className="btn" disabled={busy || !!blocked} onClick={() => void send(false)}>Upload only</button>
-        <button type="button" className="btn-primary" disabled={busy || !!blocked || needsMap || running || !!materialBlocks.length} onClick={() => void send(true)}>Print</button>
+        <button type="button" className="btn" disabled={busy || !!blocked || farmBlocked} onClick={() => void send(false)}>Upload only</button>
+        <button type="button" className="btn-primary" disabled={busy || !!blocked || farmBlocked || needsMap || running || !!materialBlocks.length} onClick={() => void send(true)}>Print</button>
       </>}
     </ModalFooter>
   </>;

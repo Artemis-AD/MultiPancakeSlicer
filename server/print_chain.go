@@ -27,6 +27,25 @@ var printChainGcode = regexp.MustCompile(`^Metadata/plate_[0-9]+\.gcode$`)
 var printChainIdentityKeys = []string{"filament_type", "filament_colour", "filament_settings_id", "filament_map", "nozzle_diameter", "printer_model"}
 var printChainExports = make(chan struct{}, 1)
 
+type printChainRequest struct {
+	Jobs         []string `json:"jobs"`
+	Repeats      int      `json:"repeats"`
+	TestedUnload bool     `json:"tested_unload"`
+}
+
+func (r printChainRequest) valid() bool {
+	n := len(r.Jobs)
+	return n > 0 && n <= maxPrintChainLoops && r.Repeats >= 1 && r.Repeats <= maxPrintChainLoops/n && n*r.Repeats >= 2
+}
+
+func printChainError(w http.ResponseWriter, r *http.Request, status int, message string) {
+	code := "print_chain"
+	if r.URL.Path == "/api/print-chain" {
+		code = "print_chain_export"
+	}
+	writeJSON(w, status, failure{Code: code, Error: message})
+}
+
 type printChainSource struct {
 	archive *zip.ReadCloser
 	member  string
@@ -105,7 +124,7 @@ func inspectPrintChain(ctx context.Context, src printChainSource) ([]string, int
 		return nil, 0, errors.New("the plate exceeds the 256 MB PrintChain limit")
 	}
 	if began != 1 || ended != 1 {
-		return nil, 0, errors.New("slice each plate with a complete Auto unload G-code block before exporting a PrintChain")
+		return nil, 0, errors.New("slice each plate with a complete Auto unload G-code block before chaining prints")
 	}
 	return identity, maxPrintChainBytes + 1 - r.N, nil
 }
@@ -205,50 +224,65 @@ func writePrintChain(ctx context.Context, out io.Writer, sources []printChainSou
 }
 
 func (s *Server) exportPrintChain(w http.ResponseWriter, r *http.Request) {
-	var request struct {
-		Jobs         []string `json:"jobs"`
-		Repeats      int      `json:"repeats"`
-		TestedUnload bool     `json:"tested_unload"`
-	}
-	respond := func(status int, message string) {
-		writeJSON(w, status, failure{Code: "print_chain_export", Error: message})
-	}
+	var request printChainRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
-	if dec.Decode(&request) != nil || len(request.Jobs) == 0 || len(request.Jobs) > maxPrintChainLoops || request.Repeats < 1 || request.Repeats > maxPrintChainLoops/len(request.Jobs) || len(request.Jobs)*request.Repeats < 2 {
-		respond(400, "A PrintChain needs 2 to 99 total loops.")
+	if dec.Decode(&request) != nil || !request.valid() {
+		printChainError(w, r, 400, "A PrintChain needs 2 to 99 total loops.")
 		return
 	}
 	if !request.TestedUnload {
-		respond(400, "Confirm that Auto unload has been tested on this printer before chaining prints.")
+		printChainError(w, r, 400, "Confirm that Auto unload has been tested on this printer before chaining prints.")
 		return
 	}
-	select {
-	case printChainExports <- struct{}{}:
-		defer func() { <-printChainExports }()
-	default:
-		respond(409, "Another PrintChain is exporting. Try again once it finishes.")
+	jobs := s.printChainJobs(w, r, request)
+	if jobs == nil {
 		return
 	}
+	if len(jobs) > 1 && jobs[0].Request.Output != "gcode.3mf" {
+		printChainError(w, r, 400, "Multiple plates require Bambu sliced 3MF files for export.")
+		return
+	}
+	file := buildPrintChain(w, r, jobs, request.Repeats)
+	if file == nil {
+		return
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+	name := "PC_" + strings.TrimPrefix(jobs[0].DownloadName(), "PC_")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	io.Copy(w, file)
+}
+
+func (s *Server) printChainJobs(w http.ResponseWriter, r *http.Request, request printChainRequest) []*Job {
 	jobs := make([]*Job, 0, len(request.Jobs))
 	for _, id := range request.Jobs {
 		job := s.jobs.Get(id)
 		if job == nil || !s.ownsJob(r, job) {
-			respond(404, "A slice is unavailable. Slice the plates again.")
-			return
+			printChainError(w, r, 404, "A slice is unavailable. Slice the plates again.")
+			return nil
 		}
-		if job.State() != StateDone || job.curveRefusal() != "" || !previewableRequest(job.Request) || (job.Request.Output != "gcode.3mf" && job.Request.Output != "gcode") {
-			respond(409, "Every plate needs a completed, exportable G-code slice.")
-			return
+		if job.AwaitFinished(r.Context()) != StateDone || job.Request.Calib != "" || job.curveRefusal() != "" || !previewableRequest(job.Request) || (job.Request.Output != "gcode.3mf" && job.Request.Output != "gcode") {
+			printChainError(w, r, 409, "Every plate needs a completed, exportable G-code slice.")
+			return nil
 		}
 		if len(jobs) > 0 && (job.Request.Output != jobs[0].Request.Output || job.Request.Printer != jobs[0].Request.Printer) {
-			respond(400, "Every plate must be sliced for the same printer and output format.")
-			return
+			printChainError(w, r, 400, "Every plate must be sliced for the same printer and output format.")
+			return nil
 		}
 		jobs = append(jobs, job)
 	}
-	if len(jobs) > 1 && jobs[0].Request.Output != "gcode.3mf" {
-		respond(400, "Multiple plates require Bambu sliced 3MF files.")
-		return
+	return jobs
+}
+
+func buildPrintChain(w http.ResponseWriter, r *http.Request, jobs []*Job, repeats int) *os.File {
+	select {
+	case printChainExports <- struct{}{}:
+		defer func() { <-printChainExports }()
+	default:
+		printChainError(w, r, 409, "Another PrintChain is being prepared. Try again once it finishes.")
+		return nil
 	}
 	sources := make([]printChainSource, 0, len(jobs))
 	var reference []string
@@ -256,47 +290,45 @@ func (s *Server) exportPrintChain(w http.ResponseWriter, r *http.Request) {
 	for i, job := range jobs {
 		source, err := openPrintChainSource(job)
 		if err != nil {
-			respond(409, fmt.Sprintf("Plate %d: %s.", i+1, err))
-			return
+			printChainError(w, r, 409, fmt.Sprintf("Plate %d: %s.", i+1, err))
+			return nil
 		}
 		if source.archive != nil {
 			defer source.archive.Close()
 		}
 		identity, size, err := inspectPrintChain(r.Context(), source)
 		if err != nil {
-			respond(409, fmt.Sprintf("Plate %d: %s.", i+1, err))
-			return
+			printChainError(w, r, 409, fmt.Sprintf("Plate %d: %s.", i+1, err))
+			return nil
 		}
 		if len(jobs) > 1 && (identity[0] == "" || identity[4] == "" || identity[5] == "" || (i > 0 && !slices.Equal(identity, reference))) {
-			respond(409, fmt.Sprintf("Plate %d must match the first plate's filament, slot mapping, nozzle and printer.", i+1))
-			return
+			printChainError(w, r, 409, fmt.Sprintf("Plate %d must match the first plate's filament, slot mapping, nozzle and printer.", i+1))
+			return nil
 		}
 		reference = identity
-		expanded += (size + 160) * int64(request.Repeats)
+		expanded += (size + 160) * int64(repeats)
 		if expanded > maxPrintChainBytes {
-			respond(413, "The expanded PrintChain exceeds 256 MB. Reduce the loop count.")
-			return
+			printChainError(w, r, 413, "The expanded PrintChain exceeds 256 MB. Reduce the loop count.")
+			return nil
 		}
 		sources = append(sources, source)
 	}
 	file, err := os.CreateTemp("", "pancake-print-chain-*")
 	if err != nil {
-		respond(500, "Couldn't create the PrintChain export.")
-		return
+		printChainError(w, r, 500, "Couldn't create the PrintChain file.")
+		return nil
 	}
-	defer os.Remove(file.Name())
-	defer file.Close()
-	if err := writePrintChain(r.Context(), file, sources, request.Repeats); err != nil {
-		respond(500, "Couldn't write the PrintChain export. Slice the plates again and retry.")
-		return
+	if err := writePrintChain(r.Context(), file, sources, repeats); err != nil {
+		file.Close()
+		os.Remove(file.Name())
+		printChainError(w, r, 500, "Couldn't write the PrintChain file. Slice the plates again and retry.")
+		return nil
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		respond(500, "Couldn't open the completed PrintChain export.")
-		return
+		file.Close()
+		os.Remove(file.Name())
+		printChainError(w, r, 500, "Couldn't open the completed PrintChain file.")
+		return nil
 	}
-	name := "PC_" + strings.TrimPrefix(jobs[0].DownloadName(), "PC_")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Cache-Control", "no-store")
-	io.Copy(w, file)
+	return file
 }

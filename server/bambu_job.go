@@ -31,6 +31,13 @@ type BambuSlicedMaterial struct {
 	Support  bool    `json:"support" xml:"used_for_support,attr"`
 }
 
+func sameFilamentSwitch(a, b *BambuJobMapping) bool {
+	if a.HasFilamentSwitch == nil || b.HasFilamentSwitch == nil {
+		return a.HasFilamentSwitch == b.HasFilamentSwitch
+	}
+	return *a.HasFilamentSwitch == *b.HasFilamentSwitch
+}
+
 func readBambuJobMapping(path string) (*BambuJobMapping, error) {
 	z, err := zip.OpenReader(path)
 	if err != nil {

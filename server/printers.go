@@ -372,6 +372,7 @@ type Transfer struct {
 	JobErrors []PrinterMessage `json:"job_errors,omitempty"`
 	Project   string           `json:"project,omitempty"`
 	Version   uint64           `json:"version,omitempty"`
+	Prints    int              `json:"prints,omitempty"`
 	Started   time.Time        `json:"started"`
 	Finished  *time.Time       `json:"finished,omitempty"`
 
@@ -595,16 +596,17 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Printer       string   `json:"printer"`
-		Start         *bool    `json:"start"`
-		Filename      string   `json:"filename"`
-		BedLeveling   *bool    `json:"bed_leveling"`
-		FlowCali      bool     `json:"flow_cali"`
-		Timelapse     bool     `json:"timelapse"`
-		VibrationCali *bool    `json:"vibration_cali"`
-		Override      []string `json:"override"`
+		Printer       string             `json:"printer"`
+		Start         *bool              `json:"start"`
+		Filename      string             `json:"filename"`
+		BedLeveling   *bool              `json:"bed_leveling"`
+		FlowCali      bool               `json:"flow_cali"`
+		Timelapse     bool               `json:"timelapse"`
+		VibrationCali *bool              `json:"vibration_cali"`
+		Override      []string           `json:"override"`
+		Chain         *printChainRequest `json:"chain"`
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
 	if err != nil {
 		fail(w, 413, "send_request_exceeds_kib")
 		return
@@ -643,14 +645,53 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "needs_export_job_produced", connectionKinds[p.Kind], want, j.Request.Output)
 		return
 	}
+	var chainJobs []*Job
+	if body.Chain != nil {
+		if !body.Chain.valid() || !body.Chain.TestedUnload || !slices.Contains(body.Chain.Jobs, j.ID) {
+			printChainError(w, r, 400, "Confirm that Auto unload has been tested on this printer and select 2 to 99 total prints from the current slice.")
+			return
+		}
+		chainJobs = s.printChainJobs(w, r, *body.Chain)
+		if chainJobs == nil {
+			return
+		}
+		seen := make(map[string]bool, len(chainJobs))
+		for _, job := range chainJobs {
+			if job.Request.Library == nil || job.Request.Library.Printer != p.Printer || seen[job.ID] {
+				printChainError(w, r, 400, "Use distinct plates sliced for this connected printer.")
+				return
+			}
+			seen[job.ID] = true
+		}
+		if len(filename)+3 <= 240 && !strings.HasPrefix(filename, "PC_") {
+			filename = "PC_" + filename
+		}
+	}
 	var amsMapping []int
 	var amsMapping2 []bambuTrayAddress
-	if p.Kind == "bambu-lan" && start {
-		sliced, err := readBambuJobMapping(j.OutputPath("gcode.3mf"))
+	var sliced *BambuJobMapping
+	if p.Kind == "bambu-lan" && (start || body.Chain != nil) {
+		sliced, err = readBambuJobMapping(j.OutputPath("gcode.3mf"))
 		if err != nil {
 			fail(w, 422, "couldnt_read_nozzle_assignment", err.Error())
 			return
 		}
+		for _, job := range chainJobs {
+			if job == j {
+				continue
+			}
+			other, err := readBambuJobMapping(job.OutputPath("gcode.3mf"))
+			if err != nil || !slices.Equal(j.Request.Library.Slots, job.Request.Library.Slots) ||
+				!slices.Equal(j.Request.Library.Filaments, job.Request.Library.Filaments) ||
+				!slices.Equal(sliced.Filaments, other.Filaments) || !slices.Equal(sliced.Volumes, other.Volumes) ||
+				!slices.Equal(j.submittedFilamentMap(), job.submittedFilamentMap()) ||
+				!slices.Equal(sliced.Materials, other.Materials) || !sameFilamentSwitch(sliced, other) {
+				printChainError(w, r, 409, "Every plate in a sequence must use the same filament slots, materials and nozzle assignments.")
+				return
+			}
+		}
+	}
+	if p.Kind == "bambu-lan" && start {
 		status, ok := s.sends.hub.watched(r.Context(), p.Printer, 15*time.Second, func(st PrinterStatus) bool {
 			return st.Online && st.Trays != nil || !st.Online && st.State != "connecting"
 		})
@@ -692,14 +733,32 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 		fail(w, 429, "too_many_print_uploads")
 		return
 	}
-	f, err := os.Open(j.OutputPath(j.Request.Output))
-	if err != nil {
-		fail(w, 404, "download_link_has_expired")
-		return
+	var f *os.File
+	temporary := ""
+	if body.Chain != nil {
+		f = buildPrintChain(w, r, chainJobs, body.Chain.Repeats)
+		if f == nil {
+			return
+		}
+		temporary = f.Name()
+	} else {
+		f, err = os.Open(j.OutputPath(j.Request.Output))
+		if err != nil {
+			fail(w, 404, "download_link_has_expired")
+			return
+		}
 	}
+	accepted := false
+	defer func() {
+		if !accepted {
+			f.Close()
+			if temporary != "" {
+				os.Remove(temporary)
+			}
+		}
+	}()
 	st, err := f.Stat()
 	if err != nil {
-		f.Close()
 		fail(w, 500, "couldnt_read_exported_print")
 		return
 	}
@@ -708,13 +767,11 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	if !m.holds(p) {
 		m.mu.Unlock()
-		f.Close()
 		fail(w, 409, "printers_connection_settings_were")
 		return
 	}
 	if m.busy[p.Printer] {
 		m.mu.Unlock()
-		f.Close()
 		fail(w, 409, "busy_receiving_another_file", p.Name)
 		return
 	}
@@ -722,17 +779,19 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 	if j.send != nil && j.send.active() {
 		j.mu.Unlock()
 		m.mu.Unlock()
-		f.Close()
 		fail(w, 409, "print_job_already_being")
 		return
 	}
 	card := p.Printer + "\x00" + filename
-	resend := m.cards[card] == j.ID
+	resend := temporary == "" && m.cards[card] == j.ID
 	delete(m.cards, card)
 	base, stopTimeout := context.WithTimeoutCause(context.Background(), sendTimeout, errors.New("Oops! That upload ran past 30 minutes and gave up."))
 	ctx, cancel := context.WithCancelCause(base)
 	t := &Transfer{ID: newSendID(), Job: j.ID, Printer: p.Printer, Name: p.Name, Kind: p.Kind, Start: start, Filename: filename, State: TransferUploading,
 		Total: st.Size(), Started: time.Now().UTC(), sent: &atomic.Int64{}, cancel: cancel}
+	if body.Chain != nil {
+		t.Prints = len(chainJobs) * body.Chain.Repeats
+	}
 	t.Project, t.Version = project, version
 	j.send = t
 	view := *t
@@ -747,7 +806,8 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 	for _, t := range amsMapping {
 		options.useAMS = options.useAMS || t >= 0
 	}
-	go s.runSend(ctx, stopTimeout, j, t, p, f, client, options, resend)
+	accepted = true
+	go s.runSend(ctx, stopTimeout, j, t, p, f, client, options, resend, temporary)
 	w.Header().Set("Location", "/api/jobs/"+j.ID+"/send")
 	writeJSON(w, 202, &view)
 }
@@ -789,7 +849,10 @@ type bambuOptions struct {
 	amsMapping2                                             []bambuTrayAddress
 }
 
-func (s *Server) runSend(ctx context.Context, stopTimeout context.CancelFunc, j *Job, t *Transfer, p *PrinterConfig, f *os.File, client string, options bambuOptions, resend bool) {
+func (s *Server) runSend(ctx context.Context, stopTimeout context.CancelFunc, j *Job, t *Transfer, p *PrinterConfig, f *os.File, client string, options bambuOptions, resend bool, temporary string) {
+	if temporary != "" {
+		defer os.Remove(temporary)
+	}
 	defer f.Close()
 	m := s.sends
 	began := time.Now()
@@ -799,6 +862,9 @@ func (s *Server) runSend(ctx context.Context, stopTimeout context.CancelFunc, j 
 	u := &upload{printer: p, filename: t.Filename, file: f, size: t.Total, start: t.Start, progress: t.sent,
 		starting: func() { j.mu.Lock(); t.to(TransferStarting); j.mu.Unlock(); m.hub.changed() },
 		stored: func() {
+			if temporary != "" {
+				return
+			}
 			m.mu.Lock()
 			m.cards[p.Printer+"\x00"+t.Filename] = j.ID
 			m.mu.Unlock()

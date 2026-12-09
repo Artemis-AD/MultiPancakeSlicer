@@ -242,6 +242,7 @@ export interface State {
   project: File | null;
   projectName: string | null;
   job: JobView;
+  slicedSequence: { generation: number; jobs: string[] } | null;
   noticeLog: NoticeEntry[];
   toast: string | null;
   toastSeq: number;
@@ -340,6 +341,7 @@ let state: State = {
   project: null,
   projectName: null,
   job: IDLE_JOB,
+  slicedSequence: null,
   noticeLog: [],
   toast: null,
   toastSeq: 0,

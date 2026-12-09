@@ -261,7 +261,7 @@ var failureTexts = map[string]failureText{
 	"selected_project_doesnt_define":       {Text: "The selected project doesn't define a printable bed area."},
 	"send_filament":                        {Text: "send {filament}"},
 	"send_profile_files_multipart":         {Text: "Send the profile files as multipart \"file\" parts."},
-	"send_request_exceeds_kib":             {Text: "send request exceeds 4 KiB"},
+	"send_request_exceeds_kib":             {Text: "send request exceeds 16 KiB"},
 	"server_couldnt_save_uploaded":         {Text: "Oops! The server couldn't save the uploaded file."},
 	"simplify_needs_simplify_ratio":        {Text: "simplify needs simplify_ratio in (0, 1], a positive simplify_triangles, or simplify_max_error in (0, 10]"},
 	"sliced_file_has_expired":              {Text: "Oops! That sliced file has expired. Please slice the plate again."},

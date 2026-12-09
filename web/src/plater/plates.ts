@@ -1,4 +1,4 @@
-import { IDLE_JOB, getState, markStale, newId, setState, subscribeStore, toast, type JobView, type PlateObject, type State } from '../state/store';
+import { IDLE_JOB, effectiveConfig, getState, markStale, newId, setState, subscribeStore, toast, type JobView, type PlateObject, type State } from '../state/store';
 import { documentGeneration, undoable } from '../state/history';
 import { bedArea, canExport, exportFilename, slice } from '../actions';
 import { arrange, nextFreeSpot } from './geometry';
@@ -184,10 +184,29 @@ const settled = (generation: number, index: number) => new Promise<void>((resolv
 
 let slicingAll = false;
 
+export function canSendCopies(s: State) {
+  if (s.api?.mock || s.job.calib || !canExport(s)) return false;
+  const end = effectiveConfig(s, 'machine').machine_end_gcode;
+  if (typeof end !== 'string') return false;
+  const markers = end.split(/\r?\n/).map((line) => line.trim())
+    .filter((line) => line === '; LETTERLOOP AUTO UNLOAD BEGIN' || line === '; LETTERLOOP AUTO UNLOAD END');
+  return markers.length === 2 && markers[0] === '; LETTERLOOP AUTO UNLOAD BEGIN' && markers[1] === '; LETTERLOOP AUTO UNLOAD END';
+}
+
+export function sendSequence(s: State) {
+  const { slicedSequence } = s;
+  if (!slicedSequence || slicedSequence.generation !== documentGeneration() || !canSendCopies(s)) return [];
+  const plates = chainPlates(s);
+  if (plates.length < 2 || plates.length > 99 || plates.length !== slicedSequence.jobs.length ||
+    plates.some((plate, i) => plate.job.id !== slicedSequence.jobs[i] || !canSendCopies(plate))) return [];
+  return plates.map((plate) => ({ index: plate.plateIndex, job: plate.job.id! }));
+}
+
 export async function sliceAll() {
   const start = getState(), generation = documentGeneration();
   if (slicingAll || busy(start) || start.projectPlates.length < 2) return;
   slicingAll = true;
+  setState({ slicedSequence: null });
   try {
     for (const { index } of currentPlates(start)) {
       const s = getState(), plate = asPlate(s, index);
@@ -200,7 +219,11 @@ export async function sliceAll() {
       if (documentGeneration() !== generation || result.plateIndex !== index || !canExport(result)) return;
     }
     const s = getState();
-    if (s.plateIndex !== start.plateIndex && asPlate(s, start.plateIndex)) setState(showPlate(s, start.plateIndex));
+    const plates = chainPlates(s);
+    if (documentGeneration() !== generation) return;
+    const slicedSequence = s.printer === start.printer && plates.length > 1 && plates.every(canSendCopies)
+      ? { generation, jobs: plates.map((plate) => plate.job.id!) } : null;
+    setState({ ...(s.plateIndex !== start.plateIndex && asPlate(s, start.plateIndex) ? showPlate(s, start.plateIndex) : {}), slicedSequence });
   } finally { slicingAll = false; }
 }
 
