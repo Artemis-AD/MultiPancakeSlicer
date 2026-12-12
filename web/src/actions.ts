@@ -155,8 +155,8 @@ export async function importFiles(files: FileList | File[], opts: { sourceUrl?: 
   const project = !!getState().project;
   for (const f of list) void Promise.all([import('./api/blobs'), import('./persist/session')])
     .then(([{ blobDigest }, { assignBlobKey }]) => blobDigest(f).then((sum) => assignBlobKey(f, `sha256-${sum}`))).catch(() => {});
-  const step = /\.(step|stp|drc)$/i;
-  list = list.filter((f) => /\.(stl|obj|3mf)$/i.test(f.name) || step.test(f.name) ||
+  const step = /\.(step|stp)$/i;
+  list = list.filter((f) => /\.(stl|obj|3mf|drc)$/i.test(f.name) || step.test(f.name) ||
     (toast('isnt_supported_3d_model', { name: f.name, value: ', STEP' }), false));
   const task = importing.begin('loading');
   const added: PlateObject[] = [];
