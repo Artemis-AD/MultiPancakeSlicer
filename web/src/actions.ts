@@ -560,6 +560,51 @@ export function cancelSlice() {
   setState({ job: { state: 'canceled', pct: 0, stage: '' } });
 }
 
+const stamp = (d: Date) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${[d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join('')}`;
+
+function templateBlock(text: string, lookup: (key: string, idx?: string) => string): string | null {
+  const tokens = text.match(/"[^"]*"|[a-z_][a-z_0-9]*(?:\[[a-z_0-9]+\])?|\d+(?:\.\d+)?|==|!=|\+/g) ?? [];
+  if (tokens.join('').replace(/\s/g, '') !== text.replace(/\s/g, '')) return null;
+  let i = 0;
+  const word = (w: string) => tokens[i] === w && ++i > 0;
+  const value = (): string | null => {
+    const t = tokens[i++];
+    if (t === undefined || ['if', 'then', 'else', 'elsif', 'endif', '+', '==', '!='].includes(t)) return null;
+    if (t.startsWith('"')) return t.slice(1, -1);
+    if (/^\d/.test(t)) return t;
+    const m = t.match(/^([a-z_][a-z_0-9]*)(?:\[([a-z_0-9]+)\])?$/)!;
+    return lookup(m[1], m[2]);
+  };
+  const sum = (): string | null => {
+    let out = value();
+    while (out !== null && word('+')) { const next = value(); out = next === null ? null : out + next; }
+    return out;
+  };
+  const test = (): boolean | null => {
+    const a = sum();
+    if (a === null) return null;
+    if (word('==')) { const b = sum(); return b === null ? null : a === b; }
+    if (word('!=')) { const b = sum(); return b === null ? null : a !== b; }
+    return a !== '' && a !== '0' && a !== 'false';
+  };
+  const branch = (): string | null => {
+    if (!word('if')) return sum();
+    let picked: string | null | undefined;
+    for (;;) {
+      const ok = test();
+      if (ok === null || !word('then')) return null;
+      const v = sum();
+      if (v === null) return null;
+      if (ok && picked === undefined) picked = v;
+      if (word('elsif')) continue;
+      if (word('else')) { const e = sum(); if (e === null) return null; if (picked === undefined) picked = e; }
+      return word('endif') ? picked ?? '' : null;
+    }
+  };
+  const out = branch();
+  return i === tokens.length ? out : null;
+}
+
 export function exportFilename(s = getState()): string {
   const base = s.job.calib ?? (s.projectName ?? s.project?.name ?? s.objects[0]?.name)?.replace(/\.(stl|obj|3mf|drc)$/i, '') ?? 'plate';
   const time = Number((s.job.status?.record as { text_summary?: Record<string, string> } | undefined)?.text_summary?.estimated_time_s);
@@ -567,6 +612,7 @@ export function exportFilename(s = getState()): string {
   const vars: Config = {
     ...effectiveConfig(s, 'machine'), ...effectiveConfig(s, 'filament'), ...effectiveConfig(s, 'process'),
     input_filename_base: base, initial_tool: firstTool, initial_extruder: firstTool,
+    plate_name: s.projectPlates.find((p) => p.index === s.plateIndex)?.name ?? '', plate_number: String(s.plateIndex).padStart(2, '0'), timestamp: stamp(new Date()),
     ...(Number.isFinite(time) ? { print_time: shortTime(time) } : {}),
   };
   let unknown = false;
@@ -574,10 +620,16 @@ export function exportFilename(s = getState()): string {
     const list = Array.isArray(v) ? v : typeof v === 'string' && v.includes(';') ? v.split(';') : [v];
     return list[Math.min(i, list.length - 1)];
   };
-  const name = String(vars.filename_format ?? '').replace(/[{[]([a-z_]+)(?:\[([a-z_0-9]+)\])?[}\]]/g, (_, key: string, idx?: string) => {
+  const lookup = (key: string, idx?: string) => {
     const v = idx === undefined ? vars[key] : at(vars[key], /^\d+$/.test(idx) ? Number(idx) : Number(vars[idx] ?? 0));
-    if (v === undefined || v === '') unknown = true;
-    return String(Array.isArray(v) ? v[0] : v);
+    if (v === undefined) unknown = true;
+    return String(Array.isArray(v) ? v[0] : v ?? '');
+  };
+  const name = String(vars.filename_format ?? '').replace(/\{([^{}]*)\}|\[([a-z_]+)(?:\[([a-z_0-9]+)\])?\]/g, (_, block?: string, key?: string, idx?: string) => {
+    if (block === undefined) { const v = lookup(key!, idx); if (!v) unknown = true; return v; }
+    const v = templateBlock(block, lookup);
+    if (v === null || /^[a-z_]+(\[[a-z_0-9]+\])?$/.test(block.trim()) && !v) unknown = true;
+    return v ?? '';
   });
   const stem = !name || unknown ? base : name.replace(/\.gcode$/i, '').replace(/[<>:/\\|?*"]/g, '_');
   return `${stem}.${outputKind(s)}`;
