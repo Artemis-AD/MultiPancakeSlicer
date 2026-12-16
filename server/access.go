@@ -100,7 +100,7 @@ func allowedHost(raw string, allowed []string) bool {
 			continue
 		}
 		if eh, ep, err := net.SplitHostPort(entry); err == nil {
-			if host == eh && port == ep {
+			if host == eh && (port == ep || port == "" && (ep == "80" || ep == "443")) {
 				return true
 			}
 			continue
