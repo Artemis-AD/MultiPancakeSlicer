@@ -472,7 +472,7 @@ func (sc *scene) title(label string) string {
 
 func bedPolygon(j *Job, fallback box) [][2]float64 {
 	var out [][2]float64
-	for _, pt := range strings.Split(gcodeConfig(j.OutputPath(j.Request.Output))["printable_area"], ",") {
+	for _, pt := range strings.Split(gcodeConfig(j.OutputPath("gcode"))["printable_area"], ",") {
 		x, y, ok := strings.Cut(strings.TrimSpace(pt), "x")
 		fx, ex := strconv.ParseFloat(x, 64)
 		fy, ey := strconv.ParseFloat(y, 64)
