@@ -57,11 +57,12 @@ export function acknowledgedProfileDraft(current:ProfileDraft,submitted:ProfileD
   }
   return {...current,values,baseline,origin};
 }
-export function ProfileEditor({type, name, draft, update, onBack, onClose, onSavedAs, onSavingChange, onRemove, onDuplicate, foldActions = false, renameRequest}: {type: PresetType; name: string; draft?: ProfileDraft; renameRequest?: {key: string; at: number}; update(key: string, draft: ProfileDraft | null): void; onBack(): void; onClose?(): void; onSavedAs?(key: string): void; onRemove(): void; onDuplicate?(): void; onSavingChange?(saving: boolean): void; foldActions?: boolean}) {
+export function ProfileEditor({type, name, draft, update: writeDraft, onBack, onClose, onSavedAs, onSavingChange, onRemove, onDuplicate, foldActions = false, renameRequest}: {type: PresetType; name: string; draft?: ProfileDraft; renameRequest?: {key: string; at: number}; update(key: string, draft: ProfileDraft | null, printer?: string): void; onBack(): void; onClose?(): void; onSavedAs?(key: string): void; onRemove(): void; onDuplicate?(): void; onSavingChange?(saving: boolean): void; foldActions?: boolean}) {
   const records = useStore(s => s.records);
   const ready=useStore(s=>s.profileLibraryLoad.state==='ready');
   const problem=useStore(s=>recordProblems(s,type,name,recordOf(s,type,name)?.name ?? '').join('\n') || undefined);
-  const ownerPrinter = useRef(draft?.printer ?? getState().printer).current;
+  const ownerPrinter = useStore((s) => s.printer);
+  const update = useCallback((key: string, next: ProfileDraft | null) => writeDraft(key, next, ownerPrinter), [writeDraft, ownerPrinter]);
   const selected = useStore((st) => type === 'machine' ? st.printer === name : type === 'process' ? st.process === name : slotFilaments(st).includes(name));
   useAskedValues(selected ? null : {type, id: name});
   const resolved = useStore((st) => resolvePreset(st, type, name));
@@ -160,9 +161,9 @@ export function ProfileEditor({type, name, draft, update, onBack, onClose, onSav
     if (!base) return null;
     const record = draftRecordOf(draft, source) as ProfileRecord & {scales?: ScaleRow[]; speedModel?: SpeedModel; preferredHeight?: number};
     const {revision: _revision, profiles: _profiles, objects: _objects, ...context} = base;
-    return {...context, profiles: [{type, id: name, ...(type !== 'machine' ? {printer: draft.printer || ownerPrinter} : {})}],
+    return {...context, profiles: [{type, id: name, ...(type !== 'machine' ? {printer: type === 'process' ? ownerPrinter : draft.printer || ownerPrinter} : {})}],
       drafts: {records: {[source.id]: {values: ownValues(type, record), ...(type === 'process' ? {scales: record.scales, speedModel: record.speedModel, preferredHeight: record.preferredHeight} : {})}}}};
-  }, [draft, source, libraryRevision, selectionInputs]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [draft, source, ownerPrinter, libraryRevision, selectionInputs]); // eslint-disable-line react-hooks/exhaustive-deps
   const draftJson = draftRequest && JSON.stringify(draftRequest);
   useEffect(() => { if (draftRequest) draftResolve.send({type: 'INPUT', request: draftRequest as ResolveRequest}); }, [draftJson]); // eslint-disable-line react-hooks/exhaustive-deps
   const draftAnswer = draftJson && JSON.stringify(draftState.context.answered) === draftJson ? draftState.context.answer?.profiles?.[0] : undefined;
@@ -242,13 +243,15 @@ export function ProfileEditor({type, name, draft, update, onBack, onClose, onSav
       await commitRecords([{kind: recordKind(type), record: next, ...(asNew === undefined && submitted.origin ? {base: submitted.origin} : {})}], {label: 'Save profile', apply: submitted.staged ? (state) => acknowledgeProfileSave(state, submitted.staged!, submitted.values) : undefined});
       if (asNew !== undefined) {
         update(key, null); setNewName(null); m.send({type: 'SAVED', request}); toast('saved_as', { value: asNew.trim() });
-        if (submitted.staged) requestPreset(type, submitted.staged.slot, next.id);
-        onSavedAs?.(next.id);
+        if (type !== 'process' || ownerPrinter === getState().printer) {
+          if (submitted.staged) requestPreset(type, submitted.staged.slot, next.id);
+          onSavedAs?.(next.id);
+        }
         return;
       }
       const origin = recordOf(getState(), type, name);
       if (!origin) throw new Error('This profile was removed while you were saving. Don\'t worry, your edits are still here!');
-      update(key, acknowledgedProfileDraft(latest.current, submitted, origin, submitted.values)); m.send({type: 'SAVED', request}); toast('saved_2', { profileName });
+      update(key, type === 'process' && ownerPrinter !== getState().printer ? null : acknowledgedProfileDraft(latest.current, submitted, origin, submitted.values)); m.send({type: 'SAVED', request}); toast('saved_2', { profileName });
     } catch (e) { discarded(e); m.send({type: 'FAIL', request, error: e instanceof Error ? e.message : String(e)}); }
   };
   const saveForPrinter = async () => {

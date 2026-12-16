@@ -1,5 +1,5 @@
 import { observePreference, preferenceText } from '../saved-preferences';
-import { emptyLibrary, type LibraryRecords } from '../profiles/records';
+import { emptyLibrary, type LibraryRecords, type PrinterRecord } from '../profiles/records';
 import { timeInteraction } from '../interaction-metrics';
 import { app } from '../flow/app';
 import { tools } from '../flow/tools';
@@ -206,7 +206,7 @@ export interface State {
   resolveAsks: import('../flow/resolved').ProfileAsk[];
   catalogReads: number;
   profileLibraryRevision: number;
-  projectProfileContexts: Record<string,{projectPresets:State['projectPresets'];profileSnapshots:ProjectProfileReferences|null;process:string;dirty:State['dirty']}>;
+  projectProfileContexts: Record<string, Pick<State, 'projectPresets' | 'profileSnapshots' | 'process' | 'processVariant' | 'dirty'>>;
   profileSnapshots: ProjectProfileReferences | null;
   profileRecoveries: ProfileRecovery[];
   printer: string;
@@ -427,9 +427,20 @@ export function selectPrinter(name: string) {
   if(!target || target.archived)throw new Error('Add this printer template to your library first so you can customize and use it.');
   setState(s=>{
     const key=profileKey(target),setup=planPrinterSwitch(s,key);
-    const next={...s,...setup,profileRecoveries:setup.recoveries,profileSnapshots:null,
-      dirty:{machine:{},process:s.dirty.process},job:markStale(s.job)};
-    return next;
+    if (s.printer === key) return {};
+    const contexts = { ...s.projectProfileContexts };
+    if (s.printer) {
+      const { projectPresets, profileSnapshots, process, processVariant, dirty } = s;
+      contexts[s.printer] = { projectPresets, profileSnapshots, process, processVariant, dirty: { machine: {}, process: dirty.process } };
+    }
+    const remembered = contexts[key];
+    const live = (id?: string) => !!id && s.records.processes.some((p) => p.id === id && !p.archived);
+    const context = remembered && (!remembered.process || live(remembered.process)) ? remembered : undefined;
+    const preferred = (target as PrinterRecord).process;
+    return { printer: setup.printer, filamentEdits: setup.filamentEdits, profileRecoveries: setup.recoveries,
+      ...(context ?? { process: live(preferred) ? preferred! : live(s.process) ? s.process : '', processVariant: null,
+        projectPresets: null, profileSnapshots: null, dirty: { machine: {}, process: {} } }),
+      projectProfileContexts: contexts, job: markStale(s.job) };
   });
   void import('../profiles/printer-setups').then(m=>m.saveSelectionStrip());
 }
