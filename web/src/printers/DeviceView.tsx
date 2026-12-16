@@ -160,8 +160,8 @@ function DevicePanel({ connection, model, cover, status, live, hidden }: { conne
   const readings = status?.online ? status : held.current;
   const stale = !status?.online && !!readings && readings !== status;
   const staleTag = stale ? <span className="status-text" data-tone="offline">Last known</span> : undefined;
-  const bambu = connection.kind === 'bambu-lan', elegoo = connection.kind === 'elegoolink' && !connection.limited_controls;
-  const temperaturesEditable = bambu || elegoo || ['moonraker', 'octoprint', 'duet'].includes(connection.kind);
+  const bambu = connection.kind === 'bambu-lan', elegoo = connection.kind === 'elegoolink' && !connection.limited_controls, creality = connection.kind === 'creality';
+  const temperaturesEditable = bambu || elegoo || creality || ['moonraker', 'octoprint', 'duet'].includes(connection.kind);
   const capabilities = printerCapabilities(model);
   const { lightLabel } = capabilities;
   const dual = (readings?.nozzle_temps?.length ?? 0) > 1;
@@ -171,7 +171,7 @@ function DevicePanel({ connection, model, cover, status, live, hidden }: { conne
     await controlPrinter(connection.printer, action);
   });
   const fans = bambu ? Object.entries(readings?.fans ?? {}).filter(([name]) => readings?.controls?.fans?.[name] && capabilities.fans.includes(name)).sort(([a], [b]) => ['part', 'auxiliary', 'chamber'].indexOf(a) - ['part', 'auxiliary', 'chamber'].indexOf(b)) : [];
-  const lightCtl = useDeviceControl(connection.printer, { control: 'light' }, (bambu || elegoo) && readings?.light != null ? Number(readings.light) : undefined);
+  const lightCtl = useDeviceControl(connection.printer, { control: 'light' }, (bambu || elegoo || creality) && readings?.light != null ? Number(readings.light) : undefined);
   const speedCtl = useDeviceControl(connection.printer, { control: 'speed' }, bambu ? readings?.speed_mode : undefined);
   const light = lightCtl.value === undefined ? undefined : lightCtl.value === 1, speed = speedCtl.value;
   const trays = readings?.trays ?? [];
