@@ -605,7 +605,7 @@ function templateBlock(text: string, lookup: (key: string, idx?: string) => stri
   return i === tokens.length ? out : null;
 }
 
-export function exportFilename(s = getState()): string {
+export function exportFilename(s = getState(), kind: 'gcode' | 'gcode.3mf' = outputKind(s)): string {
   const base = s.job.calib ?? (s.projectName ?? s.project?.name ?? s.objects[0]?.name)?.replace(/\.(stl|obj|3mf|drc)$/i, '') ?? 'plate';
   const time = Number((s.job.status?.record as { text_summary?: Record<string, string> } | undefined)?.text_summary?.estimated_time_s);
   const firstTool = Math.max(0, Math.min(...s.objects.map((o) => o.extruder - 1)));
@@ -632,7 +632,7 @@ export function exportFilename(s = getState()): string {
     return v ?? '';
   });
   const stem = !name || unknown ? base : name.replace(/\.gcode$/i, '').replace(/[<>:/\\|?*"]/g, '_');
-  return `${stem}.${outputKind(s)}`;
+  return `${stem}.${kind}`;
 }
 
 export function canExport(s = getState()): boolean {
@@ -660,14 +660,15 @@ function exportBlocked(s: State) {
   return s.job.state === 'done' ? toast('export_stale_slice') : toast('export_not_sliced');
 }
 
-export async function download() {
+export async function download(format?: 'gcode') {
   if (DEMO) return void toast('demo_no_engine');
   const s = getState();
   if (!s.api || !canExport(s) || !s.job.id) return void (s.api && exportBlocked(s));
+  const fmt = format === 'gcode' ? 'gcode' : undefined;
   const task = output.begin('exporting');
   let href: string;
   try {
-    const r = await fetch(s.api.downloadUrl(s.job.id), { signal: task.signal });
+    const r = await fetch(s.api.downloadUrl(s.job.id, fmt), { signal: task.signal });
     if (!r.ok) throw r.status === 409 ? await responseError(r) : new Error(`${r.status} ${r.statusText}`);
     href = URL.createObjectURL(await r.blob());
   } catch (e) {
@@ -683,7 +684,7 @@ export async function download() {
   }
   const a = document.createElement('a');
   a.href = href;
-  a.download = exportFilename();
+  a.download = exportFilename(s, fmt ?? outputKind(s));
   setState((st) => ({ job: { ...st.job, exported: a.download } }));
   document.body.appendChild(a);
   a.click();

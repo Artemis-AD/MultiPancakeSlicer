@@ -376,6 +376,14 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 		}
 		path, name = j.PiecePath(side), outputBase(j.Request)+"."+side+".stl"
 	}
+	if format := r.URL.Query().Get("format"); format != "" {
+		if format == "gcode" && (j.Request.Output == "gcode" || j.Request.Output == "gcode.3mf") && j.Request.MeshOp == "" && j.Request.Cut == "" {
+			path, name = j.OutputPath("gcode"), j.DownloadNameFor("gcode")
+		} else if format != j.Request.Output {
+			fail(w, 400, "output_must_gcode_gcode")
+			return
+		}
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
