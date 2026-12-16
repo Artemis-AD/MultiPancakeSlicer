@@ -1268,6 +1268,24 @@ void main() {
       }
       return best;
     };
+    const paintBand = (s: State, objectId: number, instanceId: number, z: number, prevZ?: number) => {
+      const object = s.objects.find((ob) => ob.id === objectId), inst = object?.instances.find((i) => i.id === instanceId);
+      if (!object || !inst) return null;
+      const box = instanceBox(object, inst), t = paintTool();
+      const lo = prevZ !== undefined ? Math.min(prevZ, z) : z;
+      const hi = prevZ !== undefined ? Math.max(prevZ, z) : z;
+      if (t.tool === 'height') return { box, z0: lo, z1: hi + t.height };
+      if (t.tool === 'layer') {
+        if (!canUseLayerBrush(s, object)) return null;
+        const p = layerParams(s, object), profile = layerProfileOf(s, object, p), bed = box.min.z;
+        const ranges = object.layerProfile ? undefined : object.ranges ?? [];
+        const b0 = layerBrushBand(p, profile, ranges, lo - bed, t.layers);
+        const b1 = hi === lo ? b0 : layerBrushBand(p, profile, ranges, hi - bed, t.layers);
+        if (!b0 && !b1) return null;
+        return { box, z0: bed + Math.min(b0?.z0 ?? Infinity, b1?.z0 ?? Infinity), z1: bed + Math.max(b0?.z1 ?? -Infinity, b1?.z1 ?? -Infinity) };
+      }
+      return null;
+    };
     const paintAt = (hit: PaintHit, view: THREE.Vector3) => {
       const s = getState();
       const target = paintTarget(s, stroke!.object, stroke!.volume);
@@ -1275,20 +1293,18 @@ void main() {
       const t = paintTool();
       const world = hit.object.matrixWorld;
       const allow = (stroke!.kind === 'support' && t.overhangsOnly && overhangFacets(target.geometry, new THREE.Matrix3().getNormalMatrix(world), t.highlight)) || undefined;
-      if (t.tool === 'layer') {
-        const object = s.objects.find((ob) => ob.id === stroke!.object), inst = object?.instances.find((i) => i.id === stroke!.instance);
-        if (stroke!.kind !== 'fuzzy' || !object || !inst || !canUseLayerBrush(s, object)) return;
-        const p = layerParams(s, object), profile = layerProfileOf(s, object, p), bed = instanceBox(object, inst).min.z;
+      if (t.tool === 'layer' || t.tool === 'height') {
         const hitZ = hit.local.clone().applyMatrix4(world).z;
-        const band = layerBrushBand(p, profile, object.layerProfile ? undefined : object.ranges ?? [], hitZ - bed, t.layers);
+        const band = paintBand(s, stroke!.object, stroke!.instance, hitZ, stroke!.world?.z);
         if (!band) return;
-        stroke!.paint = layerRange(target.geometry, stroke!.paint, world, bed + band.z0, bed + band.z1, stroke!.state);
+        stroke!.paint = t.tool === 'layer'
+          ? layerRange(target.geometry, stroke!.paint, world, band.z0, band.z1, stroke!.state, allow)
+          : heightRange(target.geometry, stroke!.paint, world, band.z0, band.z1, stroke!.state, allow);
       } else {
         stroke!.paint = t.tool === 'fill' && stroke!.kind === 'color' ? bucketFill(target.geometry, stroke!.paint, hit.tri, t.edges ? t.angle : -1, stroke!.state)
           : t.tool === 'fill' ? fillPaint(target.geometry, stroke!.paint, hit.tri, t.angle, stroke!.state, allow)
           : t.tool === 'gap' ? stroke!.paint
           : t.tool === 'triangle' ? paintTriangle(stroke!.paint, hit.tri, stroke!.state)
-          : t.tool === 'height' ? heightRange(target.geometry, stroke!.paint, hit.tri, world, hit.local.clone().applyMatrix4(world).z, t.height, stroke!.state)
           : brush(target.geometry, stroke!.paint, hit.tri, hit.local, t.radius / world.getMaxScaleOnAxis(), t.tool, view, stroke!.state, allow);
       }
       paintView.sync(s, { volume: stroke!.volume, paint: stroke!.paint });
@@ -1379,13 +1395,13 @@ void main() {
       const s = getState();
       if (!isPaint(s.gizmo) || (ev.button !== 0 && ev.button !== 2) || touches.size > 1) return;
       if (s.gizmo === 'color' && ev.button === 2) return;
-      const state = ev.button === 2 ? 2 : ev.shiftKey ? 0 : s.gizmo === 'color' ? paintTool().filament : 1;
+      const state = ev.button === 2 ? (s.gizmo === 'fuzzy' ? 0 : 2) : ev.shiftKey ? 0 : s.gizmo === 'color' ? paintTool().filament : 1;
       const hit = paintPick(ev);
       const id = hit?.object.userData as { object: number; instance: number } | undefined;
       if (!hit || !id) return;
       ev.stopImmediatePropagation();
       ev.preventDefault();
-      if (id.object !== s.selected?.object || s.gizmo === 'fuzzy' && state === 2 || paintTool().tool === 'gap') return;
+      if (id.object !== s.selected?.object || paintTool().tool === 'gap') return;
       const target = paintTarget(s, id.object, hit.volume)!;
       stroke = { object: id.object, instance: id.instance, volume: hit.volume, kind: s.gizmo, state, paint: paintOf(target, s.gizmo), pointer: ev.pointerId, at: { clientX: ev.clientX, clientY: ev.clientY }, world: null };
       controls.enabled = false;
@@ -1400,12 +1416,20 @@ void main() {
       const id = hit?.object.userData as { object: number; instance: number } | undefined;
       const onSelected = !!hit && id?.object === s.selected?.object && !!hit.local;
       if (onSelected && hit!.tri !== undefined) {
-        const mesh = hit!.object as THREE.Mesh, g = (paintTarget(s, id!.object, hit!.volume) ?? s.objects.find((ob) => ob.id === id!.object)!).geometry;
-        const idx = g.index, p = g.attributes.position;
-        const c = (k: number) => new THREE.Vector3().fromBufferAttribute(p, idx ? idx.getX(3 * hit!.tri! + k) : 3 * hit!.tri! + k).applyMatrix4(mesh.matrixWorld);
-        const a = c(0), b = c(1), d = c(2);
-        const normal = d.sub(b).cross(a.clone().sub(b)).normalize();
-        paintView.showCursor(hit!.local!.clone().applyMatrix4(mesh.matrixWorld), normal, ['circle', 'sphere'].includes(paintTool().tool) ? paintTool().radius : 0);
+        const mesh = hit!.object as THREE.Mesh;
+        const hitWorld = hit!.local!.clone().applyMatrix4(mesh.matrixWorld);
+        const t = paintTool();
+        if (t.tool === 'height' || t.tool === 'layer') {
+          const band = paintBand(s, id!.object, id!.instance, hitWorld.z);
+          paintView.showBand(band?.box ?? null, band?.z0 ?? 0, band?.z1 ?? 0);
+        } else {
+          const g = (paintTarget(s, id!.object, hit!.volume) ?? s.objects.find((ob) => ob.id === id!.object)!).geometry;
+          const idx = g.index, p = g.attributes.position;
+          const c = (k: number) => new THREE.Vector3().fromBufferAttribute(p, idx ? idx.getX(3 * hit!.tri! + k) : 3 * hit!.tri! + k).applyMatrix4(mesh.matrixWorld);
+          const a = c(0), b = c(1), d = c(2);
+          const normal = d.sub(b).cross(a.clone().sub(b)).normalize();
+          paintView.showCursor(hitWorld, normal, ['circle', 'sphere'].includes(t.tool) ? t.radius : 0);
+        }
       } else paintView.showCursor(null);
       if (stroke && ev.pointerId === stroke.pointer) {
         ev.stopImmediatePropagation();
