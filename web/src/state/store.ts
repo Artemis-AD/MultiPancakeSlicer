@@ -660,7 +660,7 @@ const sortVolumes = (vs: Volume[]) => vs.sort((a, b) => VOLUME_ORDER.indexOf(a.t
 
 export function changeVolumeType(objectId: number, volumeId: number, type: VolumeType) {
   undoable('Change part type', () => setState((s) => ({
-    objects: mapVolumes(s, objectId, (vs) => sortVolumes(vs.map((v) => (v.id === volumeId ? { ...v, type } : v)))),
+    objects: mapVolumes(s, objectId, (vs) => sortVolumes(vs.map((v) => (v.id === volumeId ? { ...v, type, extruder: type === 'part' || type === 'modifier' ? v.extruder : 0 } : v)))),
     job: markStale(s.job),
   })));
 }
