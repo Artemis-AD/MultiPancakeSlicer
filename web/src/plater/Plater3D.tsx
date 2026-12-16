@@ -30,7 +30,7 @@ import { subscribeTheme } from '../theme';
 import { pixelRatio, watchPixelRatio } from './pixelRatio';
 import { raycastBvh, type Bvh } from './bvh';
 import { disposePaintShading, drawn, instanceBox, instanceMatrix, outsideBed, paintShading, parsePoints, requestDisplay, volumeWorld } from './geometry';
-import { cutNormal, cutPoint, cutTarget, setCut } from './cut';
+import { cutCenter, cutNormal, cutPoint, cutTarget, setCut } from './cut';
 import { setSlant, slantAngles, slantNormal, slantPoint, slantTarget } from './slant';
 import { CONNECTOR, connectorAt, connectorWorld, planeRotation, planeUV, SECTORS } from './cutJoints';
 import { layOnFace, layOnFacePlanes, type LayOnFacePlane } from './transforms';
@@ -628,7 +628,10 @@ void main() {
         m.matrixWorldNeedsUpdate = true;
         ((m.material as THREE.MeshStandardMaterial).clippingPlanes![0]).setFromNormalAndCoplanarPoint(k === 0 ? n : n.clone().negate(), p);
       });
-      if (!cutDrag) cutProxy.position.copy(p);
+      if (!cutDrag) {
+        cutProxy.position.copy(p);
+        cutProxy.quaternion.copy(cutPlane.quaternion);
+      }
       const c = s.cut!;
       const key = JSON.stringify([c.connectors, c.selectedConnectors, c.z, c.rotX, c.rotY, c.mode]);
       if (key !== jointKey) {
@@ -858,7 +861,8 @@ void main() {
     tc.addEventListener('objectChange', () => {
       const s = getState();
       if (s.gizmo === 'cut' && s.cut) {
-        setState({ cut: { ...s.cut, z: cutProxy.position.z } });
+        const m = cutCenter(s);
+        if (m) setState({ cut: { ...s.cut, z: m.z + cutProxy.position.clone().sub(m).dot(cutNormal(s.cut)) } });
         return;
       }
       if (s.gizmo === 'slant' && s.slant) {
@@ -893,6 +897,7 @@ void main() {
     });
     const uniformFactor = (v: THREE.Vector3) => Math.max(0.01, [v.x, v.y, v.z].reduce((a, b) => Math.abs(b - 1) > Math.abs(a - 1) ? b : a, 1));
     const syncGizmo = (s: State) => {
+      tc.space = s.gizmo === 'cut' ? 'local' : 'world';
       if (s.gizmo !== 'rotate') rotateGizmo!.detach();
       if (s.gizmo !== 'slant') slantRings.detach();
       if (s.gizmo === 'slant') {
