@@ -80,6 +80,7 @@ var failureTexts = map[string]failureText{
 	"control_unconfirmed":                  {Text: "%s hasn't picked up %s yet—it's not showing up in its status.", Step: "Check the printer before trying again."},
 	"tray_contradicted":                    {Text: "%s reports this tray as %s %s, not %s %s.", Step: "Check the tray on the printer and try again."},
 	"tray_filament_invalid":                {Text: "%s"},
+	"printer_busy_unload":                  {Text: "%s is busy; stop or finish the print before unloading filament."},
 	"slot_identity":                        {Text: "%s"},
 	"slot_unassigned":                      {Text: "Filament %d's slot isn't loaded in a tray of %s.", Step: "Pick its tray on Device, then send again."},
 	"slot_tray_missing":                    {Text: "Filament %d's tray (%s) isn't reported by %s.", Step: "Check the AMS, or pick a loaded tray on Device."},

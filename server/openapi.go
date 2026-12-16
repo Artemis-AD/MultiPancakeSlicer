@@ -107,10 +107,15 @@ func apiOperations() []apiOperation {
 		{"post", "/printer-connections/{printer}/ams", "refreshAMS", nil, object{}, ""},
 		{"post", "/printer-connections/{printer}/files", "sendFile", nil, Transfer{}, "application/octet-stream"},
 		{"post", "/printer-connections/{printer}/tray", "setTray", struct {
-			Slot     string `json:"slot"`
-			Colour   string `json:"colour" doc:"Hex colour as #RRGGBB"`
-			Filament string `json:"filament"`
+			Slot          string `json:"slot"`
+			Colour        string `json:"colour" doc:"Hex colour as #RRGGBB"`
+			Filament      string `json:"filament,omitempty"`
+			Type          string `json:"type,omitempty"`
+			TrayInfoIdx   string `json:"tray_info_idx,omitempty"`
+			NozzleTempMin *int   `json:"nozzle_temp_min,omitempty"`
+			NozzleTempMax *int   `json:"nozzle_temp_max,omitempty"`
 		}{}, object{}, ""},
+		{"post", "/printer-connections/{printer}/unload", "unloadFilament", nil, object{}, ""},
 		{"get", "/printer-slots", "listPrinterSlots", nil, object{}, ""},
 		{"get", "/printer-slots/{printer}", "printerSlots", nil, object{}, ""},
 		{"put", "/printer-slots/{printer}/{slot}", "chooseSlotFilament", struct {
