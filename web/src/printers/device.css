@@ -43,6 +43,8 @@
 .device-row { display: grid; grid-template-columns: 104px minmax(0, 1fr); align-items: center; gap: var(--s-4); box-sizing: border-box; min-height: calc(var(--h-control) + 4px); padding-block: var(--s-1); }
 .device-row-label { color: var(--label); font: var(--t-body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .device-row-value { display: flex; align-items: center; gap: var(--s-3); min-width: 0; font: var(--t-body); }
+.device-stale .device-row-value { opacity: .55; }
+.device-stale > .device-card-head { margin-bottom: var(--s-2); }
 .device-row-actual { flex: none; color: var(--ink); font-variant-numeric: tabular-nums; min-width: 7ch; text-align: right; }
 .device-row-to { flex: none; margin-left: var(--s-2); color: var(--ink-3); font: var(--t-small); }
 .device-fan > .orca-range { flex: 1; min-width: 0; }
