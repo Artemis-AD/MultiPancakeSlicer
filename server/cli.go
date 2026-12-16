@@ -685,6 +685,13 @@ func (c *client) send(id, printer string, start bool) error {
 	if printer == "" {
 		return usage("send needs a saved printer ID")
 	}
+	conn, err := c.connection(printer)
+	if err != nil {
+		return err
+	}
+	if conn != nil {
+		printer = conn.Printer
+	}
 	path := "/api/v1/slices/" + url.PathEscape(id) + "/send"
 	var transfer Transfer
 	if _, err := c.do("POST", path, map[string]any{"printer": printer, "start": start}, nil, &transfer); err != nil {
