@@ -265,6 +265,7 @@ export function PreviewView() {
     };
   });
   useEffect(() => setDrop((old) => old?.jobId === job.id ? old : null), [job.id]);
+  useEffect(() => setEventMenu(null), [data]);
   useEffect(() => {
     const src = dropped ? { key: `file:${dropped.name}:${dropped.size}`, file: dropped } : source();
     if (!src) {
