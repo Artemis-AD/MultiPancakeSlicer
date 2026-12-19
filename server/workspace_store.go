@@ -1030,6 +1030,8 @@ func (st *workspaceStore) putAsset(w http.ResponseWriter, r *http.Request) {
 			workspaceFailure(w, 409, "asset_conflict", "Heads up — this asset key already holds different bytes. Keep the original key and use a new one for the edited asset!", "reimport_asset", 0)
 			return
 		}
+		now := time.Now()
+		os.Chtimes(path, now, now)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		workspaceFailure(w, 503, "asset_unavailable", "Oops! Couldn't check the existing asset.", "retry_storage", 0)
 		return
@@ -1072,6 +1074,71 @@ func (st *workspaceStore) getAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.ServeContent(w, r, "model", stat.ModTime(), f)
+}
+
+func (st *workspaceStore) sweepAssets(grace time.Duration) {
+	dir := filepath.Join(st.root, "assets")
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	keep := map[string]bool{}
+	var collect func(any)
+	collect = func(v any) {
+		switch x := v.(type) {
+		case string:
+			keep[workspaceDigest(x)] = true
+		case []any:
+			for _, item := range x {
+				collect(item)
+			}
+		case map[string]any:
+			for key, item := range x {
+				keep[workspaceDigest(key)] = true
+				collect(item)
+			}
+		}
+	}
+	err = filepath.WalkDir(st.root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() && path == dir {
+			return filepath.SkipDir
+		}
+		if entry.IsDir() || filepath.Ext(path) != ".json" {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		collect(v)
+		return nil
+	})
+	if err != nil {
+		log.Printf("asset sweep skipped: %v", err)
+		return
+	}
+	removed := 0
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() || keep[entry.Name()] || time.Since(info.ModTime()) < grace {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err == nil {
+			removed++
+		}
+	}
+	if removed > 0 {
+		log.Printf("asset sweep: removed %d unreferenced assets", removed)
+	}
 }
 
 func workspaceHasReference(d *workspaceData, id string) bool {
