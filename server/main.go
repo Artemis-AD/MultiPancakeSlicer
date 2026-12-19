@@ -184,6 +184,9 @@ func startService(cfg *Config) (*JobManager, *resolve.Catalog, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if cfg.BearerToken != "" && len(strings.TrimSpace(cfg.BearerToken)) < 20 {
+		log.Printf("WARNING: ORCA_WEB_BEARER_TOKEN is shorter than 20 characters; use a long random value")
+	}
 	if len(cfg.TrustedProxies) > 0 && cfg.BearerToken == "" && !tokens.required() {
 		log.Printf("WARNING: trusted proxies are set without an access token; anyone the proxy lets through can use this service")
 	}

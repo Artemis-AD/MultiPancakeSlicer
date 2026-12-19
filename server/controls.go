@@ -410,8 +410,16 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		}
 		if scope := routeScope(r); scope != "" && s.tokens.required() {
 			recorder.private = true
+			bearer := strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if bearer && s.tokens.throttled(s.clientIP(r)) {
+				fail(w, 429, "access_token_throttled")
+				return
+			}
 			token := s.tokens.identify(r)
 			if token == nil {
+				if bearer {
+					s.tokens.authFailed(s.clientIP(r))
+				}
 				w.Header().Set("WWW-Authenticate", "Bearer")
 				fail(w, 401, "access_token_required")
 				return
