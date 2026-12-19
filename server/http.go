@@ -87,7 +87,7 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 	go func() {
 		for wait := time.Minute; ; wait = 6 * time.Hour {
 			time.Sleep(wait)
-			workspace.sweepAssets(24 * time.Hour)
+			workspace.sweepAssets(7 * 24 * time.Hour)
 		}
 	}()
 	s.versionRoutes(mux)
