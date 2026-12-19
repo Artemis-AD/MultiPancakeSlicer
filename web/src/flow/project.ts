@@ -279,6 +279,7 @@ function publish(type: 'saved' | 'deleted', id: string) {
 function remote(message: { type?: string; id?: string; sender?: string }) {
   if (!message || typeof message !== 'object' || message.sender === sender || !message.id) return;
   refreshList();
+  if (message.type === 'saved') removed.delete(message.id);
   if (message.id !== project.get().context.id) return;
   if (message.type === 'deleted') {
     removed.add(message.id); epoch++; opening++;
