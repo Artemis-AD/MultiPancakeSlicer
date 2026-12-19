@@ -1262,7 +1262,9 @@ bool compute_deform_slice(const PrintObject &object, DeformSlice &out, std::stri
     HeadEnvelope body = head;
     if (morph)
         body.boxes.erase(std::remove_if(body.boxes.begin(), body.boxes.end(), [](const HeadBox &b) { return b.nozzle; }), body.boxes.end());
-    const double reach = object.has_support() || shared_plate || planar_beside ? head_band_height(head) :
+    const bool   per_layer = morph && field->level_per_layer();
+    const double reach = per_layer                                             ? Inf :
+                         object.has_support() || shared_plate || planar_beside ? head_band_height(head) :
                          morph && field->whole_levels()                        ? Inf :
                                                                                  deform_band_height(body, slope, inflation);
     double       cap   = multi_material_patch_height(object, head, ocfg.nonplanar_max_patch_height.value);
@@ -1279,7 +1281,8 @@ bool compute_deform_slice(const PrintObject &object, DeformSlice &out, std::stri
         ExtrusionEntitiesPtr paths(curved[k].begin(), curved[k].end());
         ExtrusionPathConformal *last_piece = nullptr;
         ConformalPatch         *last_patch = nullptr;
-        cut_into_bands(paths, pitch, tolerance, [&](int b, ExtrusionPathConformal *whole) {
+        cut_into_bands(paths, pitch, tolerance, [&](int band, ExtrusionPathConformal *whole) {
+            const int b = per_layer ? int(k) : band;
             cut_at_events(whole, cuts, [&](int slab, ExtrusionPathConformal *piece) {
                 const ExtrusionRole role = piece->role();
                 if (morph && (role == erTopSolidInfill || role == erExternalPerimeter) && last_piece != nullptr &&
@@ -1334,10 +1337,11 @@ bool compute_deform_slice(const PrintObject &object, DeformSlice &out, std::stri
         }
         patch.kind         = PatchKind::Volume;
         patch.band         = b;
+        patch.host_level   = per_layer;
         patch.region_id    = 0;
         patch.shells       = int(patch.shell_paths.size());
         patch.shell_height = h;
-        const double top   = (b + 1) * pitch + tolerance;
+        const double top   = per_layer ? sliced.layers()[size_t(b)]->print_z + raft : (b + 1) * pitch + tolerance;
         const auto   it    = std::upper_bound(layer_z.begin(), layer_z.end(), top + EPSILON);
         patch.host_layer   = event_host(cuts, slab, layer_z, it == layer_z.begin() ? 0 : size_t(it - layer_z.begin()) - 1);
         const coord_t dz   = coord_t(scale_(layer_z[patch.host_layer]));

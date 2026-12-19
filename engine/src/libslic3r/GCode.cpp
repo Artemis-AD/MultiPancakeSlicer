@@ -3257,7 +3257,7 @@ static std::vector<int> get_imex_active_tools(const Print& print)
 
 static bool whole_part_patch(const Nonplanar::ConformalPatch &patch)
 {
-    return patch.kind == Nonplanar::PatchKind::Volume || patch.kind == Nonplanar::PatchKind::Field;
+    return (patch.kind == Nonplanar::PatchKind::Volume && !patch.host_level) || patch.kind == Nonplanar::PatchKind::Field;
 }
 
 static double level_top(const ExtrusionEntityCollection &level)
