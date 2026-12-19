@@ -208,8 +208,11 @@ func rewriteProject(path string, match func(name string) bool, edit func(data []
 			break
 		}
 		var data []byte
-		data, err = io.ReadAll(io.LimitReader(r, 256<<20))
+		data, err = io.ReadAll(io.LimitReader(r, 256<<20+1))
 		r.Close()
+		if err == nil && len(data) > 256<<20 {
+			err = fmt.Errorf("%s is larger than 256 MiB", f.Name)
+		}
 		if err != nil {
 			break
 		}
