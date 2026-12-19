@@ -361,7 +361,7 @@ export function PreviewView() {
     setVis: (v: Partial<Visibility>, shells?: boolean) => setUi((u) => ({ ...u, vis: { ...u.vis, ...v }, shells: shells ?? u.shells })),
   };
 
-  useEffect(() => { setVisibleToolpaths(data?.done ? { data, layers } : null); }, [data, data?.done, layers]);
+  useEffect(() => { setVisibleToolpaths(data?.done ? { data, layers: [lo, hi] } : null); }, [data, data?.done, lo, hi]);
   useEffect(() => () => setVisibleToolpaths(null), []);
   useEffect(() => { oneBackup.current = null; }, [layerCount]);
   const toggleOneLayer = () => {
