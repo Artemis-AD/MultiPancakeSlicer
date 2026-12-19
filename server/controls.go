@@ -134,7 +134,7 @@ func (m *JobManager) quotaLocked() error {
 	var total int64
 	sizes := map[string]int64{}
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || !jobIDPattern.MatchString(entry.Name()) {
 			continue
 		}
 		size, err := directoryBytes(filepath.Join(m.cfg.JobRoot, entry.Name()))
