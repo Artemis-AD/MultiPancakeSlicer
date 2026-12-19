@@ -48,6 +48,7 @@ export class PreviewData {
   lod: Uint32Array[] = [];
   lodBlocks: number[] = [];
   lodCount = 0;
+  chunkEnds: number[] = [];
 
   roleTime = new Float64Array(ROLE_COUNT);
   roleFilament = new Float64Array(ROLE_COUNT);
@@ -115,6 +116,7 @@ export class PreviewData {
     this.gcode.set(c.gcode, s);
     this.layer.set(c.layer, s);
     this.loaded = s + c.count;
+    this.chunkEnds.push(this.loaded);
     for (let i = 0; i < lodBlocks.length; ++i) this.lodBlocks.push(this.lodCount + lodBlocks[i]);
     this.lod.push(lod);
     this.lodCount += lod.length / 2;
