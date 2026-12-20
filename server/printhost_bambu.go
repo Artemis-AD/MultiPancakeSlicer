@@ -961,21 +961,25 @@ func monitorBambu(ctx context.Context, p *PrinterConfig, secret string, publish 
 	}
 	state := map[string]any{}
 	last := time.Now()
+	lastPing := last
 	for {
-		conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 		if time.Since(last) >= 65*time.Second {
 			return errors.New("lost touch with the printer—it stopped sending status updates")
 		}
+		if time.Since(lastPing) >= 20*time.Second {
+			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := mqttWrite(conn, 0xC0, nil); err != nil {
+				return netError(err, "the printer (MQTT port 8883)")
+			}
+			lastPing = time.Now()
+		}
+		conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 		kind, body, err := mqttRead(r)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			if os.IsTimeout(err) && time.Since(last) < 65*time.Second {
-				conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if err := mqttWrite(conn, 0xC0, nil); err != nil {
-					return netError(err, "the printer (MQTT port 8883)")
-				}
 				continue
 			}
 			return netError(err, "the printer (MQTT port 8883)")
