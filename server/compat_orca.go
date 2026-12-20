@@ -70,11 +70,11 @@ func (s *Server) compatHandler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		var token *Token
 		if first, tail, ok := compatTokenSegment(rest); ok {
-			if s.tokens.required() && s.tokens.throttled(s.clientIP(r)) {
-				compatError(w, 429, "Too many wrong slice tokens", "Wait a few minutes, then try again.")
-				return
-			}
 			if token = s.tokens.bySecret(first); token == nil && s.tokens.required() {
+				if s.tokens.throttled(s.clientIP(r)) {
+					compatError(w, 429, "Too many wrong slice tokens", "Wait a few minutes, then try again.")
+					return
+				}
 				s.tokens.authFailed(s.clientIP(r))
 			}
 			rest = tail

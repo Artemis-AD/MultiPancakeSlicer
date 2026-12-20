@@ -248,10 +248,6 @@ func (s *Server) saveAccess(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	client := s.clientIP(r)
-	if s.tokens.throttled(client) {
-		fail(w, 429, "access_token_throttled")
-		return
-	}
 	s.tokens.mu.Lock()
 	err := s.tokens.loadLocked()
 	var token *Token
@@ -264,6 +260,10 @@ func (s *Server) saveAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if token == nil {
+		if s.tokens.throttled(client) {
+			fail(w, 429, "access_token_throttled")
+			return
+		}
 		s.tokens.authFailed(client)
 		fail(w, 401, "access_token_wrong")
 		return
