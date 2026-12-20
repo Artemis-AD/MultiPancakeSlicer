@@ -1048,7 +1048,13 @@ func (st *workspaceStore) putAsset(w http.ResponseWriter, r *http.Request) {
 }
 func (st *workspaceStore) getAsset(w http.ResponseWriter, r *http.Request) {
 	path := st.assetPath(r.PathValue("key"))
+	st.mu.Lock()
 	f, err := os.Open(path)
+	if err == nil {
+		now := time.Now()
+		os.Chtimes(path, now, now)
+	}
+	st.mu.Unlock()
 	if err != nil {
 		workspaceFailure(w, 404, "asset_missing", "Oops, the original model asset is missing.", "reimport_asset", 0)
 		return
