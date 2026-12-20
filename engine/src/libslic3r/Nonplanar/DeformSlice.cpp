@@ -877,9 +877,20 @@ indexed_triangle_set deform_mesh(const indexed_triangle_set &mesh, const LayerFi
         if (!any)
             break;
     }
+    std::vector<float> facing(its.vertices.size(), -1.f);
+    for (const stl_triangle_vertex_indices &f : its.indices) {
+        const stl_vertex &a = its.vertices[size_t(f[0])];
+        const Vec3f       n = (its.vertices[size_t(f[1])] - a).cross(its.vertices[size_t(f[2])] - a);
+        if (const float length = n.norm(); length > 0.f)
+            for (int k = 0; k < 3; ++k)
+                facing[size_t(f[k])] = std::max(facing[size_t(f[k])], n.z() / length);
+    }
     tbb::parallel_for(tbb::blocked_range<size_t>(0, its.vertices.size()), [&](const tbb::blocked_range<size_t> &range) {
-        for (size_t i = range.begin(); i < range.end(); ++i)
-            its.vertices[i].z() = float(field.phi(its.vertices[i].cast<double>()));
+        for (size_t i = range.begin(); i < range.end(); ++i) {
+            const Vec3d                 p   = its.vertices[i].cast<double>();
+            const std::optional<double> top = field.top_level(p, facing[i]);
+            its.vertices[i].z() = float(top ? *top : field.phi(p));
+        }
     });
     return its;
 }

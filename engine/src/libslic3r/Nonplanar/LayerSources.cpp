@@ -464,6 +464,7 @@ struct MorphPatch
     double level = 0., begin = 0., end = 0., depth = 0.;
     bool flat = false;
     bool blocked = false;
+    bool followed = false;
 };
 
 class SmoothMorphField final : public LayerField
@@ -488,11 +489,35 @@ public:
     bool   whole_levels() const override { return m_whole_levels; }
     bool   level_per_layer() const override { return m_level_per_layer; }
     void   print_level_per_layer() { m_level_per_layer = true; }
+    void   keep_tops(std::vector<MorphPatch> tops, double height) { m_tops = std::move(tops); m_height = height; }
+    std::optional<double> top_level(const Vec3d &p, double facing) const override
+    {
+        if (p.z() <= m_base || facing < 1. / std::sqrt(1. + m_slope * m_slope) - 1e-4)
+            return std::nullopt;
+        const double          level = this->phi(p);
+        std::optional<double> out;
+        double                nearest = 2. * m_height;
+        for (const MorphPatch &top : m_tops) {
+            if (!top.followed || std::abs(top.level - level) >= nearest)
+                continue;
+            const HeightField &T = top.top;
+            const Vec2d        q = (p.head<2>() - T.node(0, 0)) / T.pitch();
+            const int          x = std::clamp(int(std::lround(q.x())), 0, T.nx() - 1), y = std::clamp(int(std::lround(q.y())), 0, T.ny() - 1);
+            const size_t       n = size_t(y) * T.nx() + x;
+            if (top.away[n] > 1.5 * T.pitch() || std::abs(double(T.data()[n]) - p.z()) > T.pitch() * m_slope + 0.5 * m_height)
+                continue;
+            nearest = std::abs(top.level - level);
+            out     = top.level;
+        }
+        return out;
+    }
 private:
     StackLayerField m_field;
     double m_base, m_offset, m_slope;
     bool   m_whole_levels;
     bool   m_level_per_layer = false;
+    std::vector<MorphPatch> m_tops;
+    double m_height = 0.;
 };
 
 std::vector<float> distance_to(const std::vector<char> &from, int nx, int ny, double pitch)
@@ -797,6 +822,9 @@ std::vector<MorphPatch> morph_patches(const indexed_triangle_set &mesh, const He
         double deficit = 0.;
         for (size_t n = 0; n < targets.size(); ++n)
             if (targets[n] >= 0) deficit = std::max(deficit, double(core.data()[n] - p.top.data()[n]));
+        p.followed = !p.blocked && deficit < 0.5 * P.h;
+        for (size_t n = 0; n < targets.size(); ++n)
+            p.followed = p.followed && (!foot[n] || targets[n] >= 0);
         BOOST_LOG_TRIVIAL(debug) << "Smooth morph patch: top " << high << ", followed down to " << c << ", targets lowered at most "
                                  << deficit << " mm";
         double highest_fit = -Inf;
@@ -998,7 +1026,9 @@ std::unique_ptr<SmoothMorphField> morph_field(const PrintObject &object, const i
     BOOST_LOG_TRIVIAL(info) << "Smooth morph " << object.model_object()->name << ": " << patches.size()
                             << " local top patches, " << nk << " field levels, head " << head.id
                             << ", shell slope cap " << Geometry::rad2deg(std::atan(cap)) << " deg";
-    return std::make_unique<SmoothMorphField>(std::move(field), P.z0, offset, cap, whole_levels);
+    auto out = std::make_unique<SmoothMorphField>(std::move(field), P.z0, offset, cap, whole_levels);
+    out->keep_tops(std::move(patches), P.h);
+    return out;
 }
 
 }
