@@ -30,8 +30,11 @@ jobs:
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           PR: ${{ github.event.pull_request.number }}
+          UPSTREAM: https://github.com/ZimengXiong/PancakeSlicer
         run: |
           image=ghcr.io/${GITHUB_REPOSITORY,,}
+          git fetch --no-tags --filter=tree:0 "$UPSTREAM" 'refs/tags/v*:refs/tags/v*' \
+            || echo "::warning::Could not fetch release tags from $UPSTREAM; versioning from this repository's tags only"
           version=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null || echo v0.0.0)
           tags="$image:sha-${GITHUB_SHA::7}"
           case "$GITHUB_REF" in
@@ -41,6 +44,7 @@ jobs:
             refs/heads/*) tags="$tags $image:$(tr -c 'a-zA-Z0-9._\n-' - <<<"$GITHUB_REF_NAME")" ;;
           esac
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "Version: ${version#v}"
           echo "Image tags: $tags"
 
   image:
