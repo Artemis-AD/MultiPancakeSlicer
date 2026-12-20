@@ -57,18 +57,17 @@ export function Row({ label, values, onCommit, names, action }: { label: string;
 
 type Picked = { o: PlateObject; i: Instance };
 const pickedOf = (objects: PlateObject[], sel: Selected | null): Picked[] => !sel?.all ? []
-  : objects.filter((o) => !o.project?.placeholder).flatMap((o) => o.instances.filter((i) => isSelected(sel, o.id, i.id)).map((i) => ({ o, i })));
+  : objects.filter((o) => !o.project?.placeholder && o.instances.some((i) => isSelected(sel, o.id, i.id))).flatMap((o) => o.instances.map((i) => ({ o, i })));
 const boxOf = (items: Picked[]) => items.reduce((b, { o, i }) => b.union(instanceBox(o, i)), new THREE.Box3());
 
 function scalePicked(items: Picked[], factor: number) {
   if (!items.length || !(factor > 0) || Math.abs(factor - 1) < 1e-9) return;
   const centre = boxOf(items).getCenter(new THREE.Vector3());
-  const objects = new Set(items.map(({ o }) => o.id)), instances = new Set(items.map(({ o, i }) => `${o.id}:${i.id}`));
+  const objects = new Set(items.map(({ o }) => o.id));
   undoable('Scale', () => setState((s) => ({
     objects: s.objects.map((o) => !objects.has(o.id) ? o : {
       ...o, scale: o.scale.map((v) => v * factor) as [number, number, number],
-      instances: o.instances.map((i) => !instances.has(`${o.id}:${i.id}`) ? i
-        : { ...i, x: centre.x + (i.x - centre.x) * factor, y: centre.y + (i.y - centre.y) * factor, ...(i.z ? { z: i.z * factor } : {}) }),
+      instances: o.instances.map((i) => ({ ...i, x: centre.x + (i.x - centre.x) * factor, y: centre.y + (i.y - centre.y) * factor, ...(i.z ? { z: i.z * factor } : {}) })),
     }),
     job: markStale(s.job),
   })));
