@@ -87,7 +87,8 @@ export function createServiceDocument<D extends ServiceDocument>(path: string, m
         const captured = operation, { serial: _serial, ...body } = captured;
         await beforeWrite(captured.document);
         let ack: { revision: number } | null;
-        try { ack = await serviceJson<{revision:number}>(path, { ...jsonWrite(method, body), keepalive }, false, owner); }
+        const request = jsonWrite(method, body), send = (init: RequestInit) => serviceJson<{revision:number}>(path, init, false, owner);
+        try { ack = await (keepalive ? send({ ...request, keepalive }).catch((error: unknown) => { if (!(error instanceof TypeError)) throw error; return send(request); }) : send(request)); }
         catch (error) {
           if ((error as { code?: string }).code !== 'revision_conflict') throw error;
           const carried = error as { revision?: number; document?: D };
