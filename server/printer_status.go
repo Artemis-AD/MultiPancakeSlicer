@@ -280,6 +280,8 @@ func (h *statusHub) run(ctx context.Context, mon *monitor) {
 				err = monitorBambu(ctx, p, secret, publish, func(r bambuHeard) { h.heard(mon, r) })
 			case "flashforge":
 				err = pollFlashforge(ctx, p, publish, mon.poke)
+			case "creality":
+				err = pollCreality(ctx, p, publish, mon.poke)
 			default:
 				err = pollHost(ctx, p, secret, publish, mon.poke)
 			}

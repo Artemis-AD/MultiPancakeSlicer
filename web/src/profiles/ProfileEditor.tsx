@@ -45,6 +45,7 @@ import { DynamicBadge } from '../components/DynamicBadge';
 import { Sep, joinParts } from '../separator';
 import { slotFilaments } from './slots';
 import { randomId } from '../random-id';
+import { openLibrary, openSlideOutEditor } from '../navigation';
 const ConnectionEditor = preloadable(() => import('../printers/ConnectionEditor').then(m => ({default: m.ConnectionEditor})));
 const SWAP_KEYS: ReadonlySet<string> = new Set(['manual_filament_change']);
 export interface ProfileDraft { speedModel?: SpeedModel | null; speedOverrides?: Config; scales?: ScaleRow[];  printOverrides?: Config;  cleared?: string[];  locked?: string[]; values: Config; baseline: Config; origin: import("./view").ProfileRecord | undefined; printer: string;staged?:ProfileSave}
@@ -58,7 +59,7 @@ export function acknowledgedProfileDraft(current:ProfileDraft,submitted:ProfileD
   }
   return {...current,values,baseline,origin};
 }
-export function ProfileEditor({type, name, draft, update: writeDraft, onBack, onClose, onSavedAs, onSavingChange, onRemove, onDuplicate, foldActions = false, renameRequest}: {type: PresetType; name: string; draft?: ProfileDraft; renameRequest?: {key: string; at: number}; update(key: string, draft: ProfileDraft | null, printer?: string): void; onBack(): void; onClose?(): void; onSavedAs?(key: string): void; onRemove(): void; onDuplicate?(): void; onSavingChange?(saving: boolean): void; foldActions?: boolean}) {
+export function ProfileEditor({type, name, draft, initialAux, update: writeDraft, onBack, onClose, onSavedAs, onSavingChange, onRemove, onDuplicate, foldActions = false, renameRequest}: {type: PresetType; name: string; draft?: ProfileDraft; initialAux?: string; renameRequest?: {key: string; at: number}; update(key: string, draft: ProfileDraft | null, printer?: string): void; onBack(): void; onClose?(): void; onSavedAs?(key: string): void; onRemove(): void; onDuplicate?(): void; onSavingChange?(saving: boolean): void; foldActions?: boolean}) {
   const records = useStore(s => s.records);
   const ready=useStore(s=>s.profileLibraryLoad.state==='ready');
   const problem=useStore(s=>recordProblems(s,type,name,recordOf(s,type,name)?.name ?? '').join('\n') || undefined);
@@ -154,6 +155,10 @@ export function ProfileEditor({type, name, draft, update: writeDraft, onBack, on
   const printer = useStore((st) => findProfile(st, 'machine', st.printer));
   const fromPrinter = type === 'process' ? (printer as {printOverrides?: Config} | undefined)?.printOverrides ?? {} : {};
   const printerName = printer?.name ?? '';
+  const editPrinterBase = printer ? () => {
+    if (getState().tab === 'library') openLibrary('machine', {name: printer.id, edit: true, aux: 'Print overrides'});
+    else openSlideOutEditor('machine', printer.id, undefined, 'Print overrides');
+  } : undefined;
   const draftResolve = useMemo(() => createResolvedSnapshot(), [key]);
   const draftState = useMachine(draftResolve);
   const libraryRevision = useStore((st) => st.records.revision), selectionInputs = useStore((st) => st.resolved.answeredFor);
@@ -334,8 +339,8 @@ export function ProfileEditor({type, name, draft, update: writeDraft, onBack, on
       <button type="button" className="btn-ghost" onClick={() => {update(key, null); m.send({type: 'DISCARD'});}}>Discard my edits</button></span></div>}
     <fieldset ref={fieldsRef} className="pf-editor-fields" disabled={saving} aria-busy={saving}><SettingsTab type={type} hidePreset editor={editor} readOnly={savingGcodeSet}
       machineGcodeControls={type === 'machine' && source && <MachineGcodeSets key={source.id} printer={source as PrinterRecord} config={values} dirty={dirty} disabled={saving || !ready} onPending={setSavingGcodeSet} />}
-      auxiliary={!source ? undefined : type === 'process' ? (dynamic ? {label: '✦ Dynamic', modified: scalesDirty || speedDirty, content: <DynamicTab config={shown} speedModel={speedModel} speeds={speedResolution.details} nozzleSpeeds={speedResolution.nozzles?.map((n) => ({ label: `${extruderLabel(n.extruder, speedNozzleCount, speedVendor === 'BBL')} ${n.diameter} mm`, speeds: n.speeds }))} missingReference={speedResolution.missingReference} slowerNote={mixedFlow} onSpeedModel={setSpeedModel} onUseMultiplier={useMultiplier} rows={scales} nozzle={nozzle} height={height} minHeight={minHeight} maxHeight={maxHeight} readOnly={saving} onChange={setScales} fromPrinter={{name: printerName, values: fromPrinter, printer: printer as PrinterRecord | undefined}}/>} : undefined) : type === 'filament' ? {label:'Printers',initial:scopeSnap.context.returned,content:<FilamentPrinters filament={name} dirty={dirty}/>}
-      : [{label: 'Print overrides', modified: overridesDirty, content: <PrintOverrides value={overrides} defaults={overrideDefaults} printer={source as PrinterRecord | undefined} readOnly={saving} onChange={setOverrides}/>}, ...(connections ? [{label:'Connection',content:<Suspense fallback={null}><ConnectionEditor printer={source.id} name={profileName}/></Suspense>}] : [])]}/></fieldset>
+      auxiliary={!source ? undefined : type === 'process' ? (dynamic ? {label: '✦ Dynamic', modified: scalesDirty || speedDirty, content: <DynamicTab config={shown} speedModel={speedModel} speeds={speedResolution.details} nozzleSpeeds={speedResolution.nozzles?.map((n) => ({ label: `${extruderLabel(n.extruder, speedNozzleCount, speedVendor === 'BBL')} ${n.diameter} mm`, speeds: n.speeds }))} missingReference={speedResolution.missingReference} slowerNote={mixedFlow} onSpeedModel={setSpeedModel} onUseMultiplier={useMultiplier} onEditPrinter={editPrinterBase} rows={scales} nozzle={nozzle} height={height} minHeight={minHeight} maxHeight={maxHeight} readOnly={saving} onChange={setScales} fromPrinter={{name: printerName, values: fromPrinter, printer: printer as PrinterRecord | undefined}}/>} : undefined) : type === 'filament' ? {label:'Printers',initial:scopeSnap.context.returned,content:<FilamentPrinters filament={name} dirty={dirty}/>}
+      : [{label: 'Print overrides', initial: initialAux === 'Print overrides', modified: overridesDirty, content: <PrintOverrides value={overrides} defaults={overrideDefaults} printer={source as PrinterRecord | undefined} readOnly={saving} onChange={setOverrides}/>}, ...(connections ? [{label:'Connection',content:<Suspense fallback={null}><ConnectionEditor printer={source.id} name={profileName}/></Suspense>}] : [])]}/></fieldset>
   </DetailPane>;
 }
 

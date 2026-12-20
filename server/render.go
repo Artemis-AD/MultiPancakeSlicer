@@ -105,8 +105,18 @@ func (c *canvas) line(x0, y0, x1, y1, w float64, col color.RGBA) {
 	dx, dy := x1-x0, y1-y0
 	l2 := dx*dx + dy*dy
 	for py := py0; py <= py1; py++ {
-		for px := px0; px <= px1; px++ {
-			fx, fy := float64(px)+0.5, float64(py)+0.5
+		fy, lo, hi := float64(py)+0.5, 0.0, 1.0
+		if dy != 0 {
+			ta, tb := (fy-reach-y0)/dy, (fy+reach-y0)/dy
+			lo, hi = math.Max(math.Min(ta, tb), 0), math.Min(math.Max(ta, tb), 1)
+			if lo > hi {
+				continue
+			}
+		}
+		xa, xb := x0+dx*lo, x0+dx*hi
+		qx0, qx1 := max(px0, int(math.Floor(math.Min(xa, xb)-reach))), min(px1, int(math.Ceil(math.Max(xa, xb)+reach)))
+		for px := qx0; px <= qx1; px++ {
+			fx := float64(px) + 0.5
 			t := 0.0
 			if l2 > 0 {
 				t = math.Min(math.Max(((fx-x0)*dx+(fy-y0)*dy)/l2, 0), 1)
@@ -472,7 +482,7 @@ func (sc *scene) title(label string) string {
 
 func bedPolygon(j *Job, fallback box) [][2]float64 {
 	var out [][2]float64
-	for _, pt := range strings.Split(gcodeConfig(j.OutputPath(j.Request.Output))["printable_area"], ",") {
+	for _, pt := range strings.Split(gcodeConfig(j.OutputPath("gcode"))["printable_area"], ",") {
 		x, y, ok := strings.Cut(strings.TrimSpace(pt), "x")
 		fx, ex := strconv.ParseFloat(x, 64)
 		fy, ey := strconv.ParseFloat(y, 64)

@@ -12,19 +12,111 @@ import (
 	"strings"
 )
 
-func sameOrigin(r *http.Request) bool {
+func defaultSchemePort(scheme string) string {
+	switch strings.ToLower(scheme) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
+	}
+}
+
+func sameHostPort(scheme, originHost, reqHost string) bool {
+	oh, op := splitHost(originHost)
+	rh, rp := splitHost(reqHost)
+	if oh == "" || oh != rh {
+		return false
+	}
+	def := defaultSchemePort(scheme)
+	if op == "" {
+		op = def
+	}
+	if rp == "" {
+		rp = def
+	}
+	return op == rp
+}
+
+func parseOriginURL(origin string) (*url.URL, bool) {
+	if origin == "" {
+		return nil, false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return nil, false
+	}
+	return u, true
+}
+
+func originHostForAllowed(u *url.URL) string {
+	h, p := splitHost(u.Host)
+	if h == "" {
+		return ""
+	}
+	if p == "" {
+		p = defaultSchemePort(u.Scheme)
+	}
+	if p != "" {
+		return net.JoinHostPort(h, p)
+	}
+	return h
+}
+
+func originAllowed(origin string, allowed []string) bool {
+	if len(allowed) == 0 {
+		return false
+	}
+	u, ok := parseOriginURL(origin)
+	if !ok {
+		return false
+	}
+	return allowedHost(originHostForAllowed(u), allowed)
+}
+
+func (s *Server) sameOrigin(r *http.Request) bool {
+	return sameOrigin(r, s.cfg.AllowedHosts)
+}
+
+func sameOrigin(r *http.Request, allowed []string) bool {
+	origin := r.Header.Get("Origin")
 	switch r.Header.Get("Sec-Fetch-Site") {
 	case "same-origin", "none":
 		return true
 	case "":
+		if origin == "" {
+			return true
+		}
+		u, ok := parseOriginURL(origin)
+		if !ok {
+			return false
+		}
+		return sameHostPort(u.Scheme, u.Host, r.Host) || allowedHost(originHostForAllowed(u), allowed)
 	default:
+		return originAllowed(origin, allowed)
+	}
+}
+
+func (s *Server) applyCORS(w http.ResponseWriter, r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if !originAllowed(origin, s.cfg.AllowedHosts) {
 		return false
 	}
-	if origin := r.Header.Get("Origin"); origin != "" {
-		u, err := url.Parse(origin)
-		return err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host)
+	w.Header().Add("Vary", "Origin")
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	w.Header().Set("Access-Control-Allow-Credentials", "true")
+	if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
+		w.Header().Add("Vary", "Access-Control-Request-Method")
+		w.Header().Add("Vary", "Access-Control-Request-Headers")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
+		if reqHeaders := r.Header.Get("Access-Control-Request-Headers"); reqHeaders != "" {
+			w.Header().Set("Access-Control-Allow-Headers", reqHeaders)
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return true
 	}
-	return true
+	return false
 }
 
 func splitHost(raw string) (string, string) {
@@ -100,7 +192,7 @@ func allowedHost(raw string, allowed []string) bool {
 			continue
 		}
 		if eh, ep, err := net.SplitHostPort(entry); err == nil {
-			if host == eh && port == ep {
+			if host == eh && (port == ep || (port == "" && (ep == "80" || ep == "443"))) {
 				return true
 			}
 			continue
@@ -278,7 +370,7 @@ func routeScope(r *http.Request) string {
 		id, action, ok := strings.Cut(strings.TrimPrefix(path, "/api/printer-connections/"), "/")
 		if ok && id != "" {
 			switch action {
-			case "control", "device", "tray", "ams", "files":
+			case "control", "device", "tray", "unload", "ams", "files":
 				return "print"
 			}
 		}

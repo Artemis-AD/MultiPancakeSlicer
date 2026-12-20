@@ -283,6 +283,25 @@ func mcpText(v any) mcpCallResult {
 	return mcpCallResult{Content: []mcpContent{{Type: "text", Text: text}}}
 }
 
+func deviceValue(v any) (int, bool) {
+	switch x := v.(type) {
+	case float64:
+		return int(x), x == float64(int(x))
+	case bool:
+		return map[bool]int{true: 1}[x], true
+	case string:
+		switch strings.ToLower(strings.TrimSpace(x)) {
+		case "on", "true":
+			return 1, true
+		case "off", "false":
+			return 0, true
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(x))
+		return n, err == nil
+	}
+	return 0, false
+}
+
 func mcpErr(msg string) mcpCallResult {
 	return mcpCallResult{Content: []mcpContent{{Type: "text", Text: msg}}, IsError: true}
 }
@@ -796,11 +815,15 @@ func (m *mcpServer) callTool(name string, rawArgs json.RawMessage) mcpCallResult
 		if err := json.Unmarshal(rawArgs, &in); err != nil || in.Printer == "" || in.Target == "" {
 			return mcpErr("printer, target, and value are required")
 		}
+		value, ok := deviceValue(in.Value)
+		if !ok {
+			return mcpErr("value must be a whole number, on/off, or true/false")
+		}
 		id, err := m.resolvePrinterID(c, in.Printer)
 		if err != nil {
 			return mcpErr(err.Error())
 		}
-		body := map[string]any{"target": in.Target, "value": in.Value}
+		body := map[string]any{"control": in.Target, "value": value}
 		if in.Fan != "" {
 			body["fan"] = in.Fan
 		}

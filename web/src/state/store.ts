@@ -130,10 +130,10 @@ export interface HeadInfo {
 }
 
 export type PresetUx = { kind: 'export' } | { kind: 'import' };
-export interface LibraryTarget { type: PresetType; name?: string; edit?: boolean; add?: boolean; compare?: string;
+export interface LibraryTarget { type: PresetType; name?: string; edit?: boolean; add?: boolean; compare?: string; aux?: string;
   stage?: import('../profiles/project-draft').ProfileSave; at: number }
 
-export interface SlideOutTarget { type: PresetType; key: string; setting?: string; at: number }
+export interface SlideOutTarget { type: PresetType; key: string; setting?: string; aux?: string; at: number }
 export type MainTab = 'projects' | 'prepare' | 'preview' | 'device' | 'library';
 export type CalibMenu = 'temperature' | 'max-flowrate' | 'pressure-advance' | 'flow-ratio' | 'retraction' | 'cornering' | 'input-shaping-freq' | 'input-shaping-damp' | 'vfa' | 'nonplanar';
 export type Gizmo = 'none' | 'move' | 'rotate' | 'scale' | 'flatten' | 'cut' | 'slant' | 'measure' | 'layers' | 'brimears' | 'boolean' | 'text' | 'svg' | PaintKind;
@@ -662,7 +662,7 @@ const sortVolumes = (vs: Volume[]) => vs.sort((a, b) => VOLUME_ORDER.indexOf(a.t
 
 export function changeVolumeType(objectId: number, volumeId: number, type: VolumeType) {
   undoable('Change part type', () => setState((s) => ({
-    objects: mapVolumes(s, objectId, (vs) => sortVolumes(vs.map((v) => (v.id === volumeId ? { ...v, type } : v)))),
+    objects: mapVolumes(s, objectId, (vs) => sortVolumes(vs.map((v) => (v.id === volumeId ? { ...v, type, extruder: type === 'part' || type === 'modifier' ? v.extruder : 0 } : v)))),
     job: markStale(s.job),
   })));
 }

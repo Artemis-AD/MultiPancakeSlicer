@@ -746,7 +746,7 @@ func buildInspect(j *Job, st *moveStream, a *analysis) *SliceInspect {
 	if !math.IsInf(a.minLayerTime, 1) {
 		env.MinLayerTime = r2(a.minLayerTime)
 	}
-	config := gcodeConfig(j.OutputPath(j.Request.Output))
+	config := gcodeConfig(j.OutputPath("gcode"))
 	if sum.LayerHeight == 0 {
 		if v := configNumber(config, "layer_height", 0); v != nil {
 			sum.LayerHeight = *v

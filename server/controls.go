@@ -401,7 +401,10 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			fail(w, http.StatusMisdirectedRequest, "host_not_allowed")
 			return
 		}
-		if r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS" && !sameOrigin(r) {
+		if s.applyCORS(w, r) {
+			return
+		}
+		if r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS" && !s.sameOrigin(r) {
 			fail(w, 403, "cross_site_request")
 			return
 		}
