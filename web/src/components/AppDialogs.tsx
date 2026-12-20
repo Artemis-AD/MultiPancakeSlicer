@@ -3,11 +3,12 @@ import { Dropdown } from './Dropdown';
 import { preloadable } from '../preloadable';
 import { Check } from './Check';
 import { Suspense, useEffect, useState, useSyncExternalStore } from 'react';
-import { markStale, setState, useStore } from '../state/store';
+import { markStale, setState, toast, useStore } from '../state/store';
 import { setThemePref, subscribeTheme, themePref, type ThemePref } from '../theme';
 import { cameraPrefsSnapshot, setCameraPrefs, subscribeCamera, type CameraPrefs } from '../camera';
 import { InfoTip } from './InfoTip';
 import { appUrl } from '../app-url';
+import { copyToClipboard } from '../clipboard';
 import { serverUsesAccessTokens } from '../api/client';
 import { Modal, ModalBody, ModalFooter, ModalTitle } from './Modal';
 
@@ -76,10 +77,12 @@ function Preferences() {
         },
       },
     }, null, 2);
-    navigator.clipboard.writeText(config).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    }).catch(() => {});
+    if (!copyToClipboard(config)) {
+      toast('browser_blocked_clipboard_access');
+      return;
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
   };
 
   return (
