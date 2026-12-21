@@ -9,6 +9,7 @@ export const SHORT_LABELS: Record<string, string> = {
   only_one_wall_first_layer: 'One wall, 1st layer',
   nonplanar_flow_mod: 'Flow modulation',
   nonplanar_wave: 'Waves', nonplanar_wave_wavelength: 'Wavelength',
+  nonplanar_grain_scale: 'Size', nonplanar_grain_strength: 'Strength', nonplanar_grain_seed: 'Seed',
   zaa_enabled: 'Z contouring', zaa_minimize_perimeter_height: 'Wall height angle', zaa_dont_alternate_fill_direction: 'Keep fill direction',
   nonplanar_sublayer_walls: 'Half-height walls',
   nonplanar_ignore_duct: 'Ignore cooling duct', nonplanar_curved_max_angle: 'Max surface angle', nonplanar_collision_check: 'Clearance check',
