@@ -120,11 +120,6 @@ const libraryFile = "library.json"
 
 
 
-func (l *libraryStore) stored(e *libraryEnvelope) *resolve.Library {
-	lib, _ := l.catalog.ReadLibrary(e.Document)
-	return lib
-}
-
 func (s *Server) libraryDocument() (*resolve.Library, error) {
 	l := s.library
 	l.mu.Lock()
@@ -1053,7 +1048,17 @@ func (s *Server) libraryRoutes(mux *http.ServeMux) {
 			libraryFailure(w, 409, "revision_conflict", "The library changed elsewhere — reload it and reapply your change.", "reload", revision)
 			return
 		}
-		previous := l.stored(e)
+		previous, err := l.catalog.ReadLibrary(e.Document)
+		if err != nil {
+			var schema int
+			json.Unmarshal(e.Document["schema"], &schema)
+			if schema > librarySchema {
+				libraryFailure(w, 409, "library_newer", "Heads up — this library was saved by a newer PancakeSlicer, so we left it untouched. Update PancakeSlicer to edit it!", "update", revision)
+			} else {
+				libraryFailure(w, 409, "library_unreadable", "Oops! Couldn't read the stored library, so we left it untouched: "+err.Error(), "restore_backup", revision)
+			}
+			return
+		}
 		if previous != nil {
 			if dropped := droppedProfiles(previous, in.Document); len(dropped) > 0 {
 				owner, profile := slotUser(in.Document, dropped)
