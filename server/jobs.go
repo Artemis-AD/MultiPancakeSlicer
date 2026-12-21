@@ -765,7 +765,11 @@ func (m *JobManager) toolArgs(j *Job) []string {
 		return append(args, flag, filepath.Join(in, r.Files[0]))
 	}
 	if r.Cut != "" {
-		args = append(args, "--cut-only", r.Cut, "--cut-keep", r.CutKeep, "-o", j.OutputPath("stl"))
+		output := "stl"
+		if r.Output == "3mf" {
+			output = "3mf"
+		}
+		args = append(args, "--cut-only", r.Cut, "--cut-keep", r.CutKeep, "-o", j.OutputPath(output))
 		if r.CutPlaceLower {
 			args = append(args, "--cut-place-lower")
 		}
@@ -962,6 +966,20 @@ func (m *JobManager) run(ctx context.Context, j *Job) {
 				if e1 == nil && e2 == nil && e3 == nil && validPiece(f[1]) && !math.IsNaN(volume) && !math.IsInf(volume, 0) {
 					pieces = append(pieces, map[string]any{"side": f[1], "triangles": triangles, "open_edges": open, "volume_mm3": volume})
 				}
+			} else if j.Request.Cut != "" && len(f) == 14 && f[0] == "cut_frame" {
+				frame := make([]float64, 12)
+				for i := range frame {
+					value, err := strconv.ParseFloat(f[i+2], 64)
+					if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+						return
+					}
+					frame[i] = value
+				}
+				for _, p := range pieces {
+					if p["side"] == f[1] {
+						p["frame"] = frame
+					}
+				}
 			}
 		})
 	}()
@@ -1006,7 +1024,11 @@ func (m *JobManager) run(ctx context.Context, j *Job) {
 	if j.Request.Cut != "" {
 		raw, recordErr = json.Marshal(map[string]any{"pieces": pieces})
 		for _, p := range pieces {
-			if _, err := os.Stat(j.PiecePath(p["side"].(string))); err != nil {
+			path := j.PiecePath(p["side"].(string))
+			if j.Request.Output == "3mf" {
+				path = j.OutputPath("3mf")
+			}
+			if _, err := os.Stat(path); err != nil {
 				recordErr = errors.New("missing cut piece " + p["side"].(string))
 			}
 		}

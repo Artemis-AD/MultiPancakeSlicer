@@ -702,8 +702,8 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 		fail(w, 400, "mesh_operation_takes_v", want)
 		return nil
 	}
-	if req.Cut != "" && (req.Output != "gcode" || req.Plate || len(req.Files) != 1 || !strings.EqualFold(filepath.Ext(req.Files[0]), ".stl")) {
-		fail(w, 400, "cut_requires_one_stl")
+	if req.Cut != "" && (req.Output != "gcode" && req.Output != "3mf" || req.Plate || len(req.Files) != 1 || !allSTL(req.Files) && !strings.EqualFold(filepath.Ext(req.Files[0]), ".3mf")) {
+		fail(w, 400, "cut_requires_one_model")
 		return nil
 	}
 	if (req.Arrange || req.WipeTower) && (!req.Plate || req.Output != "gcode") {

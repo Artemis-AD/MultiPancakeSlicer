@@ -148,7 +148,7 @@ var failureTexts = map[string]failureText{
 	"couldnt_set_upload_timeout":           {Text: "Couldn't set an upload timeout on the server."},
 	"cut_jobs_download_needs":              {Text: "a cut job's download needs piece=upper, lower or dowel-N"},
 	"cut_needs_plane_z":                    {Text: "cut needs a plane Z or X,Y,Z,NX,NY,NZ with a nonzero normal and cut_keep upper, lower or both"},
-	"cut_requires_one_stl":                 {Text: "cut requires one STL without plate JSON or project output"},
+	"cut_requires_one_model":               {Text: "cut requires one STL or 3MF without plate JSON, with STL pieces or 3mf output"},
 	"didnt_receive_video_frame":            {Text: "Didn't receive a video frame from the camera—check your access code and make sure LAN Liveview is enabled on the printer."},
 	"digests_must_lowercase_hex":           {Text: "digests must be lowercase hex SHA-256"},
 	"download_link_has_expired":            {Text: "That download link has expired—please slice or export again."},

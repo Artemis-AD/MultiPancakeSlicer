@@ -378,7 +378,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	if j.Request.MeshOp != "" {
 		path, name = j.OutputPath(meshExt(j.Request)), outputBase(j.Request)+"."+meshExt(j.Request)
 	}
-	if j.Request.Cut != "" {
+	if j.Request.Cut != "" && j.Request.Output != "3mf" {
 		side := r.URL.Query().Get("piece")
 		if !validPiece(side) {
 			fail(w, 400, "cut_jobs_download_needs")
