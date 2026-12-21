@@ -766,7 +766,7 @@ func (s *Server) retryJob(w http.ResponseWriter, r *http.Request) {
 		problem.write(w)
 		return
 	}
-	if problem := s.validateJobMethods(j, req, presets); problem != nil {
+	if problem := s.validateJobMethods(r.Context(), j, req, presets); problem != nil {
 		s.jobs.releaseUpload(j)
 		os.RemoveAll(j.Dir)
 		writeJSON(w, 409, problem)
