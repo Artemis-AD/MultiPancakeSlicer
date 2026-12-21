@@ -159,10 +159,10 @@ func flashforgeBody(resp *http.Response) ([]byte, error) {
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fmt.Errorf("The printer returned HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("Oops, the printer sent back HTTP %d.", resp.StatusCode)
 	}
 	if json.Unmarshal(raw, &reply) != nil {
-		return nil, errors.New("The printer returned an unexpected response format.")
+		return nil, errors.New("Hmm, the printer sent back something we couldn't read.")
 	}
 	if reply.Code != 0 {
 		if strings.Contains(strings.ToLower(reply.Message), "access code") {
@@ -315,10 +315,10 @@ func flashforgeMappings(slots []flashforgeSlot, filaments []gcodeFilament, picks
 			}
 		}
 		if best == nil && pick != 0 {
-			return nil, fmt.Errorf("IFS slot %d needs %s loaded for filament %d. Load it or pick another slot, then send again.", pick, cmpOr(f.material, "filament"), f.tool+1)
+			return nil, fmt.Errorf("Heads up! IFS slot %d needs %s loaded for filament %d—pop a spool in or pick another slot, then send again.", pick, cmpOr(f.material, "filament"), f.tool+1)
 		}
 		if best == nil && picked {
-			return nil, fmt.Errorf("None of the printer's IFS slots has %s loaded for filament %d. Load it in the IFS, then send again.", cmpOr(f.material, "filament"), f.tool+1)
+			return nil, fmt.Errorf("Hmm, none of your IFS slots has %s loaded for filament %d. Load a spool in the IFS, then send again!", cmpOr(f.material, "filament"), f.tool+1)
 		}
 		if best == nil {
 			return nil, nil
@@ -354,7 +354,7 @@ func sendFlashforgeAPI(ctx context.Context, u *upload, name string) (string, err
 	if useIFS && (len(picks) > 0 || slices.ContainsFunc(slots, func(s flashforgeSlot) bool { return s.loaded })) {
 		filaments, err := gcodeFilaments(io.NewSectionReader(u.file, 0, u.size))
 		if len(picks) > 0 && (err != nil || len(filaments) == 0) {
-			return "", errors.New("Couldn't read which filaments this print uses, so the IFS slots can't be set. Slice the plate again, then send it.")
+			return "", errors.New("Oops! Couldn't tell which filaments this print uses, so we can't pick IFS slots yet. Slice the plate again and give it another send!")
 		}
 		mapped, err := flashforgeMappings(slots, filaments, picks)
 		if err != nil {

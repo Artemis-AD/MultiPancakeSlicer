@@ -193,7 +193,7 @@ func (c *Catalog) parseLibrary(doc map[string]json.RawMessage, stored *Library, 
 			return nil, errors.New("Every process needs a unique id, a name without an \"@\" suffix and a revision.")
 		}
 		if !validScope(p.Printers) {
-			return nil, fmt.Errorf("%s: printers lists at most 256 distinct printer ids", p.Name)
+			return nil, fmt.Errorf("%s: you can only pick up to 256 printers (no duplicates)", p.Name)
 		}
 		if p.Problem, err = problem(c.processProblem(p), p, stored.process(p.ID)); err != nil {
 			return nil, err
@@ -209,7 +209,7 @@ func (c *Catalog) parseLibrary(doc map[string]json.RawMessage, stored *Library, 
 			return nil, fmt.Errorf("%s: a filament needs a unique id, a name, a revision and a product", f.Name)
 		}
 		if !validScope(f.Printers) {
-			return nil, fmt.Errorf("%s: printers lists at most 256 distinct printer ids", f.Name)
+			return nil, fmt.Errorf("%s: you can only pick up to 256 printers (no duplicates)", f.Name)
 		}
 		if f.Problem, err = problem(c.filamentProblem(f), f, stored.filament(f.ID)); err != nil {
 			return nil, err

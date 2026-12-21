@@ -72,7 +72,7 @@ func (s *Server) compatHandler() http.Handler {
 		if first, tail, ok := compatTokenSegment(rest); ok {
 			if token = s.tokens.bySecret(first); token == nil && s.tokens.required() {
 				if s.tokens.throttled(s.clientIP(r)) {
-					compatError(w, 429, "Too many wrong slice tokens", "Wait a few minutes, then try again.")
+					compatError(w, 429, "Whoa, too many wrong slice tokens in a row!", "Give it a few minutes, then try again.")
 					return
 				}
 				s.tokens.authFailed(s.clientIP(r))

@@ -226,30 +226,30 @@ func (l *moonrakerLayout) apply(st *PrinterStatus, objects map[string]json.RawMe
 
 func moonrakerControlScript(st PrinterStatus, in bambuControlRequest) (string, error) {
 	if st.Controls == nil || in.Value == nil {
-		return "", fmt.Errorf("This printer doesn't report a settable %s.", in.Control)
+		return "", fmt.Errorf("Oops, this printer didn't tell us about a %s we can adjust.", in.Control)
 	}
 	value := *in.Value
 	switch in.Control {
 	case "chamber":
 		c := st.Controls.Chamber
 		if c == nil || c.script == nil {
-			return "", fmt.Errorf("This printer doesn't report a settable chamber heater.")
+			return "", fmt.Errorf("Hmm, this printer doesn't seem to have a chamber heater we can control.")
 		}
 		if value < c.Min || value > c.Max {
-			return "", fmt.Errorf("That chamber temperature is outside your printer's supported range.")
+			return "", fmt.Errorf("Whoa, %d °C is outside your printer's chamber heater range (%d–%d °C).", value, c.Min, c.Max)
 		}
 		return c.script(value), nil
 	case "fan":
 		c, ok := st.Controls.Fans[in.Fan]
 		if !ok || c.script == nil {
-			return "", fmt.Errorf("This printer doesn't report a settable fan named %q.", in.Fan)
+			return "", fmt.Errorf("Hmm, we couldn't find a controllable fan called %q on this printer.", in.Fan)
 		}
 		if value < c.Min || value > c.Max {
-			return "", fmt.Errorf("Fan speed must be between %d and %d%%.", c.Min, c.Max)
+			return "", fmt.Errorf("Oops, fan speed has to be between %d%% and %d%%.", c.Min, c.Max)
 		}
 		return c.script(value), nil
 	}
-	return "", fmt.Errorf("Unrecognized printer control.")
+	return "", fmt.Errorf("Oops, we don't know that printer control!")
 }
 
 func applyMoonrakerJob(st *PrinterStatus, s moonrakerStatus, metadata moonrakerMetadata) {

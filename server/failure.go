@@ -50,8 +50,8 @@ func fail(w http.ResponseWriter, status int, code string, args ...any) {
 }
 
 var failureTexts = map[string]failureText{
-	"flashforge_lan_credentials":           {Text: "Flashforge print options require the printer serial number and check code."},
-	"flashforge_ifs_slot":                  {Text: "IFS slots must be numbered 1 through 4."},
+	"flashforge_lan_credentials":           {Text: "Oops! Those Flashforge print options need a Flashforge printer with its serial number and check code set up."},
+	"flashforge_ifs_slot":                  {Text: "Oops! IFS slots only go from 1 to 4—pick one of those!"},
 	"scope_required":                       {Text: "That needs a token with the %s scope."},
 	"outside_build_plate":                  {Text: "%s sticks out past the edge of the plate (%s).", Step: "Move it fully onto the print bed, then slice again."},
 	"tray_not_sent":                        {Text: "The tray change wasn't sent: %s", Step: "Check the printer and its Connection settings, then retry."},
@@ -99,7 +99,7 @@ var failureTexts = map[string]failureText{
 	"send_timeout":                         {Text: "The printer didn't answer in time.", Step: "Check that the printer is on and on the same network, then retry."},
 	"access_token_required":                {Text: "Access token required."},
 	"access_token_wrong":                   {Text: "That access token isn't right.", Step: "Check the token your admin gave you, then save it again."},
-	"access_token_throttled":               {Text: "Too many wrong access tokens.", Step: "Wait a few minutes, then try again."},
+	"access_token_throttled":               {Text: "Whoa, too many wrong access tokens in a row!", Step: "Give it a few minutes, then try again."},
 	"host_not_allowed":                     {Text: "This service doesn't accept requests for that host name.", Step: "Open it through localhost or its IP address, or add the host to ORCA_WEB_ALLOWED_HOSTS (or your reverse proxy to ORCA_WEB_TRUSTED_PROXIES)."},
 	"first_token_local":                    {Text: "You can only create the first access token from this computer.", Step: "Run pancakeslicer token create on the server, open it through localhost, or set ORCA_WEB_BEARER_TOKEN and restart."},
 	"cross_site_request":                   {Text: "Changes from another website are blocked."},
@@ -124,7 +124,7 @@ var failureTexts = map[string]failureText{
 	"calibration_takes_no_files":           {Text: "a calibration takes no files, plate or project output"},
 	"camera_unavailable_check_camera":      {Text: "Camera unavailable—check your camera settings, access code, and LAN Liveview toggle on the printer."},
 	"checking_ams_too_frequently":          {Text: "Checking AMS too frequently—wait a few seconds and try again."},
-	"checking_cfs_too_frequently":          {Text: "Checking the CFS too frequently—wait a few seconds and try again."},
+	"checking_cfs_too_frequently":          {Text: "Easy there—we just checked the CFS! Give it a few seconds and try again."},
 	"controls_internal":                    {Text: "%s"},
 	"couldnt_compress_output_file":         {Text: "Couldn't compress the output file: %s"},
 	"couldnt_download_model_link":          {Text: "Oops! We couldn't download a model from that link. Make sure it's a public link and try again."},
@@ -225,7 +225,7 @@ var failureTexts = map[string]failureText{
 	"no_finished_g_code":                   {Text: "No finished G-code file was found for this job."},
 	"no_thumbnail_available_job":           {Text: "No thumbnail available for this job."},
 	"object_spacing_must_between":          {Text: "Object spacing must be between 0 and 100 mm."},
-	"only_ams_tray_reported":               {Text: "The printer isn't reporting that AMS slot or external spool right now, so its filament can't be saved there."},
+	"only_ams_tray_reported":               {Text: "Oops, the printer isn't reporting that AMS slot or external spool right now, so we can't save its filament there."},
 	"orient_requires_one_stl":              {Text: "orient requires one STL without plate JSON or project output"},
 	"output_must_gcode_gcode":              {Text: "output must be gcode, gcode.3mf or 3mf"},
 	"pick_filament_library":                {Text: "Pick a filament from your library!"},

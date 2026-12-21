@@ -51,7 +51,7 @@ export function createPrinterSend() {
   const follow = (jobId: string, target: string, id: string) => {
     const mine = epoch;
     let last = '', live = getState().printerConnections.live;
-    unfollow = subscribeStore(() => {
+    const observe = () => {
       if (mine !== epoch) return;
       const c = getState().printerConnections, t = c.transfers.find((x) => x.id === id);
       if (c.live && !live) void connect(jobId, target);
@@ -60,7 +60,9 @@ export function createPrinterSend() {
       last = JSON.stringify(t);
       machine.send({ type: 'STATUS', transfer: t });
       if (machine.get().value !== 'sending') { unfollow(); if (machine.get().value === 'sent') rememberRecovery({ send: undefined }); }
-    });
+    };
+    unfollow = subscribeStore(observe);
+    observe();
   };
   const connect = async (jobId: string, target: string, body?: Record<string, unknown>) => {
     if (body !== undefined && !machine.can({ type: 'START', jobId, target })) return;

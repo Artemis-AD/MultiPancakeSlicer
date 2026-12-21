@@ -449,7 +449,7 @@ export async function flushProject(): Promise<void> {
   const id = project.get().context.id;
   do {
     await leaseSettled();
-    if (!leaseWritable()) throw failureError(projectFailure('This project is currently being edited in another tab or device. Click Take control to edit and save from here.', id, project.get().context.revision));
+    if (!leaseWritable()) throw failureError(projectFailure('Heads up — another tab or device is editing this project right now. Hit Take control to edit and save from here!', id, project.get().context.revision));
     const before = project.get();
     project.send({ type: 'FLUSH' });
     await queue;

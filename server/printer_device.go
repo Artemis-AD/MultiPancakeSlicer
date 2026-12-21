@@ -113,7 +113,7 @@ func controlHostDevice(ctx context.Context, p *PrinterConfig, secret string, in 
 		return err
 	}
 	if in.Value == nil || in.Control != "nozzle" && in.Control != "bed" {
-		return errors.New("This printer connection only supports setting nozzle and bed temperatures.")
+		return errors.New("Oops, this connection only lets us set the nozzle and bed temperatures.")
 	}
 	value := *in.Value
 	maxTemp := 120
@@ -123,7 +123,7 @@ func controlHostDevice(ctx context.Context, p *PrinterConfig, secret string, in 
 		gcode = "M104"
 	}
 	if value < 0 || value > maxTemp {
-		return errors.New("That target temperature is outside your printer's supported range.")
+		return fmt.Errorf("Whoa, %d °C is outside your printer's supported range (0–%d °C).", value, maxTemp)
 	}
 	h, base, err := httpSession(ctx, p, secret)
 	if err != nil {

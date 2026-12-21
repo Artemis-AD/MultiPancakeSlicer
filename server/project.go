@@ -211,7 +211,7 @@ func rewriteProject(path string, match func(name string) bool, edit func(data []
 		data, err = io.ReadAll(io.LimitReader(r, 256<<20+1))
 		r.Close()
 		if err == nil && len(data) > 256<<20 {
-			err = fmt.Errorf("%s is larger than 256 MiB", f.Name)
+			err = fmt.Errorf("Whoa, %s is over 256 MiB—that's too big to rewrite safely.", f.Name)
 		}
 		if err != nil {
 			break
