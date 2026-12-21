@@ -283,6 +283,7 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 			return nil
 		}
 	}
+	spec.Plate, spec.ProjectEdits = cleanNames(spec.Plate, 3), cleanNames(spec.ProjectEdits, 3)
 	req := JobRequest{Orient: spec.Operation == "orient" || spec.Operation == "orient-scores", AutoOrient: spec.Orient, Output: spec.Output, Filename: spec.Filename}
 	if v := r.Header.Get(sessionHeader); len(v) <= 256 {
 		req.Session = v
@@ -564,6 +565,11 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 		} else if err != nil {
 			fail(w, 500, "http_internal", err.Error())
 			return nil
+		} else if ext == ".3mf" {
+			if err := cleanProjectNames(r.Context(), filepath.Join(j.Dir, "input", name)); err != nil {
+				fail(w, projectFailureStatus(err), "http_invalid", err.Error())
+				return nil
+			}
 		}
 	}
 	if len(missing) > 0 {

@@ -1510,7 +1510,7 @@ func archiveSettings(read func(string) []byte) []archiveObject {
 			for _, m := range xmlMetadata.FindAllStringSubmatch(own[0], -1) {
 				switch key, value := m[1], xmlText(m[2]); {
 				case key == "name":
-					obj.Name = value
+					obj.Name = singleLine(value)
 				case !objectMeta[key]:
 					obj.Values[key] = value
 				}
