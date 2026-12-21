@@ -1121,7 +1121,7 @@ void build_native_patch(PrintObject &object, const std::shared_ptr<const LayerFi
         if (dominant >= 0.)
             config.set_key_value("internal_bridge_angle", new ConfigOptionFloat(dominant < 1. ? 180. : dominant));
         if (const auto *pattern = config.option<ConfigOptionEnum<InfillPattern>>("sparse_infill_pattern");
-            pattern != nullptr && (pattern->value == ipRectilinear || pattern->value == ipAlignedRectilinear || pattern->value == ipLine))
+            slant && pattern != nullptr && (pattern->value == ipRectilinear || pattern->value == ipAlignedRectilinear || pattern->value == ipLine))
             config.set_deserialize_strict("sparse_infill_rotate_template",
                                           contour_solid_angles(*field, domains, tops, object.printing_region(0).config().infill_direction.value, true));
     }
