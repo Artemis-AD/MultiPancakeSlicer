@@ -232,7 +232,7 @@ type gcodeFilament struct {
 	material, color string
 }
 
-func gcodeFilaments(r io.Reader) []gcodeFilament {
+func gcodeFilaments(r io.Reader) ([]gcodeFilament, error) {
 	var colors, types, used []string
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
@@ -254,6 +254,9 @@ func gcodeFilaments(r io.Reader) []gcodeFilament {
 			used = strings.Split(value, ",")
 		}
 	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
 	var out []gcodeFilament
 	for i, color := range colors {
 		if used != nil && i >= len(used) {
@@ -270,7 +273,7 @@ func gcodeFilaments(r io.Reader) []gcodeFilament {
 		}
 		out = append(out, f)
 	}
-	return out
+	return out, nil
 }
 
 func flashforgeRGB(hex string) (int, int, int) {
@@ -293,15 +296,17 @@ type flashforgeMapping struct {
 	SlotMaterialColor string `json:"slotMaterialColor"`
 }
 
-func flashforgeMappings(slots []flashforgeSlot, filaments []gcodeFilament) []flashforgeMapping {
+func flashforgeMappings(slots []flashforgeSlot, filaments []gcodeFilament, picks map[int]int) ([]flashforgeMapping, error) {
+	picked := slices.ContainsFunc(filaments, func(f gcodeFilament) bool { return picks[f.tool] != 0 })
 	var out []flashforgeMapping
 	for _, f := range filaments {
+		pick := picks[f.tool]
 		r, g, b := flashforgeRGB(f.color)
 		var best *flashforgeSlot
 		bestDistance := 0
 		for i := range slots {
 			s := &slots[i]
-			if !s.loaded || f.material != "" && !strings.EqualFold(strings.TrimSpace(s.material), f.material) {
+			if !s.loaded || s.id < 1 || s.id > 4 || pick != 0 && s.id != pick || f.material != "" && !strings.EqualFold(strings.TrimSpace(s.material), f.material) {
 				continue
 			}
 			sr, sg, sb := flashforgeRGB(s.color)
@@ -309,12 +314,18 @@ func flashforgeMappings(slots []flashforgeSlot, filaments []gcodeFilament) []fla
 				best, bestDistance = s, d
 			}
 		}
+		if best == nil && pick != 0 {
+			return nil, fmt.Errorf("IFS slot %d needs %s loaded for filament %d. Load it or pick another slot, then send again.", pick, cmpOr(f.material, "filament"), f.tool+1)
+		}
+		if best == nil && picked {
+			return nil, fmt.Errorf("None of the printer's IFS slots has %s loaded for filament %d. Load it in the IFS, then send again.", cmpOr(f.material, "filament"), f.tool+1)
+		}
 		if best == nil {
-			return nil
+			return nil, nil
 		}
 		out = append(out, flashforgeMapping{ToolID: f.tool, SlotID: best.id, MaterialName: best.material, ToolMaterialColor: f.color, SlotMaterialColor: best.color})
 	}
-	return out
+	return out, nil
 }
 
 func sendFlashforgeAPI(ctx context.Context, u *upload, name string) (string, error) {
@@ -338,8 +349,18 @@ func sendFlashforgeAPI(ctx context.Context, u *upload, name string) (string, err
 		return "", err
 	}
 	station, tools, mappings := "false", "0", []byte("[]")
-	if slots := flashforgeSlots(raw); slices.ContainsFunc(slots, func(s flashforgeSlot) bool { return s.loaded }) {
-		if mapped := flashforgeMappings(slots, gcodeFilaments(io.NewSectionReader(u.file, 0, u.size))); len(mapped) > 0 {
+	slots, picks := flashforgeSlots(raw), u.options.ifsSlots
+	useIFS := u.start && (u.options.flashforgeIFS == nil || *u.options.flashforgeIFS)
+	if useIFS && (len(picks) > 0 || slices.ContainsFunc(slots, func(s flashforgeSlot) bool { return s.loaded })) {
+		filaments, err := gcodeFilaments(io.NewSectionReader(u.file, 0, u.size))
+		if len(picks) > 0 && (err != nil || len(filaments) == 0) {
+			return "", errors.New("Couldn't read which filaments this print uses, so the IFS slots can't be set. Slice the plate again, then send it.")
+		}
+		mapped, err := flashforgeMappings(slots, filaments, picks)
+		if err != nil {
+			return "", err
+		}
+		if len(mapped) > 0 {
 			station, tools = "true", strconv.Itoa(len(mapped))
 			mappings, _ = json.Marshal(mapped)
 		}
@@ -349,7 +370,7 @@ func sendFlashforgeAPI(ctx context.Context, u *upload, name string) (string, err
 		return "", err
 	}
 	for k, v := range map[string]string{"serialNumber": u.printer.Serial, "checkCode": u.secret, "fileSize": strconv.FormatInt(u.size, 10), "printNow": strconv.FormatBool(u.start),
-		"levelingBeforePrint": "false", "flowCalibration": "false", "firstLayerInspection": "false", "timeLapseVideo": "false", "useMatlStation": station, "gcodeToolCnt": tools, "materialMappings": base64.StdEncoding.EncodeToString(mappings)} {
+		"levelingBeforePrint": strconv.FormatBool(u.start && u.options.bedLeveling), "flowCalibration": "false", "firstLayerInspection": "false", "timeLapseVideo": "false", "useMatlStation": station, "gcodeToolCnt": tools, "materialMappings": base64.StdEncoding.EncodeToString(mappings)} {
 		req.Header.Set(k, v)
 	}
 	if u.start {
