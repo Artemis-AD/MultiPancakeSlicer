@@ -430,6 +430,13 @@ static const float g_purge_volume_one_time = 135.f;
 static const int g_max_flush_count = 4;
 static const size_t g_max_label_object = 64;
 
+static std::string object_label(const PrintObject &object)
+{
+    std::string name = object.model_object()->name;
+    std::replace_if(name.begin(), name.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; }, ' ');
+    return name;
+}
+
 static bool is_multi_nozzle_printer(const FullPrintConfig &config)
 {
     return std::any_of(config.extruder_max_nozzle_count.values.begin(),
@@ -4009,7 +4016,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
             }
         for (const PrintObject *object : print.objects())
             if (!object->native_summary().empty())
-                file.write_format("; nonplanar_native = %s: %s\n", object->model_object()->name.c_str(), object->native_summary().c_str());
+                file.write_format("; nonplanar_native = %s: %s\n", object_label(*object).c_str(), object->native_summary().c_str());
         if (has_curved_tops) {
             size_t kept = 0, candidates = 0;
             double footprint = 0., curved_length = 0., upward_area = 0.;
@@ -5510,7 +5517,7 @@ namespace Skirt {
 
 }
 std::string sanitize_instance_name(const std::string& name) {
-    static const std::regex non_word_characters("[ !@#$%^&*()=+\\[\\]{};:\",']+");
+    static const std::regex non_word_characters("[ !@#$%^&*()=+\\[\\]{};:\",'[:cntrl:]]+");
     std::string result = std::regex_replace(name, non_word_characters, "_");
     if (!result.empty() && result.front() == '_') {
         result.erase(result.begin());
@@ -6932,7 +6939,7 @@ LayerResult GCode::process_layer(
                     m_avoid_crossing_perimeters.init_layer(*m_layer);
 
                 if (this->config().gcode_label_objects) {
-                    gcode += std::string("; printing object ") + instance_to_print.print_object.model_object()->name +
+                    gcode += std::string("; printing object ") + object_label(instance_to_print.print_object) +
                              " id:" + std::to_string(instance_to_print.print_object.get_id()) + " copy " +
                              std::to_string(inst.id) + "\n";
                 }
@@ -7075,7 +7082,7 @@ LayerResult GCode::process_layer(
 
                 if (this->config().gcode_label_objects) {
                     gcode += std::string("; stop printing object ") +
-                             instance_to_print.print_object.model_object()->name +
+                             object_label(instance_to_print.print_object) +
                              " id:" + std::to_string(instance_to_print.print_object.get_id()) + " copy " +
                              std::to_string(inst.id) + "\n";
                 }
@@ -7137,7 +7144,7 @@ LayerResult GCode::process_layer(
                     m_avoid_crossing_perimeters.init_layer(*m_layer);
 
                 if (this->config().gcode_label_objects) {
-                    gcode += std::string("; printing object ") + instance_to_print.print_object.model_object()->name +
+                    gcode += std::string("; printing object ") + object_label(instance_to_print.print_object) +
                              " id:" + std::to_string(instance_to_print.print_object.get_id()) + " copy " +
                              std::to_string(inst.id) + "\n";
                 }
