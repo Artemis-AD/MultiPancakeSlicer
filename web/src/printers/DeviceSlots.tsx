@@ -1,12 +1,13 @@
 import { useMemo } from 'react';
 import { Dropdown } from '../components/Dropdown';
 import { FilamentColourMenu } from '../profiles/FilamentColourMenu';
-import { toast, useStore } from '../state/store';
+import { getState, toast, useStore } from '../state/store';
 import { editSetup, setUnits, setupOf } from './device-slots';
 import { feedOf, nozzleFor, slotLabels, unitsOf } from './feeds';
 import { NozzleSize } from '../profiles/NozzleSize';
 import { ExtruderRows } from '../profiles/ExtruderRows';
 import { useAskedValues } from '../profiles/view';
+import { shownForPrinter } from '../profiles/printer-scope';
 
 const edit = (...args: Parameters<typeof editSetup>) => { editSetup(...args).catch((e: Error) => toast('deviceslots_failed', { detail: e.message })); };
 
@@ -16,8 +17,9 @@ export function NozzleBar({ printer }: { printer: string }) {
 }
 
 export function SlotsCard({ printer, live }: { printer: string; live: boolean }) {
-  const setup = useStore((s) => setupOf(s, printer)), library = useStore((s) => s.records.filaments);
-  const filaments = useMemo(() => library.filter((f) => !f.archived).map((f) => ({ value: f.id, label: f.name })).sort((a, b) => a.label.localeCompare(b.label)), [library]);
+  const setup = useStore((s) => setupOf(s, printer)), library = useStore((s) => s.records.filaments), printers = useStore((s) => s.records.printers);
+  const filaments = useMemo(() => library.filter((f) => !f.archived && (shownForPrinter(getState(), 'filament', f.id, printer) || setup?.slots.some((slot) => slot.filament === f.id)))
+    .map((f) => ({ value: f.id, label: f.name })).sort((a, b) => a.label.localeCompare(b.label)), [library, printers, printer, setup]);
   if (!setup) return null;
   const model = setup.model, feed = feedOf(model), labels = slotLabels(setup, model, setup.slots.length);
   const units = feed ? unitsOf(feed, setup).length : 0;

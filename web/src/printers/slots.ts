@@ -5,6 +5,7 @@ import { useStore, type State } from '../state/store';
 import { isExternalTray } from '../multinozzle/ams';
 import { colourName } from '../profiles/filament-colour';
 import { useAskedValues, variantOf } from '../profiles/view';
+import { shownForPrinter } from '../profiles/printer-scope';
 import { loadedLine, tuningFor } from '../catalog/read';
 import { valueAt } from '../multinozzle/config';
 import type { Tray } from './connections';
@@ -31,7 +32,7 @@ export function reportText(r: Pick<SlotReport, 'tray' | 'remaining'> | undefined
 export function trayLibraryFilament(s: State, printer: string, r: SlotReport | undefined): string | undefined {
   if (!r?.tray.type) return undefined;
   if (r.earlier) return r.earlier;
-  const live = s.records.filaments.filter((f) => !f.archived && f.product), id = r.tray.filament_id, variant = variantOf(s, printer).id;
+  const live = s.records.filaments.filter((f) => !f.archived && f.product && shownForPrinter(s, 'filament', f.id, printer)), id = r.tray.filament_id, variant = variantOf(s, printer).id;
   const byId = id ? live.find((f) => { const line = loadedLine('filaments', f.product); return !!line && tuningFor(line, variant)?.source.filament_id === id; }) : undefined;
   const product = reportedProduct(r.tray.name);
   return (byId ?? (product ? live.find((f) => f.product === product) : undefined))?.id;

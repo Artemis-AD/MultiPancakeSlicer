@@ -6,6 +6,7 @@ import { inkOn } from '../components/SlotChip';
 import { FilamentColourMenu } from '../profiles/FilamentColourMenu';
 import { colourName, EMPTY_SLOT_COLOUR, slotColour } from '../profiles/filament-colour';
 import { profileInfo } from '../profiles/view';
+import { shownForPrinter } from '../profiles/printer-scope';
 import { trayFilament } from '../multinozzle/ams';
 import { getState, useStore } from '../state/store';
 import { setTrayFilament, unloadFilament, type Tray } from './connections';
@@ -120,8 +121,8 @@ function SlotBar({ printer, tray, where, slot, report, chosen, choices, busy, id
 export function AmsCard({ printer, model, trays, busy, idle, act }: { printer: string; model: string; trays: readonly Tray[]; busy: boolean; idle: boolean; act(work: () => Promise<void>): Promise<boolean> }) {
   const reports = usePrinterSlots(printer), stored = useStore((s) => setupOf(s, printer));
   const colours = useStore((s) => (setupOf(s, printer)?.slots ?? []).map((_, i) => slotColour(s, i, printer)).join(',')).split(',');
-  const filaments = useStore((s) => s.records.filaments), reads = useStore((s) => s.catalogReads);
-  const choices = useMemo(() => filaments.filter((f) => !f.archived).map((f): Choice => ({ key: f.id, name: f.name, type: profileInfo(getState(), 'filament', f.id).entry?.type ?? '' })).sort((a, b) => a.name.localeCompare(b.name)), [filaments, reads]);
+  const filaments = useStore((s) => s.records.filaments), printers = useStore((s) => s.records.printers), reads = useStore((s) => s.catalogReads);
+  const choices = useMemo(() => filaments.filter((f) => !f.archived && (shownForPrinter(getState(), 'filament', f.id, printer) || stored?.slots.some((slot) => slot.filament === f.id))).map((f): Choice => ({ key: f.id, name: f.name, type: profileInfo(getState(), 'filament', f.id).entry?.type ?? '' })).sort((a, b) => a.name.localeCompare(b.name)), [filaments, printers, printer, stored, reads]);
   const [choosing, setChoosing] = useState(false);
   const groups = groupsOf(trays, model), shown = groups.flatMap((g) => g.trays.map((tray) => ({ tray, where: g.where(tray) })));
   const [picked, pick] = useState(() => (shown.find((x) => x.tray.active) ?? shown[0])?.tray.id);

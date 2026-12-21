@@ -500,7 +500,7 @@ export function LibraryPage({ hidden }: { hidden: boolean }) {
     const printers = s.records.printers.filter((p) => !p.archived);
     const shared = scopePrinters(s, type, records[0].id).filter((id) => records.every((r) => scopePrinters(s, type, r.id).includes(id)));
     const picked = await checksDialog(records.length === 1 ? `Show “${records[0].name}” for` : `Show ${count(records.length, NOUNS[type])} for`,
-      'Tick the printers this shows up for when you pick a profile. With none ticked it shows up for every printer.', printers.map((p) => ({ id: p.id, label: p.name })), shared, ['Save', 'Cancel']);
+      'Leave all unchecked to show it for every printer.', printers.map((p) => ({ id: p.id, label: p.name })), shared, ['Save', 'Cancel']);
     if (picked === null) return;
     try {
       await commitRecords(records.map((record) => {
