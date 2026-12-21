@@ -35,6 +35,7 @@ import { filamentColor } from './plater/filamentColor';
 import { DEMO } from './demo/config';
 import { recordWarnings } from './engine-warnings';
 import { pickFiles } from './file-picker';
+import { calibrationRun, rememberCalibration } from './calibration-result';
 
 export async function init() {
   app.send({ type: 'BOOT' });
@@ -540,13 +541,13 @@ export async function slice(calib?: { kind: string; params: string; head?: strin
     }).catch((e: unknown) => String(e));
   if (!unchanged() || request === null) return;
   if (typeof request === 'string') return void setState({ job: { state: 'failed', pct: 0, stage: '', error: request, errorCode: 'slice_refused' } });
-  const navigation = beginSlicePreview(signature);
+  const navigation = beginSlicePreview(signature), calibration = calib && calibrationRun(s, calib.kind, calib.params);
   void loadPreviewView();
-  setState({ tab: 'prepare', job: { state: 'submitting', pct: 0, stage: 'uploading', plateSignature: signature, calib: calib?.kind } });
+  setState({ tab: 'prepare', job: { state: 'submitting', pct: 0, stage: 'uploading', plateSignature: signature, calib: calib?.kind, calibration } });
   const colours = slotFilaments(s).map((_, i) => filamentColor(s, i + 1));
   cancelJob = runJob(api, request, signature, {
     progress: ({ id, ...p }) => { if (!current()) return; bindSlicePreview(navigation, id); setState(st => id ? {job: {...st.job, id, state: 'running', ...p}} : st.job.state === 'submitting' ? {job: {...st.job, ...p}} : {}); },
-    done: (job) => { if (!current()) return; bindSlicePreview(navigation, job.id); setState({job: {...job, colours, stale: plateSignature(getState()) !== signature}}); },
+    done: (job) => { if (!current()) return; bindSlicePreview(navigation, job.id); if (calibration) rememberCalibration(calibration); setState({job: {...job, calibration, colours, stale: plateSignature(getState()) !== signature}}); },
     failed: (error, errorCode) => { if (current()) setState(st => ({job: {...st.job, state: 'failed', error, errorCode}})); },
   }, calib?.kind);
   return true;

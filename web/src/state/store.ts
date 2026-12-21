@@ -152,6 +152,7 @@ export interface JobView {
   colours?: string[];
   warnings?: EngineWarning[];
   calib?: string;
+  calibration?: import('../calibration-result').CalibrationRun;
   calibLog?: string[];
   exported?: string;
 }
@@ -234,7 +235,7 @@ export interface State {
   projectMaterials: { colours: string[]; matrix: number[] | null; multiplier: number | null; builds?: { object: number; instance: number }[] } | null;
   flushDialog: boolean;
   appDialog: 'about' | 'preferences' | 'shortcuts' | 'send' | 'setup' | 'plate' | 'clone' | 'simplify' | 'objectTable' | 'createPrinter' | 'mixed' | 'what' | null;
-  calibDialog: CalibMenu | null;
+  calibDialog: CalibMenu | `save:${import('../calibration-result').CalibrationTest}` | null;
   printerConnections: PrinterConnections;
   events: LayerEvent[];
   projectPlates: (ProjectPlate & { objects: PlateObject[]; events?: LayerEvent[] })[];

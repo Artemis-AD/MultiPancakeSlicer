@@ -1,5 +1,6 @@
 import { openUrlImport } from '../url-import';
 import { savePreferences } from '../saved-preferences';
+import { latestCalibration } from '../calibration-result';
 import { addInstance, arrangeAll, canBoolean, canExport, cancelSlice, download, fillBed, openFileDialog, outputKind,
   removeInstance, setInstanceCount, slice, STALE_RESULT_TIP, toggleBoolean, toggleSvg, toggleText, toolbarOperation, outsideVolumeWarning } from '../actions';
 import { canDrop, canPaste, centreSelection, copySelection, cutSelection, dropSelection, mirrorSelection, pasteClipboard, selectAll, startRename } from '../edit';
@@ -144,6 +145,7 @@ export const CORE: Command[] = [
   { id: 'help.report', title: 'Report a problem', group: 'Help', keywords: 'bug issue feedback github', run: reportProblem },
   { id: 'help.calibguide', title: 'Calibration guide', group: 'Help', run: () => void window.open('https://www.orcaslicer.com/wiki/calibration_guide', '_blank', 'noopener') },
   ...CALIB.map(([k, title]): Command => ({ id: `calib.${k}`, title: `Calibrate: ${title}`, group: 'Calibration', run: () => setState({ calibDialog: k }) })),
+  { id: 'calib.save', title: 'Calibrate: Save result', group: 'Calibration', keywords: 'pressure advance temperature flow retraction', enabled: () => !!latestCalibration(s()) || 'Slice a calibration test first', run: () => { const run = latestCalibration(s()); if (run) setState({ calibDialog: `save:${run.test}` }); } },
 
   { id: 'key.tab', title: 'Model / Layers (in a 3D view)', group: 'View', keys: 'Tab' },
   { id: 'key.views', title: 'Views', group: 'View', keys: '0 … 6' },
