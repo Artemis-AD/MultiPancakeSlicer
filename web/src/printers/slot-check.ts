@@ -1,14 +1,14 @@
 import { effectiveConfig, getState, markStale, setState, type PlateObject, type State } from '../state/store';
 import { undoable } from '../state/history';
 import { slotFilaments, slotMixes, stripOf, withStrip } from '../profiles/slots';
-import { paintOf, type PaintNode } from '../plater/paint';
+import { paintKids, paintOf, type PaintNode } from '../plater/paint';
 import type { Config } from '../api/types';
 
 export interface SlotIssues { missing: Map<number, string[]>; empty: Map<number, string[]> }
 
 const used = (o: PlateObject) => [o.extruder || 1, ...(o.volumes ?? []).map((v) => v.extruder).filter((n) => n > 0)];
 
-const leaves = (node: PaintNode): number[] => typeof node === 'number' ? [node] : node.flatMap(leaves);
+const leaves = (node: PaintNode): number[] => typeof node === 'number' ? [node] : paintKids(node).flatMap(leaves);
 export function paintedSlots(o: PlateObject): number[] {
   const out = new Set<number>();
   for (const p of [paintOf(o, 'color'), ...(o.volumes ?? []).filter((v) => v.type === 'part').map((v) => paintOf(v, 'color'))])
