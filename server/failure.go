@@ -222,7 +222,7 @@ var failureTexts = map[string]failureText{
 	"no_finished_g_code":                   {Text: "No finished G-code file was found for this job."},
 	"no_thumbnail_available_job":           {Text: "No thumbnail available for this job."},
 	"object_spacing_must_between":          {Text: "Object spacing must be between 0 and 100 mm."},
-	"only_ams_tray_reported":               {Text: "Only an AMS tray reported by the printer stores a colour on the printer — this slot keeps its colour here."},
+	"only_ams_tray_reported":               {Text: "The printer isn't reporting that AMS slot or external spool right now, so its filament can't be saved there."},
 	"orient_requires_one_stl":              {Text: "orient requires one STL without plate JSON or project output"},
 	"output_must_gcode_gcode":              {Text: "output must be gcode, gcode.3mf or 3mf"},
 	"pick_filament_library":                {Text: "Pick a filament from your library!"},

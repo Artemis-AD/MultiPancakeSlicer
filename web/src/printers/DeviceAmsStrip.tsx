@@ -61,7 +61,7 @@ function SlotBar({ printer, tray, where, slot, report, chosen, choices, busy, id
   const mine = choices.find((c) => c.key === chosen), type = useFilamentType(printer, chosen, tray.extruder ?? 0);
   const note = mine ? materialNote(tray.type, mine.name, type) : null, bad = !!mine && mismatch(tray.type, type ?? '');
   const found = useStore((s) => trayLibraryFilament(s, printer, report) ?? ''), match = choices.some((c) => c.key === found) && found !== chosen ? found : '';
-  const colour = hexOf(tray.color), remaining = remainingOf(tray), editable = tray.kind !== 'external';
+  const colour = hexOf(tray.color), remaining = remainingOf(tray);
   const [editing, setEditing] = useState(false);
   const [draftType, setDraftType] = useState(() => tray.type || 'PLA');
   const [draftColour, setDraftColour] = useState(() => colour ?? FILAMENT_PALETTE[0].hex);
@@ -89,11 +89,11 @@ function SlotBar({ printer, tray, where, slot, report, chosen, choices, busy, id
         : <>{tray.type && colour && <span className="device-bar-chip" style={{ backgroundColor: colour }} aria-hidden="true"/>}
           <span>{tray.type ? [trayFilament(tray), colour && colourName(colour), remaining != null && `${remaining}%`].filter(Boolean).join(', ') : 'Empty'}{tray.active && <>, <span className="status-text" data-tone="printing">in use</span></>}</span></>}</span>
       <span className="device-bar-actions">
-        {editable && <button type="button" className="btn" disabled={busy} onClick={toggleEdit}>{editing ? 'Cancel' : 'Edit'}</button>}
+        <button type="button" className="btn" disabled={busy} onClick={toggleEdit}>{editing ? 'Cancel' : 'Edit'}</button>
         {tray.active && <button type="button" className="btn" disabled={busy || !idle} onClick={unload}>Unload</button>}
       </span>
     </div>
-    {editable && editing && <div className="device-bar-edit" role="group" aria-label={`Edit ${where}`}>
+    {editing && <div className="device-bar-edit" role="group" aria-label={`Edit ${where}`}>
       <div className="device-bar-edit-row">
         <Dropdown className="combo device-bar-material" value={draftType} disabled={busy} aria-label={`${where} material`}
           options={materials.map((m) => ({ value: m, label: m }))} onValueChange={setDraftType} />
