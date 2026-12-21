@@ -84,6 +84,7 @@
 #include "GCode/ClearanceVerifier.hpp"
 #include "GCode/SeamOcclusion.hpp"
 #include "Nonplanar/HeadEnvelope.hpp"
+#include "Nonplanar/LoopPile.hpp"
 #include "Nonplanar/Report.hpp"
 #include "GCode/WipeTower2.hpp"
 #include "GCode/WipeTowerEstimate.hpp"
@@ -916,7 +917,7 @@ StringObjectException Print::sequential_print_clearance_valid(const Print &print
                             { 0.0, 0.0, instance.model_instance->get_offset().z() }, instance.model_instance->get_rotation(), instance.model_instance->get_scaling_factor(), instance.model_instance->get_mirror()));
 
                 Polygon convex_hull_no_offset = convex_hull0, convex_hull;
-                auto tmp = offset(convex_hull_no_offset, obj_distance, jtRound, scale_(0.1));
+                auto tmp = offset(convex_hull_no_offset, obj_distance + float(scale_(Nonplanar::loop_pile_reach(*print_object))), jtRound, scale_(0.1));
                 if (!tmp.empty()) {
                     convex_hull = tmp.front();
                     convex_hull.translate(instance.shift - print_object->center_offset());

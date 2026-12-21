@@ -69,6 +69,8 @@ set(nonplanar_sources
     Nonplanar/LayerSources.hpp
     Nonplanar/LeanVase.cpp
     Nonplanar/LeanVase.hpp
+    Nonplanar/LoopPile.cpp
+    Nonplanar/LoopPile.hpp
     Nonplanar/MaterialRules.cpp
     Nonplanar/MaterialRules.hpp
     Nonplanar/Multiplanar.cpp

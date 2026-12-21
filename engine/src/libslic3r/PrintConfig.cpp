@@ -4238,6 +4238,62 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionInt(1));
 
+    def = this->add("loop_pile", coBool);
+    def->label = L("Loop pile");
+    def->category = L("Others");
+    def->tooltip = L("Extrudes drooping loops off outer walls for fur or petals.");
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("loop_pile_length", coFloat);
+    def->label = L("Loop length");
+    def->category = L("Others");
+    def->tooltip = L("Loop reach from the wall; shortens near other walls.");
+    def->sidetext = L("mm");
+    def->min = 2;
+    def->max = 50;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloat(10));
+
+    def = this->add("loop_pile_pitch", coFloat);
+    def->label = L("Loop spacing");
+    def->category = L("Others");
+    def->tooltip = L("Gap between loops; alternate rows stagger by half.");
+    def->sidetext = L("mm");
+    def->min = 0.5;
+    def->max = 50;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloat(3));
+
+    def = this->add("loop_pile_layer_interval", coInt);
+    def->label = L("Layers between loops");
+    def->category = L("Others");
+    def->tooltip = L("Print a loop row every N layers.");
+    def->sidetext = L("layers");
+    def->min = 1;
+    def->max = 1000;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionInt(5));
+
+    def = this->add("loop_pile_speed", coFloat);
+    def->label = L("Loop speed");
+    def->category = L("Speed");
+    def->tooltip = L("Loop print speed (ignores cooling slowdowns).");
+    def->sidetext = L("mm/s");
+    def->min = 1;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloat(40));
+
+    def = this->add("loop_pile_fan_speed", coInt);
+    def->label = L("Loop fan speed");
+    def->category = L("Cooling");
+    def->tooltip = L("Fan speed for loops. 0% droops most.");
+    def->sidetext = "%";
+    def->min = 0;
+    def->max = 100;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionInt(0));
+
     def = this->add("filter_out_gap_fill", coFloat);
     def->label = L("Filter out tiny gaps");
     def->category = L("Layers and Perimeters");

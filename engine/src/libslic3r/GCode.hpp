@@ -474,6 +474,7 @@ protected:
                              const Point*                               start_point       = nullptr,
                              const WipeInwardSupport*                   wipe_support      = nullptr);
     void        start_at_upper_seam(const Layer &layer, ExtrusionPath &run) const;
+    std::string extrude_loop_pile(const ExtrusionEntity &entity);
     std::string extrude_raised_walls(const Print &print, const std::vector<LayerToPrint> &layers, unsigned int extruder_id,
                                      size_t single_object_instance_idx);
     std::string extrude_multi_path(const ExtrusionMultiPath& multipath, const std::string& description = "", double speed = -1.);
@@ -720,6 +721,7 @@ protected:
     std::unique_ptr<Nonplanar::PressureAdvanceTracker> m_conformal_pa_tracker;
     Nonplanar::SupportSnapshot             m_np_support;
     float                                  m_np_fan_level{ 0.f };
+    bool                                   m_emitting_loop_pile{ false };
     bool                                   m_conformal_on_bead{ false };
     bool                                   m_conformal_primed{ false };
     double                                 m_conformal_retract{ 0. };

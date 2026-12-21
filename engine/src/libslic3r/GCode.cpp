@@ -19,6 +19,7 @@
 #include "Nonplanar/Multiplanar.hpp"
 #include "Nonplanar/AutoMode.hpp"
 #include "Nonplanar/HeightField.hpp"
+#include "Nonplanar/LoopPile.hpp"
 #include "Nonplanar/MaterialRules.hpp"
 #include "Nonplanar/ConformalBottom.hpp"
 #include "Nonplanar/ConformalShells.hpp"
@@ -8024,6 +8025,38 @@ std::string GCode::extrude_raised_walls(const Print &print, const std::vector<La
     return gcode;
 }
 
+std::string GCode::extrude_loop_pile(const ExtrusionEntity &entity)
+{
+    const auto *loop = dynamic_cast<const ExtrusionLoop *>(&entity);
+    if (loop == nullptr || loop->pile.empty())
+        return {};
+    const Polygon                      plate = Polygon::new_scale(m_config.printable_area.values);
+    std::vector<const ExtrusionPath *> pile;
+    for (const ExtrusionPath &path : loop->pile)
+        if (plate.contains(Point::new_scale(this->point_to_gcode(path.polyline.points[1].to_point()))))
+            pile.emplace_back(&path);
+    if (pile.size() < loop->pile.size())
+        BOOST_LOG_TRIVIAL(warning) << "Loop pile: " << loop->pile.size() - pile.size() << " loops past the edge of the plate left out at Z " << m_nominal_z;
+    if (pile.empty())
+        return {};
+    const Point from = this->last_pos();
+    std::rotate(pile.begin(), std::min_element(pile.begin(), pile.end(), [&from](const ExtrusionPath *a, const ExtrusionPath *b) {
+        return (a->first_point() - from).cast<double>().squaredNorm() < (b->first_point() - from).cast<double>().squaredNorm();
+    }), pile.end());
+    std::string gcode = ";_NATIVE_ROAD_ID=" + std::to_string(Nonplanar::LoopPileRoadId) + "\n";
+    if (m_enable_cooling_markers)
+        gcode += Nonplanar::LoopFanTag + std::to_string(std::clamp(m_config.loop_pile_fan_speed.value, 0, 100)) + "\n";
+    m_emitting_loop_pile = true;
+    for (const ExtrusionPath *path : pile) {
+        gcode += this->extrude_path(*path, "loop pile", m_config.loop_pile_speed.value);
+        m_wipe.reset_path();
+    }
+    m_emitting_loop_pile = false;
+    if (m_enable_cooling_markers)
+        gcode += std::string(Nonplanar::LoopFanEndTag) + "\n";
+    return gcode + ";_NATIVE_ROAD_ID=4294967295\n";
+}
+
 std::string GCode::extrude_multi_path(const ExtrusionMultiPath& multipath, const std::string& description, double speed)
 {
     std::string gcode;
@@ -8471,6 +8504,7 @@ std::string GCode::extrude_perimeters(const Print &print, const std::vector<Obje
                     continue;
                 gcode += this->extrude_entity(*ee, "perimeter", -1., region.perimeters,
                                              wipe_support ? &*wipe_support : nullptr);
+                gcode += this->extrude_loop_pile(*ee);
                 if (wipe_support)
                     wipe_support->append(*ee);
             }
@@ -11346,7 +11380,7 @@ std::string GCode::_extrude(const ExtrusionPath &path, const std::string &path_d
     }
 {
     double ref_speed = speed;
-    if (path.role() == erExternalPerimeter
+    if (path.role() == erExternalPerimeter && !m_emitting_loop_pile
         && m_config.resonance_avoidance.value) {
 
         if (ref_speed > m_config.max_resonance_avoidance_speed.value) {
@@ -11379,7 +11413,7 @@ std::string GCode::_extrude(const ExtrusionPath &path, const std::string &path_d
     const bool need_overhang_detection = NOZZLE_CONFIG(enable_overhang_speed) ||
         (FILAMENT_CONFIG(enable_overhang_bridge_fan) && m_enable_cooling_markers);
 
-    if (!path.nonplanar_source && need_overhang_detection && !path_on_first_layer && !object_layer_over_raft() &&
+    if (!path.nonplanar_source && !m_emitting_loop_pile && need_overhang_detection && !path_on_first_layer && !object_layer_over_raft() &&
         (is_bridge(path.role()) || is_perimeter(path.role())) && dynamic_cast<const ExtrusionPathConformal *>(&path) == nullptr) {
             bool is_external = is_external_perimeter(path.role());
             double ref_speed   = is_external ? NOZZLE_CONFIG(outer_wall_speed) : NOZZLE_CONFIG(inner_wall_speed);
@@ -11547,7 +11581,7 @@ std::string GCode::_extrude(const ExtrusionPath &path, const std::string &path_d
     };
 
     std::string comment;
-    if (m_enable_cooling_markers) {
+    if (m_enable_cooling_markers && !m_emitting_loop_pile) {
         comment = ";_EXTRUDE_SET_SPEED";
         if (is_external_perimeter(path.role()))
             comment += ";_EXTERNAL_PERIMETER";

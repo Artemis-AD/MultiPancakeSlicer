@@ -162,8 +162,10 @@ void getExtrusionPathsFromEntity(const ExtrusionEntityCollection *entity, std::v
             paths.push_back(path);
         else if (const auto *multipath = dynamic_cast<const ExtrusionMultiPath *>(child))
             for (const ExtrusionPath &path : multipath->paths) paths.push_back(&path);
-        else if (const auto *loop = dynamic_cast<const ExtrusionLoop *>(child))
+        else if (const auto *loop = dynamic_cast<const ExtrusionLoop *>(child)) {
             for (const ExtrusionPath &path : loop->paths) paths.push_back(&path);
+            for (const ExtrusionPath &path : loop->pile) paths.push_back(&path);
+        }
     }
 }
 

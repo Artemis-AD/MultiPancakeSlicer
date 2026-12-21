@@ -152,6 +152,12 @@ bool Layer::is_perimeter_compatible(const Print& print, const PrintRegion& a, co
 		&& config.small_support_perimeter_speed.get_at(print.get_extruder_id(config.outer_wall_filament_id)) == other_config.small_support_perimeter_speed.get_at(print.get_extruder_id(config.outer_wall_filament_id))
         && config.gap_infill_speed.get_at(print.get_extruder_id(config.outer_wall_filament_id)) == other_config.gap_infill_speed.get_at(print.get_extruder_id(config.outer_wall_filament_id))
         && config.filter_out_gap_fill.value == other_config.filter_out_gap_fill.value
+        && config.loop_pile                      == other_config.loop_pile
+        && config.loop_pile_length               == other_config.loop_pile_length
+        && config.loop_pile_pitch                == other_config.loop_pile_pitch
+        && config.loop_pile_layer_interval       == other_config.loop_pile_layer_interval
+        && config.loop_pile_speed                == other_config.loop_pile_speed
+        && config.loop_pile_fan_speed            == other_config.loop_pile_fan_speed
 		&& config.detect_overhang_wall                   == other_config.detect_overhang_wall
 		&& config.unsupported_wall_last                  == other_config.unsupported_wall_last
 		&& config.overhang_reverse                       == other_config.overhang_reverse

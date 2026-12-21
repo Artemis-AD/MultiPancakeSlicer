@@ -49,6 +49,7 @@
 #include "Nonplanar/MultiplanarConfirm.hpp"
 #include "Nonplanar/Rests.hpp"
 #include "Nonplanar/ConformalVolume.hpp"
+#include "Nonplanar/LoopPile.hpp"
 #include "Nonplanar/SubLayerWalls.hpp"
 #include "Nonplanar/TopTexture.hpp"
 #include "Nonplanar/CurvedBridge.hpp"
@@ -1058,7 +1059,7 @@ static bool contours_paths(const PrintObject &object, const Print &print)
 
 bool PrintObject::need_z_contouring() const
 {
-    if (contours_paths(*this, *m_print) || Nonplanar::has_top_texture(*this))
+    if (contours_paths(*this, *m_print) || Nonplanar::has_top_texture(*this) || Nonplanar::loop_pile_enabled(*this))
         return true;
     const NonplanarMode mode = m_config.nonplanar_mode.value;
     if (mode == NonplanarMode::Off || curved_tops_mode(mode))
@@ -1105,6 +1106,8 @@ void PrintObject::contour_z()
     Nonplanar::texture_tops(*this);
     if (const std::string why = Nonplanar::split_sublayer_walls(*this); !why.empty())
         this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, WarningCode{ "sublayer_walls_skipped", warning_object(this->model_object()->name) }, this->model_object()->name + ": " + why + ".");
+    if (const std::string why = Nonplanar::add_loop_pile(*this); !why.empty())
+        this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, WarningCode{ "loop_pile_skipped", warning_object(this->model_object()->name) }, this->model_object()->name + ": " + why + ".");
     BOOST_LOG_TRIVIAL(debug) << "Contouring in parallel - end";
 
     this->set_done(posContouring);
@@ -2364,6 +2367,12 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "nonplanar_surface_spacing"
             || opt_key == "nonplanar_spiral_top"
             || opt_key == "nonplanar_sublayer_walls"
+            || opt_key == "loop_pile"
+            || opt_key == "loop_pile_length"
+            || opt_key == "loop_pile_pitch"
+            || opt_key == "loop_pile_layer_interval"
+            || opt_key == "loop_pile_speed"
+            || opt_key == "loop_pile_fan_speed"
             || opt_key == "nonplanar_flow_mod"
             || opt_key == "nonplanar_adaptive_bands"
             || opt_key == "nonplanar_infill_depth"
