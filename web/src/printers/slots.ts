@@ -5,6 +5,7 @@ import { useStore, type State } from '../state/store';
 import { isExternalTray } from '../multinozzle/ams';
 import { colourName } from '../profiles/filament-colour';
 import { useAskedValues } from '../profiles/view';
+import { shownForPrinter } from '../profiles/printer-scope';
 import { valueAt } from '../multinozzle/config';
 import type { Tray } from './connections';
 
@@ -27,11 +28,11 @@ export function reportText(r: Pick<SlotReport, 'tray' | 'remaining'> | undefined
   return `Printer: ${[name, colour, r.remaining != null && r.remaining >= 0 ? `${Math.min(100, r.remaining)}%` : ''].filter(Boolean).join(', ')}`;
 }
 
-export function trayLibraryFilament(s: State, r: SlotReport | undefined): string | undefined {
+export function trayLibraryFilament(s: State, printer: string, r: SlotReport | undefined): string | undefined {
   if (!r?.tray.type) return undefined;
   if (r.earlier ?? r.match) return r.earlier ?? r.match;
   const product = reportedProduct(r.tray.name);
-  return product ? s.records.filaments.find((f) => !f.archived && f.product === product)?.id : undefined;
+  return product ? s.records.filaments.find((f) => !f.archived && f.product === product && shownForPrinter(s, 'filament', f.id, printer))?.id : undefined;
 }
 
 export const mismatch = (trayType: string, filamentType: string) => {

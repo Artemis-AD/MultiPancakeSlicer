@@ -47,7 +47,9 @@ export async function meshJob(operation: string, fields: Record<string, string>,
 const run = async (o: PlateObject, operation: 'repair' | 'simplify', fields: Record<string, string> = {}) =>
   meshJob(operation, fields, [[await bakeStl({ ...o, rotX: 0, rotY: 0, scale: [1, 1, 1] }, new THREE.Matrix4()), 'mesh.stl']], o.name);
 
-function replace(o: PlateObject, file: File, geometry: THREE.BufferGeometry, name: string) {
+function replace(before: PlateObject, file: File, geometry: THREE.BufferGeometry, name: string) {
+  const o = getState().objects.find((x) => x.id === before.id);
+  if (!o || o.geometry !== before.geometry) throw new Error('Heads up—the model changed while we were working on it. Give it another try!');
   const c = new THREE.Vector3(...(geometry.userData.sourceCentre as [number, number, number] ?? [0, 0, 0]));
   geometry.computeBoundingBox();
   const next = { ...o, geometry, source: file, simplification: undefined, paint: undefined };

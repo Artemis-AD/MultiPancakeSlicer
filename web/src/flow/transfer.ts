@@ -86,8 +86,8 @@ export function createPrinterSend() {
   transferEffects.set(machine, {
     cancel: () => {
       const { jobId } = machine.get().context, mine = epoch;
-      if (jobId) void mutation(appUrl(`/api/jobs/${encodeURIComponent(jobId)}/send/cancel`), { method: 'POST' }).then(async (r) => {
-        if (!r.ok && r.status !== 409) { const error = (await responseError(r)).message; if (mine === epoch) machine.send({ type: 'FAIL', error }); }
+      if (jobId) void mutation(appUrl(`/api/jobs/${encodeURIComponent(jobId)}/send/cancel`), { method: 'POST' }, false, undefined, undefined, true).catch((e: unknown) => {
+        if ((e as { status?: number }).status !== 409 && mine === epoch) machine.send({ type: 'FAIL', error: e instanceof Error ? e.message : String(e) });
       });
     },
     reset: () => { stop(); rememberRecovery({ send: undefined }); },

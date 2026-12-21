@@ -73,6 +73,13 @@ type tokenStore struct {
 	ephemeralSessions []tokenSession
 	tickets           map[string]ticket
 	used              map[string]time.Time
+	failMu            sync.Mutex
+	failures          map[string]authFailure
+}
+
+type authFailure struct {
+	count int
+	last  time.Time
 }
 
 type ticket struct {
@@ -84,11 +91,12 @@ const sessionCookie = "pancake_session"
 const sessionTTL = 30 * 24 * time.Hour
 const maxSessions = 256
 const maxTickets = 1024
+const maxAuthFailures = 4096
 
 var tokenName = regexp.MustCompile(`^[^\x00-\x1f]{1,80}$`)
 
 func newTokenStore(dataDir string) (*tokenStore, error) {
-	st := &tokenStore{path: filepath.Join(dataDir, "tokens.json"), tickets: map[string]ticket{}, used: map[string]time.Time{}}
+	st := &tokenStore{path: filepath.Join(dataDir, "tokens.json"), tickets: map[string]ticket{}, used: map[string]time.Time{}, failures: map[string]authFailure{}}
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	return st, st.loadLocked()
@@ -234,6 +242,48 @@ func (st *tokenStore) addConfigured(secret string) {
 	t, _ := mintToken("c"+hash[:15], "configured token", []string{"admin"}, secret)
 	t.Configured = true
 	st.ephemeral = append(st.ephemeral, t)
+}
+
+func (st *tokenStore) throttled(client string) bool {
+	st.failMu.Lock()
+	defer st.failMu.Unlock()
+	f, ok := st.failures[client]
+	if !ok || f.count < 5 {
+		return false
+	}
+	return time.Since(f.last) < min(time.Second<<min(f.count-5, 8), 5*time.Minute)
+}
+
+func (st *tokenStore) authFailed(client string) {
+	st.failMu.Lock()
+	defer st.failMu.Unlock()
+	now := time.Now()
+	if _, ok := st.failures[client]; !ok && len(st.failures) >= maxAuthFailures {
+		for ip, f := range st.failures {
+			if now.Sub(f.last) > 15*time.Minute {
+				delete(st.failures, ip)
+			}
+		}
+		for ip := range st.failures {
+			if len(st.failures) < maxAuthFailures {
+				break
+			}
+			delete(st.failures, ip)
+		}
+	}
+	f := st.failures[client]
+	if now.Sub(f.last) > 15*time.Minute {
+		f.count = 0
+	}
+	f.count++
+	f.last = now
+	st.failures[client] = f
+}
+
+func (st *tokenStore) authSucceeded(client string) {
+	st.failMu.Lock()
+	defer st.failMu.Unlock()
+	delete(st.failures, client)
 }
 
 func (st *tokenStore) revoke(id string) (bool, error) {

@@ -247,6 +247,7 @@ func (s *Server) saveAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	client := s.clientIP(r)
 	s.tokens.mu.Lock()
 	err := s.tokens.loadLocked()
 	var token *Token
@@ -259,9 +260,15 @@ func (s *Server) saveAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if token == nil {
+		if s.tokens.throttled(client) {
+			fail(w, 429, "access_token_throttled")
+			return
+		}
+		s.tokens.authFailed(client)
 		fail(w, 401, "access_token_wrong")
 		return
 	}
+	s.tokens.authSucceeded(client)
 	secret, err := s.tokens.startSession(token)
 	if err != nil {
 		fail(w, 503, "http_internal", "Oops! Couldn't save that session.")

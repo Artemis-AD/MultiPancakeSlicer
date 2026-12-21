@@ -268,9 +268,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let middleUp = -Infinity;
+    const onPointerUp = (e: PointerEvent) => { if (e.button === 1) middleUp = performance.now(); };
     const onPaste = (e: ClipboardEvent) => {
       const s = getState();
       if (e.target instanceof Element && e.target.closest('input,select,textarea,[contenteditable="true"],[role="dialog"],dialog')) return;
+      if (performance.now() - middleUp < 500) return;
       if (s.dialog || s.flushDialog || s.appDialog || s.calibDialog || s.sessionDialog) return;
       const files = [...(e.clipboardData?.files ?? [])].filter((f) => /\.(stl|obj|3mf|step|stp)$/i.test(f.name));
       e.preventDefault();
@@ -281,8 +284,12 @@ export default function App() {
         else pasteClipboard();
       }
     };
+    window.addEventListener('pointerup', onPointerUp, true);
     window.addEventListener('paste', onPaste);
-    return () => window.removeEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('pointerup', onPointerUp, true);
+      window.removeEventListener('paste', onPaste);
+    };
   }, []);
 
   useEffect(() => {

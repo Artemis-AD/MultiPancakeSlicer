@@ -40,7 +40,7 @@ services:
       - "6868:6868"
     environment:
       ORCA_WEB_PRINTER_NETWORK: lan
-      # ORCA_WEB_BEARER_TOKEN: change-me
+      # ORCA_WEB_BEARER_TOKEN: <20+ random characters>
     volumes:
       - pancakeslicer-data:/data
 

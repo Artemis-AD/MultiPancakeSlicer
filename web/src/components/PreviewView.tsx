@@ -265,6 +265,7 @@ export function PreviewView() {
     };
   });
   useEffect(() => setDrop((old) => old?.jobId === job.id ? old : null), [job.id]);
+  useEffect(() => setEventMenu(null), [data]);
   useEffect(() => {
     const src = dropped ? { key: `file:${dropped.name}:${dropped.size}`, file: dropped } : source();
     if (!src) {
@@ -361,7 +362,7 @@ export function PreviewView() {
     setVis: (v: Partial<Visibility>, shells?: boolean) => setUi((u) => ({ ...u, vis: { ...u.vis, ...v }, shells: shells ?? u.shells })),
   };
 
-  useEffect(() => { setVisibleToolpaths(data?.done ? { data, layers } : null); }, [data, data?.done, layers]);
+  useEffect(() => { setVisibleToolpaths(data?.done ? { data, layers: [lo, hi] } : null); }, [data, data?.done, lo, hi]);
   useEffect(() => () => setVisibleToolpaths(null), []);
   useEffect(() => { oneBackup.current = null; }, [layerCount]);
   const toggleOneLayer = () => {

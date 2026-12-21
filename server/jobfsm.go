@@ -265,6 +265,13 @@ func (m *JobManager) restoreJobs() error {
 		}
 		dir := filepath.Join(m.cfg.JobRoot, entry.Name())
 		b, err := os.ReadFile(filepath.Join(dir, "job.json"))
+		if info, statErr := entry.Info(); errors.Is(err, os.ErrNotExist) && statErr == nil && time.Since(info.ModTime()) > time.Hour {
+			log.Printf("removing job directory %s without job.json", entry.Name())
+			if err := os.RemoveAll(dir); err != nil {
+				log.Printf("remove job directory %s: %v", entry.Name(), err)
+			}
+			continue
+		}
 		var r jobRecord
 		if err != nil || json.Unmarshal(b, &r) != nil || r.ID != entry.Name() || jobTransitions[r.State] == nil {
 			log.Printf("retaining unreadable job directory %s", entry.Name())

@@ -1,7 +1,7 @@
 import { useState, useSyncExternalStore } from 'react';
 import { Modal, ModalBody, ModalFooter, ModalTitle } from './Modal';
 
-type Ask = { title: string; message?: string; value?: string; range?: [number, number]; choices?: string[]; buttons?: [string, string | null]; danger?: boolean; alternative?: string;  validate?(v: string): string | null; resolve(v: string | null): void };
+type Ask = { title: string; message?: string; value?: string; range?: [number, number]; choices?: string[]; checks?: { id: string; label: string }[]; buttons?: [string, string | null]; danger?: boolean; alternative?: string;  validate?(v: string): string | null; resolve(v: string | null): void };
 let current: Ask | null = null;
 const listeners = new Set<() => void>();
 const show = (a: Ask | null) => {
@@ -23,6 +23,9 @@ export const numberDialog = (title: string, prompt: string, value: number, min: 
   ask({ title, message: prompt, value: String(value), range: [min, max] }).then((v) => v === null || v.trim() === '' ? null : Math.min(max, Math.max(min, Math.round(Number(v)))))
     .then((n) => (n === null || Number.isNaN(n) ? null : n));
 
+export const checksDialog = (title: string, message: string, checks: { id: string; label: string }[], checked: string[], buttons?: [string, string]) =>
+  ask({ title, message, checks, value: JSON.stringify(checked), buttons }).then((v) => (v === null ? null : JSON.parse(v) as string[]));
+
 export const choiceDialog = (title: string, message: string, choices: string[]) =>
   ask({ title, message, value: '0', choices }).then((v) => (v === null ? null : Number(v)));
 
@@ -43,8 +46,10 @@ function AskDialog({ a }: { a: Ask }) {
     show(null);
     a.resolve(v);
   };
-  const problem = a.value !== undefined && !a.range && !a.choices && a.validate ? a.validate(text.trim()) : null;
+  const problem = a.value !== undefined && !a.range && !a.choices && !a.checks && a.validate ? a.validate(text.trim()) : null;
   const primary = a.buttons?.[0] ?? (a.range ? 'Apply' : a.value !== undefined && !a.choices ? 'Save' : 'Continue');
+  const checked: string[] = a.checks ? JSON.parse(text) as string[] : [];
+  const toggle = (id: string, on: boolean) => setText(JSON.stringify(a.checks!.map((c) => c.id).filter((c) => c === id ? on : checked.includes(c))));
   return (
     <Modal size="s" alert label={a.title} onClose={() => done(null)}>
       <form method="dialog" onSubmit={(e) => { e.preventDefault(); if (!problem) done(a.value === undefined ? '' : text); }}>
@@ -56,7 +61,10 @@ function AskDialog({ a }: { a: Ask }) {
           {a.choices && <div className="ask-choices" role="radiogroup" aria-label={a.title}>{a.choices.map((c, i) => (
             <label key={c} className="select-row"><input type="radio" name="ask-choice" checked={text === String(i)} onChange={() => setText(String(i))} />{c}</label>
           ))}</div>}
-          {a.value !== undefined && !a.range && !a.choices && <input className="text" aria-label={a.title} aria-invalid={!!problem || undefined} value={text} onChange={(e) => setText(e.target.value)} onFocus={(e) => e.currentTarget.select()} />}
+          {a.checks && <div className="ask-choices" role="group" aria-label={a.title}>{a.checks.map((c) => (
+            <label key={c.id} className="select-row"><input type="checkbox" checked={checked.includes(c.id)} onChange={(e) => toggle(c.id, e.currentTarget.checked)} />{c.label}</label>
+          ))}</div>}
+          {a.value !== undefined && !a.range && !a.choices && !a.checks && <input className="text" aria-label={a.title} aria-invalid={!!problem || undefined} value={text} onChange={(e) => setText(e.target.value)} onFocus={(e) => e.currentTarget.select()} />}
           {problem && <p className="ask-problem" role="alert">{problem}</p>}
         </ModalBody>
         <ModalFooter>

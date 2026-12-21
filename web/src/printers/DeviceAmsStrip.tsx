@@ -6,6 +6,7 @@ import { inkOn } from '../components/SlotChip';
 import { FilamentColourMenu } from '../profiles/FilamentColourMenu';
 import { colourName, EMPTY_SLOT_COLOUR, slotColour } from '../profiles/filament-colour';
 import { profileInfo } from '../profiles/view';
+import { shownForPrinter } from '../profiles/printer-scope';
 import { trayFilament } from '../multinozzle/ams';
 import { getState, useStore } from '../state/store';
 import { setTrayFilament, unloadFilament, type Tray } from './connections';
@@ -60,7 +61,7 @@ function SlotBar({ printer, tray, where, slot, report, chosen, choices, busy, id
 }) {
   const mine = choices.find((c) => c.key === chosen), type = useFilamentType(printer, chosen, tray.extruder ?? 0);
   const note = mine ? materialNote(tray.type, mine.name, type) : null, bad = !!mine && mismatch(tray.type, type ?? '');
-  const found = useStore((s) => trayLibraryFilament(s, report) ?? ''), match = choices.some((c) => c.key === found) && found !== chosen ? found : '';
+  const found = useStore((s) => trayLibraryFilament(s, printer, report) ?? ''), match = choices.some((c) => c.key === found) && found !== chosen ? found : '';
   const colour = hexOf(tray.color), remaining = remainingOf(tray);
   const [editing, setEditing] = useState(false);
   const [draftType, setDraftType] = useState(() => tray.type || 'PLA');
@@ -120,8 +121,8 @@ function SlotBar({ printer, tray, where, slot, report, chosen, choices, busy, id
 export function AmsCard({ printer, model, trays, busy, idle, act }: { printer: string; model: string; trays: readonly Tray[]; busy: boolean; idle: boolean; act(work: () => Promise<void>): Promise<boolean> }) {
   const reports = usePrinterSlots(printer), stored = useStore((s) => setupOf(s, printer));
   const colours = useStore((s) => (setupOf(s, printer)?.slots ?? []).map((_, i) => slotColour(s, i, printer)).join(',')).split(',');
-  const filaments = useStore((s) => s.records.filaments), reads = useStore((s) => s.catalogReads);
-  const choices = useMemo(() => filaments.filter((f) => !f.archived).map((f): Choice => ({ key: f.id, name: f.name, type: profileInfo(getState(), 'filament', f.id).entry?.type ?? '' })).sort((a, b) => a.name.localeCompare(b.name)), [filaments, reads]);
+  const filaments = useStore((s) => s.records.filaments), printers = useStore((s) => s.records.printers), reads = useStore((s) => s.catalogReads);
+  const choices = useMemo(() => filaments.filter((f) => !f.archived && (shownForPrinter(getState(), 'filament', f.id, printer) || stored?.slots.some((slot) => slot.filament === f.id))).map((f): Choice => ({ key: f.id, name: f.name, type: profileInfo(getState(), 'filament', f.id).entry?.type ?? '' })).sort((a, b) => a.name.localeCompare(b.name)), [filaments, printers, printer, stored, reads]);
   const [choosing, setChoosing] = useState(false);
   const groups = groupsOf(trays, model), shown = groups.flatMap((g) => g.trays.map((tray) => ({ tray, where: g.where(tray) })));
   const [picked, pick] = useState(() => (shown.find((x) => x.tray.active) ?? shown[0])?.tray.id);
@@ -130,7 +131,7 @@ export function AmsCard({ printer, model, trays, busy, idle, act }: { printer: s
   const chosenOf = (t: Tray) => stored?.slots.find((x) => x.tray === slotOf(t))?.filament ?? '';
   const reportOf = (t: Tray) => reports.slots?.slots.find((x) => x.slot === slotOf(t));
   const colourOf = (t: Tray) => { const i = slotAt(t), c = i == null ? (t.type ? hexOf(t.color) : undefined) : colours[i]; return c === EMPTY_SLOT_COLOUR ? undefined : c; };
-  const choose = (t: Tray) => (filament: string) => { setChoosing(true); void act(() => pickSlotFilament(printer, slotOf(t), filament, reportedUnits(trays, stored?.nozzles.length ?? 1), !!reportOf(t)?.spool)).finally(() => setChoosing(false)); };
+  const choose = (t: Tray) => (filament: string) => { setChoosing(true); void act(() => pickSlotFilament(printer, slotOf(t), filament, reportedUnits(trays, stored?.nozzles.length ?? 1, feedOf(model)?.maxUnits ?? Infinity), !!reportOf(t)?.spool)).finally(() => setChoosing(false)); };
   const saveTray = (t: Tray) => (type: string, colour: string) => act(async () => { await setTrayFilament(printer, { slot: slotOf(t), type, colour }); });
   const unload = () => { void act(async () => { await unloadFilament(printer); }); };
   return <section className="device-card device-ams"><div className="device-slots-head"><h2>AMS & filament</h2><NozzleBar printer={printer}/></div>

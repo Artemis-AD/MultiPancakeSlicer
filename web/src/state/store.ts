@@ -565,6 +565,7 @@ export function isSelected(sel: Selected | null, object: number, instance: numbe
   return sel.object === object && (!!sel.allInstances || sel.instance === instance);
 }
 
+export const canScaleTogether = (s: State) => !!s.selected?.all && s.objects.some((o) => !o.project?.placeholder && o.instances.some((i) => isSelected(s.selected, o.id, i.id)));
 export const selectedObjectIds = (s: State) => s.objects.filter((o) => o.instances.some((i) => isSelected(s.selected, o.id, i.id))).map((o) => o.id);
 
 export function selectionOf(s: State, keys: string[]): Selected | null {

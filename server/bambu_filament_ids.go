@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/OrcaSlicer/OrcaSlicer/server/resolve"
 )
@@ -32,6 +33,14 @@ func loadBambuFilamentIDs(resources string) map[string]string {
 
 func (s *Server) bambuFilamentID(id string) string { return cmp.Or(s.bambuIDs[id], id) }
 
+func filamentShownFor(lib *resolve.Library, f *resolve.Filament, printerID string) bool {
+	listed := slices.DeleteFunc(slices.Clone(f.Printers), func(id string) bool {
+		p := lib.Printers[id]
+		return p == nil || !p.Live()
+	})
+	return len(listed) == 0 || slices.Contains(listed, printerID)
+}
+
 func (s *Server) matchedFilament(lib *resolve.Library, printerID, trayID string) *string {
 	printer := lib.Printers[printerID]
 	if trayID == "" || printer == nil || len(printer.Nozzles) == 0 {
@@ -39,7 +48,7 @@ func (s *Server) matchedFilament(lib *resolve.Library, printerID, trayID string)
 	}
 	var best *resolve.Filament
 	for _, f := range lib.Filaments {
-		if !f.Live() || f.Product == "" {
+		if !f.Live() || f.Product == "" || !filamentShownFor(lib, f, printerID) {
 			continue
 		}
 		preset := s.catalog.Resolve("filaments", f.Product, printer.Nozzles[0].Variant)
