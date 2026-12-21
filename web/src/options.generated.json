@@ -20034,7 +20034,7 @@
     "type": "Int",
     "label": "Duct graze limit",
     "full_label": "",
-    "tooltip": "Moves the cooling duct may brush printed plastic, deeper than the collision tolerance, before a curved slicing method counts them as collisions. Fewer are reported as a warning. Default: 200.",
+    "tooltip": "Moves the cooling duct may brush printed plastic, up to 1 mm past the collision tolerance, before a curved slicing method counts them as collisions. Fewer are reported as a warning; deeper duct contacts always count as collisions. Default: 200.",
     "category": "Quality",
     "sidetext": "",
     "enum_values": [],
