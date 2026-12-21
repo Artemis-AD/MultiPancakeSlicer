@@ -428,7 +428,9 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 				fail(w, 403, "scope_required", scope)
 				return
 			}
-			r = withToken(r, token)
+			bound, release := s.tokens.bind(r, token)
+			defer release()
+			r = bound
 		}
 		headerBytes := len(r.Method) + len(r.RequestURI) + len(r.Host) + 32
 		for name, values := range r.Header {

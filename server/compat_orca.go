@@ -92,7 +92,9 @@ func (s *Server) compatHandler() http.Handler {
 			}
 		}
 		if token != nil {
-			r = withToken(r, token)
+			bound, release := s.tokens.bind(r, token)
+			defer release()
+			r = bound
 		}
 		switch {
 		case r.Method == "GET" && rest == "health":
