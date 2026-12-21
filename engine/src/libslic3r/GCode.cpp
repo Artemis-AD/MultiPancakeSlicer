@@ -3257,7 +3257,7 @@ static std::vector<int> get_imex_active_tools(const Print& print)
 
 static bool whole_part_patch(const Nonplanar::ConformalPatch &patch)
 {
-    return patch.kind == Nonplanar::PatchKind::Volume || patch.kind == Nonplanar::PatchKind::Field;
+    return (patch.kind == Nonplanar::PatchKind::Volume && !patch.host_level) || patch.kind == Nonplanar::PatchKind::Field;
 }
 
 static double level_top(const ExtrusionEntityCollection &level)
@@ -8697,8 +8697,7 @@ std::string GCode::extrude_conformal_patches(const Print &print, const std::vect
                     m_wipe.reset_path();
                     m_conformal_pa_tracker = std::make_unique<Nonplanar::PressureAdvanceTracker>(m_writer, this->conformal_pressure_advance(),
                                                                                                  order.front()->height);
-                    m_conformal_pa_tracker->set_along_road(m_config.gcode_flavor.value == gcfKlipper ||
-                                                           m_config.gcode_flavor.value == gcfRepRapFirmware);
+                    m_conformal_pa_tracker->set_along_road(m_config.gcode_flavor.value == gcfRepRapFirmware);
                 }
                 for (size_t k = 0; k < passes; ++k) {
                     const bool  ironing = k == patch.shell_paths.size();
@@ -9743,9 +9742,11 @@ void GCode::emit_conformal_moves(std::string &gcode, const ExtrusionPathConforma
     params.clearance = this->nozzle_clearance();
     params.nominal_speed = speed;
     params.speed_scale   = std::min(1., speed_scale);
-    params.ramp_length   = m_conformal_ramp ? StartRamp : 0.;
-    params.taper_length  = EndTaper;
-    params.coast_length  = EndCoast;
+    const bool full_ends = m_config.nonplanar_mode.value == NonplanarMode::SmoothMorph && m_config.gcode_flavor.value == gcfKlipper &&
+                           this->conformal_pressure_advance().value > 0.;
+    params.ramp_length   = m_conformal_ramp && !full_ends ? StartRamp : 0.;
+    params.taper_length  = full_ends ? 0. : EndTaper;
+    params.coast_length  = full_ends ? 0. : EndCoast;
     params.open_end      = m_conformal_open_end;
     params.scored        = m_conformal_scored;
     if (m_conformal_pa_tracker && m_conformal_pa_tracker->along_road() && path.role() != erIroning)

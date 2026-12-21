@@ -5972,8 +5972,8 @@ void PrintConfigDef::init_fff_params()
     def = this->add("nonplanar_duct_graze_limit", coInt);
     def->label    = L("Duct graze limit");
     def->category = L("Quality");
-    def->tooltip  = L("Moves the cooling duct may brush printed plastic, deeper than the collision tolerance, before a curved slicing method "
-                      "counts them as collisions. Fewer are reported as a warning. Default: 200.");
+    def->tooltip  = L("Moves the cooling duct may brush printed plastic, up to 1 mm past the collision tolerance, before a curved slicing method "
+                      "counts them as collisions. Fewer are reported as a warning; deeper duct contacts always count as collisions. Default: 200.");
     def->min      = 0;
     def->mode     = comAdvanced;
     def->set_default_value(new ConfigOptionInt(200));

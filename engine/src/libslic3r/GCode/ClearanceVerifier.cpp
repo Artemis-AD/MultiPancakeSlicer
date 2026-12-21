@@ -58,6 +58,7 @@ constexpr double ContactTolerance = 1e-5;
 constexpr double SameLayerTolerance = 0.02, TipRingHeight = 0.25;
 constexpr double LandContactMax = 0.10, LandContactShare = 0.5, StrictLandContact = 0.02;
 constexpr double ExactNozzleSlack = 0.01;
+constexpr double DuctGrazeDepth = 1.0;
 
 bool tip_ring(const Nonplanar::HeadBox &raw, const Nonplanar::HeadEnvelope &head, bool nozzle, bool infinite)
 {
@@ -441,6 +442,24 @@ public:
     double clearance(const Vec3d &a, const Vec3d &b, const PreparedHead &head,
                      size_t run, bool extruding, std::string &component, size_t limit, unsigned int layer, bool &tolerated) const
     {
+        const double first = clearance_at(a, b, head, run, extruding, component, limit, layer, tolerated);
+        if (!(first < -ContactTolerance)) return first;
+        const uint32_t struck = t_last_struck;
+        const Vec3d    up     = Vec3d::UnitZ();
+        double         lift   = -first;
+        for (int step = 0; step < 4096; ++step) {
+            std::string ignored;
+            bool        ignored_tolerated = false;
+            const double gap = clearance_at(a + lift * up, b + lift * up, head, run, extruding, ignored, limit, layer, ignored_tolerated, -ContactTolerance);
+            if (!(gap < -ContactTolerance)) break;
+            lift += std::max(-gap, 1e-4);
+        }
+        t_last_struck = struck;
+        return -lift;
+    }
+    double clearance_at(const Vec3d &a, const Vec3d &b, const PreparedHead &head,
+                        size_t run, bool extruding, std::string &component, size_t limit, unsigned int layer, bool &tolerated, double bound = Inf) const
+    {
         struct Query { const PreparedBox *prepared; Vec3d lo, hi; std::array<int, 3> c0, c1; };
         thread_local std::vector<Query> queries;
         thread_local std::vector<const Cell *> cells;
@@ -453,7 +472,7 @@ public:
             q.lo = a.cwiseMin(b) + prepared.box.min; q.hi = a.cwiseMax(b) + prepared.box.max;
             q.c0 = cell_of(q.lo); q.c1 = cell_of(q.hi);
         }
-        double best = Inf;
+        double best = bound;
         size_t best_q = queries.size();
         t_last_struck = uint32_t(-1);
         struct { uint32_t id = uint32_t(-1); Corners corners; BeadAxes axes; } bead;
@@ -1882,7 +1901,7 @@ ClearanceReport verify_clearance(const GCodeProcessorResult &result, const Clear
                 ++report.machine_hit_moves;
                 continue;
             }
-            if (duct_grazes && hit.duct) {
+            if (duct_grazes && hit.duct && hit.penetration <= params.head.contact_tolerance + DuctGrazeDepth) {
                 ++report.duct_graze_moves;
                 report.per_move[i] = 0.f;
                 continue;
