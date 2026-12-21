@@ -93,6 +93,13 @@
 .device-job-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-2) var(--s-4); font: var(--t-small); color: var(--ink-3); }
 .device-job-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: var(--s-3); }
 .device-job-actions .btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--s-2); }
+.skip-objects { display: grid; gap: var(--s-2); }
+.skip-objects > .select-row { min-width: 0; }
+.skip-objects > .select-row[data-skipped] { cursor: default; color: var(--ink-3); }
+.skip-objects > .select-row > .control-check:disabled { cursor: default; opacity: 1; }
+.skip-objects > .select-row > .control-check[data-state=checked]:disabled { background: var(--ink-3); border-color: var(--ink-3); color: var(--panel); }
+.skip-object-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skip-objects .status-text { flex: none; font: var(--t-small); }
 .device-messages > h2 { color: var(--status-warn); }
 .device-ams, .device-slot-map { container: device-slots / inline-size; }
 .device-slots-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); min-height: var(--h-compact); margin-bottom: var(--s-2); }

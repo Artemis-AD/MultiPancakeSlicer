@@ -122,6 +122,9 @@ type Job struct {
 	clearanceOnce sync.Once
 	clearance     clearanceVerdict
 
+	objectsOnce sync.Once
+	objects     []PrintObject
+
 	mu            sync.Mutex
 	transitions   []JobTransition
 	transitionSeq uint64

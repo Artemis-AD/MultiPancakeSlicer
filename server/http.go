@@ -162,6 +162,7 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 	mux.HandleFunc("POST /api/printer-connections/{printer}/tray", s.setTray)
 	mux.HandleFunc("POST /api/printer-connections/{printer}/unload", s.unloadFilament)
 	mux.HandleFunc("POST /api/printer-connections/{printer}/control", s.controlConnection)
+	mux.HandleFunc("POST /api/printer-connections/{printer}/skip", s.skipObjects)
 	mux.HandleFunc("POST /api/printer-connections/{printer}/files", s.sendFile)
 	mux.HandleFunc("POST /api/printer-connections/{printer}/device", s.deviceControl)
 	mux.HandleFunc("GET /api/printer-sends", s.listSends)

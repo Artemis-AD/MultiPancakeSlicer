@@ -377,7 +377,7 @@ func (s *Server) snapshot() statusSnapshot {
 	}
 	m.hub.mu.Unlock()
 	for i := range snap.Status {
-		snap.Status[i].Job = s.deviceJob(snap.Status[i])
+		snap.Status[i] = s.withJob(snap.Status[i])
 	}
 	sort.Slice(snap.Status, func(i, j int) bool { return snap.Status[i].Printer < snap.Status[j].Printer })
 	active := map[string]bool{}

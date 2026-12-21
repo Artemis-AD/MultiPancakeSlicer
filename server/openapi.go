@@ -101,6 +101,9 @@ func apiOperations() []apiOperation {
 			Extruder *int   `json:"extruder,omitempty"`
 			Value    *int   `json:"value"`
 		}{}, object{}, ""},
+		{"post", "/printer-connections/{printer}/skip", "skipObjects", struct {
+			Objects []string `json:"objects" doc:"IDs from the objects list in the printer status"`
+		}{}, object{}, ""},
 		{"get", "/printer-connections/{printer}/camera", "listCameras", nil, object{}, ""},
 		{"get", "/printer-connections/{printer}/cfs", "readCFSFilaments", nil, object{}, ""},
 		{"get", "/printer-connections/{printer}/camera/{camera}", "cameraStream", nil, nil, "multipart/x-mixed-replace"},
