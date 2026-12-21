@@ -4902,7 +4902,9 @@ void GCode::process_layers(
                 
             spiral_mode.enable(in.spiral_vase_enable);
             bool last_layer = in.layer_id == layers_to_print.size() - 1;
-            return { spiral_mode.process_layer(std::move(in.gcode), last_layer), in.layer_id, in.spiral_vase_enable, in.cooling_buffer_flush};
+            std::string gcode = in.wave_vase ? spiral_mode.process_wave_layer(in.gcode, *in.wave_vase, in.wave_limits, in.layer_id) :
+                                               spiral_mode.process_layer(in.gcode, last_layer);
+            return { std::move(gcode), in.layer_id, in.spiral_vase_enable, in.cooling_buffer_flush};
         });
     const auto pressure_equalizer = tbb::make_filter<LayerResult, LayerResult>(slic3r_tbb_filtermode::serial_in_order,
         [pressure_equalizer = this->m_pressure_equalizer.get()](LayerResult in) -> LayerResult {
@@ -4995,7 +4997,9 @@ void GCode::process_layers(
                 return in;
             spiral_mode.enable(in.spiral_vase_enable);
             bool last_layer = in.layer_id == layers_to_print.size() - 1;
-            return { spiral_mode.process_layer(std::move(in.gcode), last_layer), in.layer_id, in.spiral_vase_enable, in.cooling_buffer_flush };
+            std::string gcode = in.wave_vase ? spiral_mode.process_wave_layer(in.gcode, *in.wave_vase, in.wave_limits, in.layer_id) :
+                                               spiral_mode.process_layer(in.gcode, last_layer);
+            return { std::move(gcode), in.layer_id, in.spiral_vase_enable, in.cooling_buffer_flush };
         });
     const auto pressure_equalizer = tbb::make_filter<LayerResult, LayerResult>(slic3r_tbb_filtermode::serial_in_order,
         [pressure_equalizer = this->m_pressure_equalizer.get()](LayerResult in) -> LayerResult {
@@ -7419,9 +7423,48 @@ LayerResult GCode::process_layer(
         gcode += insert_timelapse_gcode();
     }
 
+    if (result.spiral_vase_enable && object_layer != nullptr && Nonplanar::WaveVase::requested(*object_layer->object()))
+        this->plan_wave_vase(print, *object_layer, result);
+
     result.gcode = std::move(gcode);
     result.cooling_buffer_flush = object_layer || raft_layer || last_layer;
     return result;
+}
+
+void GCode::plan_wave_vase(const Print &print, const Layer &layer, LayerResult &result)
+{
+    const PrintObject &object = *layer.object();
+    if (m_wave_vase_object != &object) {
+        m_wave_vase_object = &object;
+        m_wave_vase.reset();
+        std::string why;
+        const auto  changes = print.model().get_curr_plate_custom_gcodes().gcodes;
+        std::shared_ptr<const Nonplanar::WaveVase> vase;
+        if (std::any_of(changes.begin(), changes.end(), [](const CustomGCode::Item &item) { return item.type == CustomGCode::ToolChange; }))
+            why = "can't mix with filament changes";
+        else
+            vase = Nonplanar::WaveVase::build(object, layer.id(), why);
+        const std::string name = object.model_object()->name;
+        if (!vase)
+            const_cast<Print &>(print).active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL,
+                WarningCode{ "vase_waves_skipped", warning_object(name) }, Slic3r::format(_u8L("%1%: rim waves skipped—%2%."), name, why));
+        else {
+            BOOST_LOG_TRIVIAL(info) << "Wavy vase: rim height " << vase->rim_height() << " mm on " << name;
+            if (vase->rim_height() < m_config.vase_rim_height.value - 0.01) {
+                char height[32];
+                snprintf(height, sizeof(height), "%.1f", vase->rim_height());
+                const_cast<Print &>(print).active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL,
+                    WarningCode{ "vase_waves_limited", warning_object(name), nlohmann::json{ { "height", height } }.dump() },
+                    Slic3r::format(_u8L("%1%: rim waves lowered to %2% mm for clearance."), name, height));
+            }
+        }
+        m_wave_vase = std::move(vase);
+    }
+    if (!m_wave_vase || layer.id() < m_wave_vase->first_layer())
+        return;
+    result.wave_vase = m_wave_vase;
+    result.wave_limits = { this->point_to_gcode(Point(0, 0)) + m_writer.get_xy_offset().cast<double>(), this->conformal_max_speed_z(),
+                           FILAMENT_CONFIG(filament_max_volumetric_speed), m_writer.filament()->filament_crossection() };
 }
 
 void GCode::apply_print_config(const PrintConfig &print_config)

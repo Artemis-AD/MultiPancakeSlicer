@@ -25,6 +25,7 @@
 #include "Nonplanar/HeadEnvelope.hpp"
 #include "Nonplanar/HeightField.hpp"
 #include "Nonplanar/Wave.hpp"
+#include "Nonplanar/WaveVase.hpp"
 #include "Nonplanar/ShellSeams.hpp"
 #include "GCode/ToolOrdering.hpp"
 #include "GCode/WipeTower.hpp"
@@ -213,6 +214,8 @@ struct LayerResult {
     bool        spiral_vase_enable { false };
     bool        cooling_buffer_flush { false };
     bool        nop_layer_result { false };
+    std::shared_ptr<const Nonplanar::WaveVase> wave_vase {};
+    SpiralVase::WaveLimits wave_limits {};
 
     static LayerResult make_nop_layer_result() { return {"", std::numeric_limits<size_t>::max(), false, false, true}; }
 };
@@ -783,6 +786,9 @@ protected:
 
     std::unique_ptr<CoolingBuffer>      m_cooling_buffer;
     std::unique_ptr<SpiralVase>         m_spiral_vase;
+    void                                plan_wave_vase(const Print &print, const Layer &layer, LayerResult &result);
+    std::shared_ptr<const Nonplanar::WaveVase> m_wave_vase;
+    const PrintObject                  *m_wave_vase_object { nullptr };
     std::unique_ptr<PressureEqualizer>  m_pressure_equalizer;
     
     std::unique_ptr<AdaptivePAProcessor>      m_pa_processor;

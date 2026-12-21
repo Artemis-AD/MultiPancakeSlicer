@@ -8185,6 +8185,32 @@ def = this->add("wave_overhang_spacing_mode", coEnum);
     def->set_default_value(new ConfigOptionFloat(0));
     def->mode = comAdvanced;
 
+    def = this->add("vase_rim_waves", coInt);
+    def->label = L("Rim waves");
+    def->tooltip = L("Waves around a spiral vase rim. 0 for flat.");
+    def->min = 0;
+    def->max = 40;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("vase_rim_height", coFloat);
+    def->label = L("Rim height");
+    def->tooltip = L("Wave height from trough to crest; auto-trimmed for clearance.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->max = 100;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloat(4));
+
+    def = this->add("vase_rim_twist", coFloat);
+    def->label = L("Twist");
+    def->tooltip = L("Twists the waves up the vase (360° = one full wave).");
+    def->sidetext = u8"°";
+    def->min = -3600;
+    def->max = 3600;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloat(0));
+
     def = this->add("timelapse_type", coEnum);
     def->label = L("Timelapse");
     def->tooltip = L("If smooth or traditional mode is selected, a timelapse video will be generated for each print. After each layer is printed, a snapshot is taken with the chamber camera. All of these snapshots are composed into a timelapse video when printing completes. If smooth mode is selected, the toolhead will move to the excess chute after each layer is printed and then take a snapshot. Since the melt filament may leak from the nozzle during the process of taking a snapshot, a prime tower is required for smooth mode to wipe the nozzle.");

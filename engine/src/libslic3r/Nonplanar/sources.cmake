@@ -132,6 +132,8 @@ set(nonplanar_sources
     Nonplanar/Validate.cpp
     Nonplanar/Wave.cpp
     Nonplanar/Wave.hpp
+    Nonplanar/WaveVase.cpp
+    Nonplanar/WaveVase.hpp
 )
 
 set(nonplanar_utility_sources

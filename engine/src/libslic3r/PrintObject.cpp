@@ -1959,6 +1959,9 @@ const std::unordered_set<std::string> &PrintObject::gcode_only_options()
         "wipe_inward_distance",
         "spiral_starting_flow_ratio",
         "spiral_finishing_flow_ratio",
+        "vase_rim_waves",
+        "vase_rim_height",
+        "vase_rim_twist",
     };
     return keys;
 }
