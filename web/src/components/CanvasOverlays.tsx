@@ -17,7 +17,7 @@ import { setCompareWanted } from '../compare';
 import { toggleNonplanarView, useNonplanarView, usePatchPreview } from '../patch-preview';
 import { applyRecommended, curveFailures, pendingRecommendations, plateResults, sliceFlatInstead, tryIgnoreDuct, trySmoothest, type CurveFailure } from '../recommend';
 import { useSmoothestShare } from '../smoothest-alternative';
-import { effectiveConfig, getState, isSelected, mapPaint, printerPreset, setState, useStore, type Gizmo } from '../state/store';
+import { canScaleTogether, effectiveConfig, getState, mapPaint, printerPreset, setState, useStore, type Gizmo } from '../state/store';
 import { IconButton } from './Icon';
 import { Caret } from './Caret';
 import { canPerformCut, cutBlocked, initialCut, setCut, toggleCut } from '../plater/cut';
@@ -77,7 +77,7 @@ export function CanvasToolbar() {
   const locked = project ? ' — instances cannot be added or removed from an opened project' : '';
   const placeholder = useStore((s) => s.objects.find((o) => o.id === s.selected?.object)?.project?.placeholder);
   const edit = !!sel && !placeholder && !sel.all;
-  const scalable = useStore((s) => !!s.selected?.all && s.objects.some((o) => !o.project?.placeholder && o.instances.some((i) => isSelected(s.selected, o.id, i.id))));
+  const scalable = useStore(canScaleTogether);
   const splitParts = useStore((s) => !s.objects.find((o) => o.id === s.selected?.object)?.volumes?.length);
   const cutBlock = useStore(cutBlocked);
   const paint = useStore(canPaint);

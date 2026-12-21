@@ -187,14 +187,15 @@ export function TransformPanel() {
     }
   }
   if (!active || !valid) return null;
+  const count = new Set(picked.map(({ o }) => o.id)).size, countLabel = `${count} object${count === 1 ? '' : 's'}`;
   if (multi) return <Popover.Root open onOpenChange={open => { if (!open) close(); }}>
     <Popover.Anchor asChild><div className="transform-anchor" /></Popover.Anchor>
-    <InLayer portal={Popover.Portal}><Popover.Content className="xf transform-floating" aria-label={`Scale ${picked.length} objects`} side="bottom" align="start" sideOffset={0} collisionPadding={12}
+    <InLayer portal={Popover.Portal}><Popover.Content className="xf transform-floating" aria-label={`Scale ${countLabel}`} side="bottom" align="start" sideOffset={0} collisionPadding={12}
       onOpenAutoFocus={e => e.preventDefault()} onCloseAutoFocus={e => e.preventDefault()}
       onInteractOutside={e => e.preventDefault()} onEscapeKeyDown={e => { e.stopPropagation(); close(); }}>
       <div className="xf-head"><span className="xf-label">Scale</span><button type="button" className="xf-fold" aria-label="Close transform" onClick={close}><Glyph name="close" size={14} /></button></div>
-      <div className="xf-selection">{picked.length} objects</div>
-      <MultiScale items={picked!} />
+      <div className="xf-selection">{countLabel}</div>
+      <MultiScale items={picked} />
     </Popover.Content></InLayer>
   </Popover.Root>;
   if (!o) return null;
