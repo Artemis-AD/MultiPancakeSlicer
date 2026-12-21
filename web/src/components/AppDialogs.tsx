@@ -103,14 +103,14 @@ function Preferences() {
             <h3 className="modal-group">CLI &amp; MCP</h3>
             <label className="modal-check"><Check checked={localAccess.enabled} onCheckedChange={(next) => updateLocalAccess({ enabled: next })} />Allow local CLI and MCP</label>
             <label className="modal-check"><Check checked={localAccess.printerControl} disabled={!localAccess.enabled} onCheckedChange={(next) => updateLocalAccess({ printerControl: next })} />Allow printer control</label>
-            <div className="form-row"><span>MCP client config</span><button type="button" className="btn-secondary" disabled={!localAccess.enabled} onClick={() => void copyMcpConfig()}>{copied ? 'Copied' : 'Copy JSON'}</button></div>
+            <div className="form-row"><span>MCP client config</span><span><button type="button" className="btn" disabled={!localAccess.enabled} onClick={() => void copyMcpConfig()}>{copied ? 'Copied' : 'Copy JSON'}</button></span></div>
           </>
         )}
         {!desktop && (
           <>
             <h3 className="modal-group">CLI &amp; MCP</h3>
             <div className="form-row"><span>MCP client config<InfoTip label="MCP client config">{`Connects pancakeslicer mcp to ${serverUrl}.\npancakeslicer comes with the desktop app and the Docker image (docker exec -i CONTAINER pancakeslicer mcp).`}</InfoTip></span>
-              <button type="button" className="btn-secondary" onClick={() => void copyMcpConfig()}>{copied ? 'Copied' : 'Copy JSON'}</button></div>
+              <span><button type="button" className="btn" onClick={() => void copyMcpConfig()}>{copied ? 'Copied' : 'Copy JSON'}</button></span></div>
           </>
         )}
         <h3 className="modal-group">Advanced</h3>

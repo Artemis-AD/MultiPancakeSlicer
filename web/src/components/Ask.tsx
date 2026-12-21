@@ -1,4 +1,5 @@
 import { useState, useSyncExternalStore } from 'react';
+import { Check } from './Check';
 import { Modal, ModalBody, ModalFooter, ModalTitle } from './Modal';
 
 type Ask = { title: string; message?: string; value?: string; range?: [number, number]; choices?: string[]; checks?: { id: string; label: string }[]; buttons?: [string, string | null]; danger?: boolean; alternative?: string;  validate?(v: string): string | null; resolve(v: string | null): void };
@@ -62,7 +63,7 @@ function AskDialog({ a }: { a: Ask }) {
             <label key={c} className="select-row"><input type="radio" name="ask-choice" checked={text === String(i)} onChange={() => setText(String(i))} />{c}</label>
           ))}</div>}
           {a.checks && <div className="ask-choices" role="group" aria-label={a.title}>{a.checks.map((c) => (
-            <label key={c.id} className="select-row"><input type="checkbox" checked={checked.includes(c.id)} onChange={(e) => toggle(c.id, e.currentTarget.checked)} />{c.label}</label>
+            <label key={c.id} className="select-row"><Check checked={checked.includes(c.id)} onCheckedChange={(on) => toggle(c.id, on)} />{c.label}</label>
           ))}</div>}
           {a.value !== undefined && !a.range && !a.choices && !a.checks && <input className="text" aria-label={a.title} aria-invalid={!!problem || undefined} value={text} onChange={(e) => setText(e.target.value)} onFocus={(e) => e.currentTarget.select()} />}
           {problem && <p className="ask-problem" role="alert">{problem}</p>}
