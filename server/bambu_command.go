@@ -114,7 +114,11 @@ func (s *Server) runBambuCommand(ctx context.Context, p *PrinterConfig, secret s
 			}
 			if run.state == CommandPending {
 				if state, code, args := c.judge(rep, run.accepted); state != CommandPending {
-					run.to(state, newFailure(code, args...))
+					var refusal failure
+					if code != "" {
+						refusal = newFailure(code, args...)
+					}
+					run.to(state, refusal)
 				}
 			}
 		case <-ctx.Done():
