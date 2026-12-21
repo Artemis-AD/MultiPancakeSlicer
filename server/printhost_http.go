@@ -94,7 +94,8 @@ func sendHTTP(ctx context.Context, u *upload) (string, error) {
 			Started bool `json:"print_started"`
 			Queued  bool `json:"print_queued"`
 		}
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&reply); err != nil || !reply.Started {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if err := decodeLoose(raw, &reply); err != nil || !reply.Started {
 			u.outcome = "unconfirmed"
 			if reply.Queued {
 				return u.placed() + " and queued the print.", nil
@@ -170,7 +171,8 @@ func moonrakerAnswers(ctx context.Context, p *PrinterConfig, base *url.URL) bool
 			Klippy *string `json:"klippy_state"`
 		} `json:"result"`
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&info) == nil && info.Result != nil && info.Result.Klippy != nil
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	return decodeLoose(raw, &info) == nil && info.Result != nil && info.Result.Klippy != nil
 }
 
 func limitSendBuffer(conn net.Conn) {

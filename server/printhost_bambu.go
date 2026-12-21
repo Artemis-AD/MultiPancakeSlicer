@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"regexp"
@@ -409,7 +410,7 @@ func mqttPayload(kind byte, body []byte) []byte {
 	return body[2+topicLength:]
 }
 
-func refusedForAuth(result, reason string, code bambuCode) bool {
+func refusedForAuth(result, reason string, code int) bool {
 	return !strings.EqualFold(result, "success") && (strings.Contains(strings.ToLower(reason), "verif") || code == 84033543)
 }
 
@@ -479,13 +480,15 @@ func mqttProjectFile(ctx context.Context, u *upload, plate, md5sum string) (stri
 				GcodeFile string `json:"gcode_file"`
 			} `json:"print"`
 		}
-		if bambuDecode(payload, &message) != nil {
+		if decodeLoose(payload, &message) != nil {
 			continue
 		}
 		m := message.Print
 		switch {
-		case m.Command == "project_file" && m.Sequence == sequence && m.ErrCode == 0 && strings.EqualFold(m.Result, "success"):
-			start.to(StartAccepted, nil)
+		case m.Command == "project_file" && m.Sequence == sequence && !m.refused():
+			if m.Result != "" {
+				start.to(StartAccepted, nil)
+			}
 		case m.Command == "project_file" && m.Sequence == sequence:
 			reason := cmpOr(m.Reason, m.Result)
 			if refusedForAuth(m.Result, m.Reason, m.ErrCode) {
@@ -632,7 +635,7 @@ func testBambu(ctx context.Context, p *PrinterConfig, secret string) PrinterTest
 				} `json:"module"`
 			} `json:"info"`
 		}
-		if bambuDecode(mqttPayload(kind, body), &message) != nil {
+		if decodeLoose(mqttPayload(kind, body), &message) != nil {
 			continue
 		}
 		if m := message.Print; m.Command == "gcode_line" && m.Sequence == sequence {
@@ -913,8 +916,37 @@ func mergeReport(into, delta map[string]any) {
 				continue
 			}
 		}
+		if units, ok := v.([]any); ok && k == "ams" {
+			mergeUnits(into[k], units)
+		}
 		into[k] = v
 	}
+}
+
+func mergeUnits(into any, delta []any) {
+	known, _ := into.([]any)
+	for i, v := range delta {
+		unit, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, k := range known {
+			if old, ok := k.(map[string]any); ok && fmt.Sprint(old["id"]) == fmt.Sprint(unit["id"]) {
+				merged := maps.Clone(old)
+				maps.Copy(merged, unit)
+				delta[i] = merged
+			}
+		}
+	}
+}
+
+func unitsCarryTrays(print map[string]any) bool {
+	ams, _ := print["ams"].(map[string]any)
+	units, ok := ams["ams"].([]any)
+	return ok && !slices.ContainsFunc(units, func(v any) bool {
+		unit, _ := v.(map[string]any)
+		return unit["tray"] == nil
+	})
 }
 
 func amsBambu(ctx context.Context, p *PrinterConfig, secret string) ([]AMSTray, error) {
@@ -943,7 +975,7 @@ func amsBambu(ctx context.Context, p *PrinterConfig, secret string) ([]AMSTray, 
 				Msg *int `json:"msg"`
 			} `json:"print"`
 		}
-		if bambuDecode(mqttPayload(kind, body), &message) != nil || message.Print == nil {
+		if decodeLoose(mqttPayload(kind, body), &message) != nil || message.Print == nil {
 			continue
 		}
 		if trays := message.Print.trays(); trays != nil {
@@ -992,23 +1024,20 @@ func monitorBambu(ctx context.Context, p *PrinterConfig, secret string, publish 
 		if json.Unmarshal(mqttPayload(kind, body), &message) != nil || message.Print == nil {
 			continue
 		}
+		r := bambuHeard{full: fmt.Sprint(message.Print["msg"]) == "0", trays: unitsCarryTrays(message.Print)}
 		mergeReport(state, message.Print)
 		raw, _ := json.Marshal(state)
 		var report bambuReport
-		r := bambuHeard{full: message.Print["msg"] == float64(0)}
-		if bambuDecode(raw, &report) == nil && report.State != "" {
+		if decodeLoose(raw, &report) == nil && report.State != "" {
 			last = time.Now()
 			st := report.status()
 			publish(st)
 			r.status = &st
 		}
 		r.state = report.trays()
-		if ams, ok := message.Print["ams"].(map[string]any); ok {
-			_, r.trays = ams["ams"].([]any)
-		}
 		if command, _ := message.Print["command"].(string); command != "" && command != "push_status" {
 			echo := &bambuEcho{}
-			if b, err := json.Marshal(message.Print); err == nil && bambuDecode(b, echo) == nil {
+			if b, err := json.Marshal(message.Print); err == nil && decodeLoose(b, echo) == nil {
 				r.echo = echo
 			}
 		}
@@ -1037,7 +1066,7 @@ func bambuPublish(ctx context.Context, p *PrinterConfig, secret, scope string, c
 				return
 			}
 			var message map[string]bambuEcho
-			if bambuDecode(mqttPayload(kind, body), &message) != nil {
+			if decodeLoose(mqttPayload(kind, body), &message) != nil {
 				continue
 			}
 			if e := message[scope]; e.Command == action && e.Sequence == sequence {

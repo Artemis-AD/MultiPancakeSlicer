@@ -96,7 +96,7 @@ func (h *hostSession) call(ctx context.Context, method, target string, body []by
 			return resp.StatusCode, fmt.Errorf("The printer returned HTTP %d%s", resp.StatusCode, jsonMessage(raw))
 		}
 		if out != nil && len(raw) > 0 {
-			if err := json.Unmarshal(raw, out); err != nil {
+			if err := decodeLoose(raw, out); err != nil {
 				return resp.StatusCode, fmt.Errorf("The printer returned an unexpected response format.")
 			}
 		}
@@ -109,14 +109,14 @@ func jsonMessage(raw []byte) string {
 		Error   json.RawMessage `json:"error"`
 		Message string          `json:"message"`
 	}
-	if json.Unmarshal(raw, &j) != nil {
+	if decodeLoose(raw, &j) != nil {
 		return ""
 	}
 	text := j.Message
 	var nested struct {
 		Message string `json:"message"`
 	}
-	if text == "" && json.Unmarshal(j.Error, &nested) == nil {
+	if text == "" && decodeLoose(j.Error, &nested) == nil {
 		text = nested.Message
 	}
 	if text == "" {
@@ -211,6 +211,8 @@ func statusHTTP(ctx context.Context, h *hostSession, base *url.URL) (PrinterStat
 		}
 		st.Detail, st.File = job.State, job.Job.File.Name
 		switch word := strings.ToLower(job.State); {
+		case word == "":
+			st.State = "busy"
 		case strings.HasPrefix(word, "printing"), strings.HasPrefix(word, "starting"), strings.HasPrefix(word, "sending"):
 			st.State = "printing"
 		case strings.HasPrefix(word, "paus"), word == "resuming":

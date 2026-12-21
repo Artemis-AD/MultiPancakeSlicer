@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,9 +16,9 @@ func duetTime() string { return time.Now().Format("2006-01-02T15:04:05") }
 
 func duetConnect(ctx context.Context, h *hostSession, base *url.URL) (string, error) {
 	var reply struct {
-		Err        int    `json:"err"`
-		SessionKey *int64 `json:"sessionKey"`
-		Board      string `json:"boardType"`
+		Err        replyCode `json:"err"`
+		SessionKey *int64    `json:"sessionKey"`
+		Board      string    `json:"boardType"`
 	}
 	q := url.Values{"password": {cmpOr(h.secret, "reprap")}, "time": {duetTime()}}
 	code, err := h.call(ctx, "GET", base.JoinPath("/rr_connect").String()+"?"+q.Encode(), nil, &reply)
@@ -50,7 +51,7 @@ func duetDisconnect(h *hostSession, base *url.URL) {
 
 func duetGcode(ctx context.Context, h *hostSession, base *url.URL, gcode string) error {
 	var reply struct {
-		Err *int `json:"err"`
+		Err *replyCode `json:"err"`
 	}
 	if _, err := h.call(ctx, "GET", base.JoinPath("/rr_gcode").String()+"?"+url.Values{"gcode": {gcode}}.Encode(), nil, &reply); err != nil {
 		return err
@@ -86,7 +87,10 @@ func sendDuet(ctx context.Context, u *upload) (string, error) {
 	}
 	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 	resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode > 299 || !strings.Contains(strings.ReplaceAll(string(answer), " ", ""), `"err":0`) {
+	var saved struct {
+		Err *replyCode `json:"err"`
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 || decodeLoose(answer, &saved) != nil || saved.Err == nil || *saved.Err != 0 {
 		return "", fmt.Errorf("The Duet board couldn't save the uploaded file (HTTP %d).", resp.StatusCode)
 	}
 	if !u.start {
@@ -124,11 +128,13 @@ func statusDuet(ctx context.Context, h *hostSession, base *url.URL) (PrinterStat
 	st := PrinterStatus{Online: true}
 	model := func(key string, out any) error {
 		var reply struct {
-			Result any `json:"result"`
+			Result json.RawMessage `json:"result"`
 		}
-		reply.Result = out
 		_, err := h.call(ctx, "GET", base.JoinPath("/rr_model").String()+"?"+url.Values{"key": {key}, "flags": {"d99vn"}}.Encode(), nil, &reply)
-		return err
+		if err != nil || len(reply.Result) == 0 {
+			return err
+		}
+		return decodeLoose(reply.Result, out)
 	}
 	var state struct {
 		Status string `json:"status"`

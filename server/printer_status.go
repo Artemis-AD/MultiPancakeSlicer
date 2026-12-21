@@ -37,20 +37,16 @@ type bambuHeard struct {
 }
 
 type bambuEcho struct {
-	Command  string    `json:"command"`
-	Sequence string    `json:"sequence_id"`
-	Result   string    `json:"result"`
-	Reason   string    `json:"reason"`
-	ErrCode  bambuCode `json:"err_code"`
+	Command  string `json:"command"`
+	Sequence string `json:"sequence_id"`
+	Result   string `json:"result"`
+	Reason   string `json:"reason"`
+	ErrCode  int    `json:"err_code"`
 }
 
-type bambuCode int
-
-func (c *bambuCode) UnmarshalJSON(raw []byte) error {
-	if n := bambuNumber(raw); n != nil {
-		*c = bambuCode(*n)
-	}
-	return nil
+func (e bambuEcho) refused() bool {
+	verdict := cmpOr(e.Result, e.Reason)
+	return e.ErrCode != 0 || verdict != "" && !strings.EqualFold(verdict, "success")
 }
 
 func (h *statusHub) listen(key string) (<-chan bambuHeard, func()) {

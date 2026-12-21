@@ -40,15 +40,15 @@ type moonrakerStatus struct {
 
 func (s *moonrakerStatus) UnmarshalJSON(raw []byte) error {
 	type plain moonrakerStatus
-	if err := json.Unmarshal(raw, (*plain)(s)); err != nil {
+	if err := decodeLoose(raw, (*plain)(s)); err != nil {
 		return err
 	}
 	return json.Unmarshal(raw, &s.Objects)
 }
 
 type moonrakerHeater struct {
-	Temperature float64 `json:"temperature"`
-	Target      float64 `json:"target"`
+	Temperature *float64 `json:"temperature"`
+	Target      float64  `json:"target"`
 }
 
 type moonrakerMetadata struct {
@@ -96,11 +96,11 @@ func statusMoonraker(ctx context.Context, h *hostSession, base *url.URL) (Printe
 		}
 	}
 	applyMoonrakerJob(&st, s, metadata)
-	if s.Extruder != nil {
-		st.Nozzle = &Temp{Actual: s.Extruder.Temperature, Target: s.Extruder.Target}
+	if s.Extruder != nil && s.Extruder.Temperature != nil {
+		st.Nozzle = &Temp{Actual: *s.Extruder.Temperature, Target: s.Extruder.Target}
 	}
-	if s.Bed != nil {
-		st.Bed = &Temp{Actual: s.Bed.Temperature, Target: s.Bed.Target}
+	if s.Bed != nil && s.Bed.Temperature != nil {
+		st.Bed = &Temp{Actual: *s.Bed.Temperature, Target: s.Bed.Target}
 	}
 	layout.apply(&st, s.Objects)
 	return st, nil
@@ -186,7 +186,7 @@ func (l *moonrakerLayout) apply(st *PrinterStatus, objects map[string]json.RawMe
 			Temperature *float64 `json:"temperature"`
 			Target      float64  `json:"target"`
 		}
-		if json.Unmarshal(raw, &reading) == nil && reading.Temperature != nil {
+		if decodeLoose(raw, &reading) == nil && reading.Temperature != nil {
 			st.Chamber = &Temp{Actual: *reading.Temperature, Target: reading.Target}
 			if strings.HasPrefix(l.chamber, "heater_generic ") && l.chamberMax > 0 {
 				heater := strings.TrimPrefix(l.chamber, "heater_generic ")
@@ -202,7 +202,7 @@ func (l *moonrakerLayout) apply(st *PrinterStatus, objects map[string]json.RawMe
 		var reading struct {
 			Speed *float64 `json:"speed"`
 		}
-		if raw, ok := objects[object]; !ok || json.Unmarshal(raw, &reading) != nil || reading.Speed == nil {
+		if raw, ok := objects[object]; !ok || decodeLoose(raw, &reading) != nil || reading.Speed == nil {
 			continue
 		}
 		name, script := "part", func(v int) string { return fmt.Sprintf("M106 S%d", int(math.Round(float64(v)*255/100))) }
@@ -256,6 +256,9 @@ func applyMoonrakerJob(st *PrinterStatus, s moonrakerStatus, metadata moonrakerM
 	stats := s.PrintStats
 	st.Detail, st.File = stats.State, stats.Filename
 	st.State = map[string]string{"standby": "idle", "printing": "printing", "paused": "paused", "complete": "finished", "cancelled": "idle", "error": "failed"}[stats.State]
+	if st.State == "" {
+		st.State = "busy"
+	}
 	if stats.State == "error" && stats.Message != "" {
 		st.Detail = stats.Message
 	}

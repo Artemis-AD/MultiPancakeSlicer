@@ -76,7 +76,8 @@ func crealityInfo(ctx context.Context, p *PrinterConfig) string {
 	var info struct {
 		Model string `json:"model"`
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&info) != nil {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if decodeLoose(raw, &info) != nil {
 		return ""
 	}
 	return strings.TrimSpace(info.Model)
@@ -252,81 +253,26 @@ func (c *crealityWS) readMessage() ([]byte, error) {
 	}
 }
 
-type crealityFloat float64
-
-func (f *crealityFloat) UnmarshalJSON(b []byte) error {
-	b = bytes.TrimSpace(b)
-	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
-		return nil
-	}
-	if b[0] == '"' {
-		var s string
-		if err := json.Unmarshal(b, &s); err != nil {
-			return err
-		}
-		v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-		if err != nil {
-			return nil
-		}
-		*f = crealityFloat(v)
-		return nil
-	}
-	var v float64
-	if err := json.Unmarshal(b, &v); err != nil {
-		return err
-	}
-	*f = crealityFloat(v)
-	return nil
-}
-
-type crealityInt int
-
-func (n *crealityInt) UnmarshalJSON(b []byte) error {
-	b = bytes.TrimSpace(b)
-	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
-		return nil
-	}
-	if b[0] == '"' {
-		var s string
-		if err := json.Unmarshal(b, &s); err != nil {
-			return err
-		}
-		v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-		if err != nil {
-			return nil
-		}
-		*n = crealityInt(math.Round(v))
-		return nil
-	}
-	var v float64
-	if err := json.Unmarshal(b, &v); err != nil {
-		return err
-	}
-	*n = crealityInt(math.Round(v))
-	return nil
-}
-
 type crealityPacket struct {
-	State            *crealityInt   `json:"state"`
-	NozzleTemp       *crealityFloat `json:"nozzleTemp"`
-	TargetNozzleTemp *crealityFloat `json:"targetNozzleTemp"`
-	BedTemp0         *crealityFloat `json:"bedTemp0"`
-	TargetBedTemp0   *crealityFloat `json:"targetBedTemp0"`
-	BoxTemp          *crealityFloat `json:"boxTemp"`
-	TargetBoxTemp    *crealityFloat `json:"targetBoxTemp"`
-	PrintProgress    *crealityFloat `json:"printProgress"`
-	PrintJobTime     *crealityInt   `json:"printJobTime"`
-	PrintLeftTime    *crealityInt   `json:"printLeftTime"`
-	Layer            *crealityInt   `json:"layer"`
-	TotalLayer       *crealityInt   `json:"TotalLayer"`
-	PrintFileName    *string        `json:"printFileName"`
-	LightSw          *crealityInt   `json:"lightSw"`
-	Model            *string        `json:"model"`
-	CFSConnect       *crealityInt   `json:"cfsConnect"`
-	CFS              *crealityCFS   `json:"boxsInfo"`
+	State            *int         `json:"state"`
+	NozzleTemp       *float64     `json:"nozzleTemp"`
+	TargetNozzleTemp *float64     `json:"targetNozzleTemp"`
+	BedTemp0         *float64     `json:"bedTemp0"`
+	TargetBedTemp0   *float64     `json:"targetBedTemp0"`
+	BoxTemp          *float64     `json:"boxTemp"`
+	TargetBoxTemp    *float64     `json:"targetBoxTemp"`
+	PrintProgress    *float64     `json:"printProgress"`
+	PrintJobTime     *int         `json:"printJobTime"`
+	PrintLeftTime    *int         `json:"printLeftTime"`
+	Layer            *int         `json:"layer"`
+	TotalLayer       *int         `json:"TotalLayer"`
+	PrintFileName    *string      `json:"printFileName"`
+	LightSw          *int         `json:"lightSw"`
+	Model            *string      `json:"model"`
+	CFSConnect       *int         `json:"cfsConnect"`
+	CFS              *crealityCFS `json:"boxsInfo"`
 	Err              *struct {
-		ErrCode int `json:"errcode"`
-		Key     int `json:"key"`
+		ErrCode replyCode `json:"errcode"`
 	} `json:"err"`
 }
 
@@ -368,57 +314,57 @@ func (s *crealityState) apply(p crealityPacket) bool {
 		changed = true
 	}
 	if p.State != nil {
-		s.state = int(*p.State)
+		s.state = *p.State
 		changed = true
 	}
 	if p.NozzleTemp != nil {
-		s.nozzle = float64(*p.NozzleTemp)
+		s.nozzle = *p.NozzleTemp
 		s.hasNozzle = true
 		changed = true
 	}
 	if p.TargetNozzleTemp != nil {
-		s.targetNozzle = float64(*p.TargetNozzleTemp)
+		s.targetNozzle = *p.TargetNozzleTemp
 		s.hasNozzle = true
 		changed = true
 	}
 	if p.BedTemp0 != nil {
-		s.bed = float64(*p.BedTemp0)
+		s.bed = *p.BedTemp0
 		s.hasBed = true
 		changed = true
 	}
 	if p.TargetBedTemp0 != nil {
-		s.targetBed = float64(*p.TargetBedTemp0)
+		s.targetBed = *p.TargetBedTemp0
 		s.hasBed = true
 		changed = true
 	}
 	if p.BoxTemp != nil {
-		s.box = float64(*p.BoxTemp)
+		s.box = *p.BoxTemp
 		s.hasBox = true
 		changed = true
 	}
 	if p.TargetBoxTemp != nil {
-		s.targetBox = float64(*p.TargetBoxTemp)
+		s.targetBox = *p.TargetBoxTemp
 		changed = true
 	}
 	if p.PrintProgress != nil {
-		s.progress = float64(*p.PrintProgress)
+		s.progress = *p.PrintProgress
 		s.hasProgress = true
 		changed = true
 	}
 	if p.PrintJobTime != nil {
-		s.jobTime = int(*p.PrintJobTime)
+		s.jobTime = *p.PrintJobTime
 		changed = true
 	}
 	if p.PrintLeftTime != nil {
-		s.leftTime = int(*p.PrintLeftTime)
+		s.leftTime = *p.PrintLeftTime
 		changed = true
 	}
 	if p.Layer != nil {
-		s.layer = int(*p.Layer)
+		s.layer = *p.Layer
 		changed = true
 	}
 	if p.TotalLayer != nil {
-		s.totalLayer = int(*p.TotalLayer)
+		s.totalLayer = *p.TotalLayer
 		changed = true
 	}
 	if p.PrintFileName != nil {
@@ -435,7 +381,7 @@ func (s *crealityState) apply(p crealityPacket) bool {
 		changed = true
 	}
 	if p.Err != nil {
-		s.errCode = p.Err.ErrCode
+		s.errCode = int(p.Err.ErrCode)
 		changed = true
 	}
 	return changed
@@ -487,7 +433,7 @@ func (s *crealityState) status() PrinterStatus {
 			st.Layer, st.Layers = ptr(s.layer), ptr(s.totalLayer)
 		}
 	}
-	if s.errCode != 0 {
+	if s.errCode > 0 {
 		st.Messages = []PrinterMessage{{Code: strconv.Itoa(s.errCode)}}
 	}
 	return st
@@ -526,7 +472,7 @@ func sendCreality(ctx context.Context, u *upload) (string, error) {
 	ws.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if raw, err := ws.readMessage(); err == nil {
 		var pkt crealityPacket
-		if bambuDecode(raw, &pkt) == nil {
+		if decodeLoose(raw, &pkt) == nil {
 			before.apply(pkt)
 		}
 	}
@@ -559,15 +505,15 @@ func (c *crealityWS) awaitStart(oldCode int) error {
 			return nil
 		}
 		var pkt crealityPacket
-		if bambuDecode(raw, &pkt) != nil || pkt.State == nil {
+		if decodeLoose(raw, &pkt) != nil || pkt.State == nil {
 			continue
 		}
 		if *pkt.State == 1 {
 			return nil
 		}
 		if *pkt.State == 0 && pkt.Err != nil && pkt.Err.ErrCode != 0 {
-			if pkt.Err.ErrCode != oldCode {
-				return crealityStartRefused(pkt.Err.ErrCode)
+			if code := int(pkt.Err.ErrCode); code != oldCode {
+				return crealityStartRefused(code)
 			}
 			repeated = true
 		}
@@ -610,7 +556,7 @@ func watchCreality(ctx context.Context, p *PrinterConfig, state *crealityState, 
 			return !asked.IsZero() && time.Since(asked) < 10*time.Second, netError(err, "the printer")
 		}
 		var pkt crealityPacket
-		if bambuDecode(raw, &pkt) != nil {
+		if decodeLoose(raw, &pkt) != nil {
 			continue
 		}
 		if state.apply(pkt) {
@@ -644,7 +590,7 @@ func testCreality(ctx context.Context, p *PrinterConfig) PrinterTest {
 			return hostFailure(netError(err, "the printer"))
 		}
 		var pkt crealityPacket
-		if json.Unmarshal(raw, &pkt) == nil {
+		if decodeLoose(raw, &pkt) == nil {
 			if model == "" && pkt.Model != nil && *pkt.Model != "" {
 				model = strings.TrimSpace(*pkt.Model)
 			}

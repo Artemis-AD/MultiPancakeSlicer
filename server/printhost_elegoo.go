@@ -111,7 +111,7 @@ func elegooCC2Info(ctx context.Context, h *hostSession, base *url.URL, secret st
 	}
 	defer resp.Body.Close()
 	var info struct {
-		ErrorCode  int `json:"error_code"`
+		ErrorCode  replyCode `json:"error_code"`
 		SystemInfo struct {
 			SN string `json:"sn"`
 		} `json:"system_info"`
@@ -135,7 +135,8 @@ func elegooReply(resp *http.Response, out any) error {
 	case resp.StatusCode < 200 || resp.StatusCode > 299:
 		return fmt.Errorf("The printer returned HTTP %d%s", resp.StatusCode, printerMessage(resp))
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(out) != nil {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if decodeLoose(raw, out) != nil {
 		return errors.New("The printer returned an unexpected response format.")
 	}
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
@@ -204,8 +205,8 @@ func sendElegooSession(ctx context.Context, h *hostSession, base *url.URL, u *up
 			return "", err
 		}
 		var reply struct {
-			Code      string `json:"code"`
-			ErrorCode int    `json:"error_code"`
+			Code      string    `json:"code"`
+			ErrorCode replyCode `json:"error_code"`
 			Messages  []struct {
 				Message string `json:"message"`
 			} `json:"messages"`
@@ -219,7 +220,7 @@ func sendElegooSession(ctx context.Context, h *hostSession, base *url.URL, u *up
 			return "", fmt.Errorf("The printer rejected the upload (error %d).", reply.ErrorCode)
 		case cc2 && offset+n < u.size && resp.Close:
 			return "", errors.New("The printer closed the upload connection before the transfer finished.")
-		case !cc2 && reply.Code != "000000":
+		case !cc2 && (reply.Code == "" || strings.Trim(reply.Code, "0") != ""):
 			detail := ""
 			if len(reply.Messages) > 0 && reply.Messages[0].Message != "" {
 				detail = ": " + reply.Messages[0].Message
@@ -325,7 +326,7 @@ type sdcpMessage struct {
 	Data   *struct {
 		Cmd  int `json:"Cmd"`
 		Data struct {
-			Ack *int `json:"Ack"`
+			Ack *replyCode `json:"Ack"`
 		} `json:"Data"`
 	} `json:"Data"`
 }
@@ -480,7 +481,7 @@ func (c *sdcpConn) next(timeout time.Duration, want func(sdcpMessage) bool) (sdc
 			return sdcpMessage{}, netError(err, "the printer")
 		}
 		var msg sdcpMessage
-		if json.Unmarshal(raw, &msg) == nil && want(msg) {
+		if decodeLoose(raw, &msg) == nil && want(msg) {
 			return msg, nil
 		}
 	}
@@ -502,7 +503,7 @@ func (c *sdcpConn) request(cmd int, data any) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return *msg.Data.Data.Ack, nil
+	return int(*msg.Data.Data.Ack), nil
 }
 
 func pollElegoo(ctx context.Context, p *PrinterConfig, secret string, publish func(PrinterStatus), poke chan struct{}) error {
