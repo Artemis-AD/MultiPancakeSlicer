@@ -2388,6 +2388,7 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "nonplanar_curved_min_area"
             || opt_key == "nonplanar_top_direction"
             || opt_key == "nonplanar_morph_layers"
+            || opt_key.rfind("nonplanar_grain", 0) == 0
             || opt_key == "nonplanar_conformal_rounding"
             || opt_key == "nonplanar_conformal_fallback_angle"
             || opt_key == "nonplanar_conformal_ramp_layers") {

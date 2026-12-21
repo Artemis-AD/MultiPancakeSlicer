@@ -1,6 +1,7 @@
 #include "LayerSources.hpp"
 
 #include "DeformSlice.hpp"
+#include "GrainField.hpp"
 #include "HeadEnvelope.hpp"
 #include "HeightField.hpp"
 #include "LayerField.hpp"
@@ -948,7 +949,8 @@ bool levels_clear_support(const PrintObject &object, const indexed_triangle_set 
 }
 
 std::unique_ptr<SmoothMorphField> morph_field(const PrintObject &object, const indexed_triangle_set &mesh, const HeightField &grid,
-                                              const SourceParams &P, const HeadEnvelope &head, double inflation, double cap)
+                                              const SourceParams &P, const HeadEnvelope &head, double inflation, double cap, bool banded,
+                                              std::string *grain_note)
 {
     const double pitch = grid.pitch();
     HeadEnvelope body = morph_body(head, inflation, false), body_mirror = morph_body(head, inflation, true);
@@ -1026,6 +1028,31 @@ std::unique_ptr<SmoothMorphField> morph_field(const PrintObject &object, const i
     BOOST_LOG_TRIVIAL(info) << "Smooth morph " << object.model_object()->name << ": " << patches.size()
                             << " local top patches, " << nk << " field levels, head " << head.id
                             << ", shell slope cap " << Geometry::rad2deg(std::atan(cap)) << " deg";
+    if (const PrintObjectConfig &cfg = object.config(); cfg.nonplanar_grain.value != NonplanarGrain::Off) {
+        GrainParams grain;
+        grain.kind      = cfg.nonplanar_grain.value;
+        grain.size      = cfg.nonplanar_grain_scale.value;
+        grain.strength  = 0.01 * cfg.nonplanar_grain_strength.value;
+        grain.seed      = cfg.nonplanar_grain_seed.value;
+        grain.base      = P.z0;
+        grain.offset    = offset;
+        grain.max_ratio = P.max_ratio;
+        grain.slope_cap = cap;
+        grain.inflation = inflation;
+        grain.head      = whole_levels && !banded ? &head : nullptr;
+        const GrainReport bent = bend_to_grain(field, mesh, grain);
+        BOOST_LOG_TRIVIAL(info) << "Layer grain " << object.model_object()->name << ": " << cfg.nonplanar_grain.serialize() << ", " << bent.knots
+                                << " knots, size " << bent.size << " mm, applied " << bent.applied << ", shift " << bent.max_shift
+                                << " mm, slope " << Geometry::rad2deg(std::atan(bent.max_slope)) << " deg, layer ratio " << bent.min_ratio
+                                << ".." << bent.max_ratio;
+        if (grain_note != nullptr && grain.strength > 0.) {
+            if (grain.kind == NonplanarGrain::Wood && bent.knots == 0)
+                *grain_note = "No wall tall enough for a wood knot—grain skipped.";
+            else if (bent.applied < 0.75)
+                *grain_note = "Lowered grain to " + std::to_string(int(std::lround(100. * bent.applied * grain.strength))) +
+                              "% for clearance.";
+        }
+    }
     auto out = std::make_unique<SmoothMorphField>(std::move(field), P.z0, offset, cap, whole_levels);
     out->keep_tops(std::move(patches), P.h);
     return out;
@@ -1046,7 +1073,7 @@ std::unique_ptr<LayerField> build_smooth_morph(const PrintObject &object, std::s
     double cap = P.cap;
     const bool shared_plate = object.print()->objects().size() > 1 || object.instances().size() > 1;
     if (!shared_plate) {
-        auto field = morph_field(object, mesh, grid, P, head, inflation, cap);
+        auto field = morph_field(object, mesh, grid, P, head, inflation, cap, false, limit);
         if (!object.has_support())
             return field;
         if (field->whole_levels() && levels_clear_support(object, mesh, grid, P, head, *field)) {
@@ -1054,6 +1081,8 @@ std::unique_ptr<LayerField> build_smooth_morph(const PrintObject &object, std::s
             return field;
         }
     }
+    if (limit != nullptr)
+        limit->clear();
     for (const HeadBox &box : head.boxes) {
         if (box.infinite_x || box.infinite_y) continue;
         const double grow = box.nozzle ? 0. : head.lateral_margin;
@@ -1073,7 +1102,11 @@ std::unique_ptr<LayerField> build_smooth_morph(const PrintObject &object, std::s
             << (object.has_support() ? "support" : "other objects or copies") << " between bands.";
         *limit = why.str();
     }
-    return morph_field(object, mesh, grid, P, head, inflation, cap);
+    std::string grain_note;
+    auto        field = morph_field(object, mesh, grid, P, head, inflation, cap, true, &grain_note);
+    if (limit != nullptr && !grain_note.empty())
+        *limit += limit->empty() ? grain_note : ". " + grain_note;
+    return field;
 }
 
 OffsetLayerField::OffsetLayerField(HeightField S, double z0, double ramp) : m_S(std::move(S)), m_z0(z0), m_ramp(ramp) {}

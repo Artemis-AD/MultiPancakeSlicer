@@ -786,6 +786,11 @@ static const t_config_enum_values s_keys_map_NonplanarCollisionCheck = {
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(NonplanarCollisionCheck)
 
+static const t_config_enum_values s_keys_map_NonplanarGrain = {
+    { "off", int(NonplanarGrain::Off) }, { "wood", int(NonplanarGrain::Wood) }, { "strata", int(NonplanarGrain::Strata) }
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(NonplanarGrain)
+
 static const t_config_enum_values s_keys_map_NonplanarWave = {
     { "off", int(NonplanarWave::Off) }, { "top", int(NonplanarWave::Top) },
     { "whole", int(NonplanarWave::Whole) }, { "infill", int(NonplanarWave::Infill) }
@@ -5683,6 +5688,45 @@ void PrintConfigDef::init_fff_params()
     def->max = 30;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionInt(5));
+
+    def = this->add("nonplanar_grain", coEnum);
+    def->label = L("Layer grain");
+    def->category = L("Quality");
+    def->tooltip = L("Bends layer lines on vertical walls into wood knots or strata (needs Smooth morph).");
+    def->enum_keys_map = &ConfigOptionEnum<NonplanarGrain>::get_enum_values();
+    def->enum_values = { "off", "wood", "strata" };
+    def->enum_labels = { L("Off"), L("Wood grain"), L("Strata") };
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionEnum<NonplanarGrain>(NonplanarGrain::Off));
+
+    def = this->add("nonplanar_grain_scale", coFloat);
+    def->label = L("Grain size");
+    def->category = L("Quality");
+    def->tooltip = L("Knot radius, or one-sixth of a strata wave.");
+    def->sidetext = L("mm");
+    def->min = 2;
+    def->max = 40;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(8));
+
+    def = this->add("nonplanar_grain_strength", coPercent);
+    def->label = L("Grain strength");
+    def->category = L("Quality");
+    def->tooltip = L("How far layers bend; auto-trimmed for clearance.");
+    def->sidetext = "%";
+    def->min = 0;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(100));
+
+    def = this->add("nonplanar_grain_seed", coInt);
+    def->label = L("Grain seed");
+    def->category = L("Quality");
+    def->tooltip = L("Picks where knots and waves land.");
+    def->min = 0;
+    def->max = 9999;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(1));
 
     def = this->add("nonplanar_conformal_rounding", coFloat);
     def->label = L("Shell rounding");

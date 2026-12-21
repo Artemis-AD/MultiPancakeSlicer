@@ -53,6 +53,8 @@ set(nonplanar_sources
     Nonplanar/FirmwareTime.hpp
     Nonplanar/FlowMod.cpp
     Nonplanar/FlowMod.hpp
+    Nonplanar/GrainField.cpp
+    Nonplanar/GrainField.hpp
     Nonplanar/HeadBoxLabel.hpp
     Nonplanar/HeadEnvelope.cpp
     Nonplanar/HeadEnvelope.hpp

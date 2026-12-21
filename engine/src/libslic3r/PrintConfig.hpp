@@ -261,6 +261,7 @@ enum class TopTexture : unsigned char { None, Ribs, Knurl };
 enum class NonplanarCollisionCheck : unsigned char { Off, Warn, Block };
 enum class NonplanarWave : unsigned char { Off, Top, Whole, Infill };
 enum class NonplanarWavePattern : unsigned char { Waves, Ripple, Crosshatch };
+enum class NonplanarGrain : unsigned char { Off, Wood, Strata };
 enum class NonplanarMode : unsigned char { Off, Auto, Manual, Multiplanar, Field, OneShot, CurvedTops, SmoothMorph, NonplanarTop, Slant, ConformalLayers };
 inline bool curved_tops_mode(NonplanarMode mode) { return mode == NonplanarMode::NonplanarTop; }
 enum class NonplanarRegionSource : unsigned char { Auto, PaintOnly };
@@ -763,6 +764,7 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NonplanarFallback)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(TopTexture)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NonplanarCollisionCheck)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NonplanarMode)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NonplanarGrain)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NonplanarWave)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NonplanarWavePattern)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NonplanarRegionSource)
@@ -1284,6 +1286,10 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat, nonplanar_curved_min_area))
     ((ConfigOptionPercent, nonplanar_curved_shell_speed))
     ((ConfigOptionInt, nonplanar_morph_layers))
+    ((ConfigOptionEnum<NonplanarGrain>, nonplanar_grain))
+    ((ConfigOptionFloat, nonplanar_grain_scale))
+    ((ConfigOptionPercent, nonplanar_grain_strength))
+    ((ConfigOptionInt, nonplanar_grain_seed))
     ((ConfigOptionFloat, nonplanar_conformal_rounding))
     ((ConfigOptionFloat, nonplanar_conformal_fallback_angle))
     ((ConfigOptionInt, nonplanar_conformal_ramp_layers))

@@ -1419,6 +1419,7 @@ static std::vector<std::string> s_Preset_print_options{
     "nonplanar_atom_toolpath", "nonplanar_field_file",
     "nonplanar_overhangs", "nonplanar_bridges",
     "nonplanar_continuous_top", "nonplanar_curved_max_angle", "nonplanar_ignore_duct", "nonplanar_collision_tolerance", "nonplanar_duct_graze_limit", "nonplanar_curved_top_layers", "nonplanar_curved_min_area", "nonplanar_curved_shell_speed", "nonplanar_curved_shell_flow", "nonplanar_morph_layers",
+    "nonplanar_grain", "nonplanar_grain_scale", "nonplanar_grain_strength", "nonplanar_grain_seed",
     "nonplanar_conformal_rounding", "nonplanar_conformal_fallback_angle", "nonplanar_conformal_ramp_layers",
     "nonplanar_wave", "nonplanar_wave_amplitude", "nonplanar_wave_wavelength",
     "nonplanar_wave_pattern", "nonplanar_wave_direction",
