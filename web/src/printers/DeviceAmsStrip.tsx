@@ -60,7 +60,7 @@ function SlotBar({ printer, tray, where, slot, report, chosen, choices, busy, id
 }) {
   const mine = choices.find((c) => c.key === chosen), type = useFilamentType(printer, chosen, tray.extruder ?? 0);
   const note = mine ? materialNote(tray.type, mine.name, type) : null, bad = !!mine && mismatch(tray.type, type ?? '');
-  const found = useStore((s) => trayLibraryFilament(s, printer, report) ?? ''), match = choices.some((c) => c.key === found) && found !== chosen ? found : '';
+  const found = useStore((s) => trayLibraryFilament(s, report) ?? ''), match = choices.some((c) => c.key === found) && found !== chosen ? found : '';
   const colour = hexOf(tray.color), remaining = remainingOf(tray);
   const [editing, setEditing] = useState(false);
   const [draftType, setDraftType] = useState(() => tray.type || 'PLA');

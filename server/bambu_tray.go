@@ -264,7 +264,7 @@ func (s *Server) trayFilament(printerID, filamentID string) (trayFilamentSetting
 	if id == "" {
 		id = s.catalog.Resolve("filaments", f.Product, printer.Nozzles[0].Variant).FilamentID
 	}
-	out := trayFilamentSettings{kind: value("filament_type"), id: id}
+	out := trayFilamentSettings{kind: value("filament_type"), id: s.bambuFilamentID(id)}
 	if out.kind == "" {
 		return out, fmt.Errorf("%s doesn't have a filament type to send to the printer.", f.Name)
 	}

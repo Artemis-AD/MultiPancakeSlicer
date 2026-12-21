@@ -124,7 +124,7 @@ function SlotRows() {
   const names = useStore(s => slots.map((f) => f ? profileInfo(s, 'filament', f).name : '').join('\n')).split('\n');
   const colours = useStore(s => Array.from({ length: total }, (_, i) => slotColour(s, i)).join('\n')).split('\n');
   const reportOf = (i: number) => reports?.online ? reports.slots.find((r) => r.slot === printer?.slots[i]?.tray) : undefined;
-  const inTray = useStore(s => slots.map((f, i) => f || !printer ? '' : trayLibraryFilament(s, printer.id, reportOf(i)) ?? '').join('\n')).split('\n');
+  const inTray = useStore(s => slots.map((f, i) => f || !printer ? '' : trayLibraryFilament(s, reportOf(i)) ?? '').join('\n')).split('\n');
   const live = awaiting || !!reports?.online;
   const unknown = !listed || awaiting || (!!reports?.online && types.some((t, i) => !!slots[i] && t === undefined));
   const group = useRef<HTMLDivElement>(null), [kept, setKept] = useState<number | null>(null);
