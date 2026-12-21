@@ -522,16 +522,16 @@ func sendCreality(ctx context.Context, u *upload) (string, error) {
 		return "", err
 	}
 	defer ws.close()
-	if model == "" {
-		ws.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-		if raw, err := ws.readMessage(); err == nil {
-			var pkt crealityPacket
-			if json.Unmarshal(raw, &pkt) == nil && pkt.Model != nil {
-				model = strings.TrimSpace(*pkt.Model)
-			}
+	var before crealityState
+	ws.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if raw, err := ws.readMessage(); err == nil {
+		var pkt crealityPacket
+		if bambuDecode(raw, &pkt) == nil {
+			before.apply(pkt)
 		}
-		ws.conn.SetReadDeadline(time.Time{})
 	}
+	ws.conn.SetReadDeadline(time.Time{})
+	model = cmpOr(model, before.model)
 	cmd := map[string]any{
 		"method": "set",
 		"params": map[string]any{
@@ -541,19 +541,61 @@ func sendCreality(ctx context.Context, u *upload) (string, error) {
 	if err := ws.sendJSON(cmd); err != nil {
 		return "", netError(err, "the printer")
 	}
-	ws.conn.SetReadDeadline(time.Now().Add(time.Second))
-	ws.readMessage()
+	if err := ws.awaitStart(before.errCode); err != nil {
+		return "", err
+	}
 	return "Uploaded " + safeName + " to " + u.printer.Name + " and started printing.", nil
 }
 
-func pollCreality(ctx context.Context, p *PrinterConfig, publish func(PrinterStatus), poke chan struct{}) error {
+func (c *crealityWS) awaitStart(oldCode int) error {
+	c.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	repeated := false
+	for {
+		raw, err := c.readMessage()
+		if err != nil {
+			if repeated {
+				return crealityStartRefused(oldCode)
+			}
+			return nil
+		}
+		var pkt crealityPacket
+		if bambuDecode(raw, &pkt) != nil || pkt.State == nil {
+			continue
+		}
+		if *pkt.State == 1 {
+			return nil
+		}
+		if *pkt.State == 0 && pkt.Err != nil && pkt.Err.ErrCode != 0 {
+			if pkt.Err.ErrCode != oldCode {
+				return crealityStartRefused(pkt.Err.ErrCode)
+			}
+			repeated = true
+		}
+	}
+}
+
+func crealityStartRefused(code int) error {
+	return &connError{"refused", fmt.Sprintf("The printer couldn't start the print (code %d).", code)}
+}
+
+func pollCreality(ctx context.Context, p *PrinterConfig, publish func(PrinterStatus), poke chan struct{}, noCFS *bool) error {
+	var state crealityState
+	for {
+		refused, err := watchCreality(ctx, p, &state, publish, poke, !*noCFS)
+		if !refused || ctx.Err() != nil {
+			return err
+		}
+		*noCFS = true
+	}
+}
+
+func watchCreality(ctx context.Context, p *PrinterConfig, state *crealityState, publish func(PrinterStatus), poke chan struct{}, probe bool) (bool, error) {
 	ws, err := dialCrealityWS(ctx, p)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer ws.close()
-	ws.requestCFS()
-	var state crealityState
+	var asked time.Time
 	for {
 		select {
 		case <-poke:
@@ -563,14 +605,25 @@ func pollCreality(ctx context.Context, p *PrinterConfig, publish func(PrinterSta
 		raw, err := ws.readMessage()
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return false, ctx.Err()
 			}
-			return netError(err, "the printer")
+			return !asked.IsZero() && time.Since(asked) < 10*time.Second, netError(err, "the printer")
 		}
 		var pkt crealityPacket
-		if bambuDecode(raw, &pkt) == nil && state.apply(pkt) {
+		if bambuDecode(raw, &pkt) != nil {
+			continue
+		}
+		if state.apply(pkt) {
 			publish(state.status())
 		}
+		if pkt.CFS != nil {
+			asked = time.Time{}
+		}
+		if probe && pkt.CFSConnect == nil && state.model != "F005" {
+			asked = time.Now()
+			ws.requestCFS()
+		}
+		probe = false
 	}
 }
 

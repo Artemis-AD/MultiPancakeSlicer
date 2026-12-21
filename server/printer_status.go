@@ -91,6 +91,7 @@ type monitor struct {
 	cancel context.CancelFunc
 	poke   chan struct{}
 	link   LinkState
+	noCFS  bool
 }
 
 type LinkState string
@@ -290,7 +291,7 @@ func (h *statusHub) run(ctx context.Context, mon *monitor) {
 			case "flashforge":
 				err = pollFlashforge(ctx, p, publish, mon.poke)
 			case "creality":
-				err = pollCreality(ctx, p, publish, mon.poke)
+				err = pollCreality(ctx, p, publish, mon.poke, &mon.noCFS)
 			default:
 				err = pollHost(ctx, p, secret, publish, mon.poke)
 			}
