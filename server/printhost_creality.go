@@ -552,9 +552,7 @@ func pollCreality(ctx context.Context, p *PrinterConfig, publish func(PrinterSta
 		return err
 	}
 	defer ws.close()
-	if err := ws.requestCFS(); err != nil {
-		return netError(err, "the printer")
-	}
+	ws.requestCFS()
 	var state crealityState
 	for {
 		select {
@@ -570,7 +568,7 @@ func pollCreality(ctx context.Context, p *PrinterConfig, publish func(PrinterSta
 			return netError(err, "the printer")
 		}
 		var pkt crealityPacket
-		if json.Unmarshal(raw, &pkt) == nil && state.apply(pkt) {
+		if bambuDecode(raw, &pkt) == nil && state.apply(pkt) {
 			publish(state.status())
 		}
 	}
