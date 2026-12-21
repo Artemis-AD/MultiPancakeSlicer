@@ -1,0 +1,122 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+)
+
+type crealityCFSBox struct {
+	ID        int `json:"id"`
+	State     int `json:"state"`
+	Type      int `json:"type"`
+	Materials []struct {
+		ID     int    `json:"id"`
+		State  int    `json:"state"`
+		Vendor string `json:"vendor"`
+		Name   string `json:"name"`
+		Type   string `json:"type"`
+		Color  string `json:"color"`
+	} `json:"materials"`
+}
+
+type crealityCFS struct {
+	Boxes []crealityCFSBox `json:"materialBoxs"`
+}
+
+func (b crealityCFSBox) connected() bool {
+	return b.Type == 0 && b.State == 1
+}
+
+func (w *crealityWS) requestCFS() error {
+	return w.sendJSON(map[string]any{"method": "get", "params": map[string]int{"boxsInfo": 1}})
+}
+
+type crealityCFSSlot struct {
+	Box    int    `json:"box"`
+	Slot   int    `json:"slot"`
+	Vendor string `json:"vendor"`
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	Colour string `json:"colour"`
+}
+
+func (c crealityCFS) loadedSlots() []crealityCFSSlot {
+	slices.SortStableFunc(c.Boxes, func(a, b crealityCFSBox) int { return cmp.Compare(a.ID, b.ID) })
+	slots := []crealityCFSSlot{}
+	boxNumber := 0
+	for _, box := range c.Boxes {
+		if !box.connected() {
+			continue
+		}
+		boxNumber++
+		for _, material := range box.Materials {
+			if material.State <= 0 || material.ID < 0 || material.ID >= 4 {
+				continue
+			}
+			colour := strings.TrimPrefix(strings.TrimSpace(material.Color), "#")
+			if len(colour) == 7 {
+				colour = colour[1:]
+			}
+			if _, err := hex.DecodeString(colour); err == nil && len(colour) == 6 {
+				colour = "#" + strings.ToUpper(colour)
+			} else {
+				colour = ""
+			}
+			slots = append(slots, crealityCFSSlot{boxNumber, material.ID + 1, strings.TrimSpace(material.Vendor),
+				strings.TrimSpace(material.Name), strings.TrimSpace(material.Type), colour})
+		}
+	}
+	slices.SortStableFunc(slots, func(a, b crealityCFSSlot) int { return (a.Box-b.Box)*4 + a.Slot - b.Slot })
+	return slots
+}
+
+func readCrealityCFS(ctx context.Context, p *PrinterConfig) ([]crealityCFSSlot, error) {
+	ws, err := dialCrealityWS(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	defer ws.close()
+	if err := ws.requestCFS(); err != nil {
+		return nil, err
+	}
+	for {
+		raw, err := ws.readMessage()
+		if err != nil {
+			return nil, fmt.Errorf("Couldn't read the CFS slots from the printer: %w", err)
+		}
+		var report struct {
+			CFS *crealityCFS `json:"boxsInfo"`
+		}
+		if json.Unmarshal(raw, &report) == nil && report.CFS != nil && report.CFS.Boxes != nil {
+			return report.CFS.loadedSlots(), nil
+		}
+	}
+}
+
+func (s *Server) crealityFilaments(w http.ResponseWriter, r *http.Request) {
+	p := s.sends.printer(r.PathValue("printer"))
+	if p == nil || p.Kind != "creality" {
+		fail(w, 404, "printer_doesnt_have_network")
+		return
+	}
+	if ok, retry := s.sends.allowBurst("cfs "+s.clientIP(r), 10, sendRate); !ok {
+		w.Header().Set("Retry-After", fmt.Sprint(min(retry, 86400)))
+		fail(w, 429, "checking_ams_too_frequently")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	slots, err := readCrealityCFS(ctx, p)
+	if err != nil {
+		fail(w, 502, "printer_store_upstream", err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"slots": slots})
+}

@@ -40,6 +40,7 @@ import { urlProject } from '../flow/routes';
 import { noticeOf, projectSlots } from '../flow/project-slots';
 import { ProjectNoticeRow } from './ProjectNotice';
 import { RecordProblem } from '../profiles/RecordProblem';
+import { messageDialog } from './Ask';
 const SettingsTab = preloadable(() => import('./SettingsTab').then(m => ({default: m.SettingsTab})));
 
 function RailSection({title, summary, meta, actions, className = '', children}: {title: string; summary?: ReactNode; meta?: ReactNode; actions?: ReactNode; className?: string; children: ReactNode}) {
@@ -98,6 +99,18 @@ function ProjectSlotsChoice() {
 
 function SlotRows() {
   const printer = useStore(printerRecord), slots = (printer?.slots ?? []).map((slot) => slot.filament);
+  const cfs = useStore(s => {
+    const status = s.printerConnections.status[s.printer];
+    return s.printerConnections.live && status?.online === true && status.cfs_connected === true;
+  });
+  const [syncing, setSyncing] = useState(false);
+  const syncCFS = async () => {
+    if (!printer || syncing) return;
+    setSyncing(true);
+    try { await (await import('../printers/creality-cfs')).syncCrealityFilaments(printer.id); }
+    catch (error) { await messageDialog('Sync from CFS', error instanceof Error ? error.message : String(error)); }
+    finally { setSyncing(false); }
+  };
   const mixes = useStore(slotMixes), physical = Math.max(1, slots.length), total = physical + Object.keys(mixes).length;
   const [chosen, choose] = useState(0), at = Math.min(chosen, total - 1), mix = at >= physical ? mixes[at] : undefined;
   const connected = useStore(s => s.printerConnections.connections.some(c => c.printer === s.printer && c.kind === 'bambu-lan'));
@@ -155,6 +168,7 @@ function SlotRows() {
   const r = reportOf(at), note = mix ? null : noteOf(at), loaded = loadedColour(at), held = awaiting && !mix && (bootSlots ? bootSlots[at]?.report : true);
   const report = mix ? '' : r ? reportText(r).replace(/^Printer: /, '').replace(/^empty\b/, 'Empty') : 'Empty';
   return <div ref={group} className="rail-slots" role="group" aria-label="Slots" style={kept ? { minHeight: kept } : undefined} data-kept={kept ? '' : undefined}><ProjectSlotsChoice/>
+    {cfs && <div className="rail-edit-row"><button type="button" className="btn" style={{ gridColumn: '1 / -1', justifySelf: 'start' }} disabled={syncing} onClick={() => void syncCFS()}>{syncing ? 'Reading CFS…' : 'Sync from CFS'}</button></div>}
     <div className="rail-tiles" data-live={live ? '' : undefined} onKeyDown={move}>
       {groups.map((g, k) => <div key={k} className="rail-tile-group">
         {lanes && <span className="rail-tile-lane">{g.label || '\u00a0'}</span>}

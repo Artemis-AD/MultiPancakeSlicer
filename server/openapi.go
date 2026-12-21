@@ -102,6 +102,7 @@ func apiOperations() []apiOperation {
 			Value    *int   `json:"value"`
 		}{}, object{}, ""},
 		{"get", "/printer-connections/{printer}/camera", "listCameras", nil, object{}, ""},
+		{"get", "/printer-connections/{printer}/cfs", "readCFSFilaments", nil, object{}, ""},
 		{"get", "/printer-connections/{printer}/camera/{camera}", "cameraStream", nil, nil, "multipart/x-mixed-replace"},
 		{"get", "/printer-connections/{printer}/job-thumbnail", "jobThumbnail", nil, nil, "image/png"},
 		{"post", "/printer-connections/{printer}/ams", "refreshAMS", nil, object{}, ""},
