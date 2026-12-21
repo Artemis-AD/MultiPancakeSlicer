@@ -42,11 +42,13 @@ type Server struct {
 	fonts         []byte
 	fontsErr      error
 	filamentSlots *filamentSlotStore
+	bambuIDs      map[string]string
 	userHeadsMu   sync.Mutex
 }
 
 func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handler {
-	s := &Server{cfg: c, jobs: jobs, catalog: catalog, library: &libraryStore{dir: c.DataDir}, sends: NewSendManager(c.PrinterStore), filamentSlots: newFilamentSlotStore(filepath.Join(c.DataDir, "printers"))}
+	s := &Server{cfg: c, jobs: jobs, catalog: catalog, library: &libraryStore{dir: c.DataDir}, sends: NewSendManager(c.PrinterStore), filamentSlots: newFilamentSlotStore(filepath.Join(c.DataDir, "printers")),
+		bambuIDs: loadBambuFilamentIDs(c.Resources)}
 	var err error
 	s.tokens, err = newTokenStore(c.DataDir)
 	if err == nil && c.BearerToken != "" {
@@ -141,6 +143,7 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 	mux.HandleFunc("GET /api/printer-connections", s.listConnections)
 	mux.HandleFunc("GET /api/events", s.liveEvents)
 	mux.HandleFunc("GET /api/printer-connections/{printer}/camera", s.printerCameras)
+	mux.HandleFunc("GET /api/printer-connections/{printer}/cfs", s.crealityFilaments)
 	mux.HandleFunc("GET /api/printer-connections/{printer}/job-thumbnail", s.printerJobThumbnail)
 	mux.HandleFunc("GET /api/printer-connections/{printer}/camera/{camera}", s.printerCamera)
 	mux.HandleFunc("POST /api/printer-connections/test", s.testConnection)

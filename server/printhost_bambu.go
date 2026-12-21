@@ -409,7 +409,7 @@ func mqttPayload(kind byte, body []byte) []byte {
 	return body[2+topicLength:]
 }
 
-func refusedForAuth(result, reason string, code int) bool {
+func refusedForAuth(result, reason string, code bambuCode) bool {
 	return !strings.EqualFold(result, "success") && (strings.Contains(strings.ToLower(reason), "verif") || code == 84033543)
 }
 
@@ -479,7 +479,7 @@ func mqttProjectFile(ctx context.Context, u *upload, plate, md5sum string) (stri
 				GcodeFile string `json:"gcode_file"`
 			} `json:"print"`
 		}
-		if json.Unmarshal(payload, &message) != nil {
+		if bambuDecode(payload, &message) != nil {
 			continue
 		}
 		m := message.Print
@@ -623,14 +623,8 @@ func testBambu(ctx context.Context, p *PrinterConfig, secret string) PrinterTest
 			break
 		}
 		var message struct {
-			Print struct {
-				Command  string `json:"command"`
-				Sequence string `json:"sequence_id"`
-				Result   string `json:"result"`
-				Reason   string `json:"reason"`
-				ErrCode  int    `json:"err_code"`
-			} `json:"print"`
-			Info struct {
+			Print bambuEcho `json:"print"`
+			Info  struct {
 				Command string `json:"command"`
 				Module  []struct {
 					Product string `json:"product_name"`
@@ -638,7 +632,7 @@ func testBambu(ctx context.Context, p *PrinterConfig, secret string) PrinterTest
 				} `json:"module"`
 			} `json:"info"`
 		}
-		if json.Unmarshal(mqttPayload(kind, body), &message) != nil {
+		if bambuDecode(mqttPayload(kind, body), &message) != nil {
 			continue
 		}
 		if m := message.Print; m.Command == "gcode_line" && m.Sequence == sequence {
@@ -786,8 +780,10 @@ type bambuReport struct {
 	ExternalSlots []bambuExternalTray `json:"vir_slot"`
 }
 
+func (b *bambuReport) unitsReported() bool { return b.AMS != nil && b.AMS.AMS != nil }
+
 func (b *bambuReport) trays() []AMSTray {
-	if b.AMS == nil && b.External == nil && b.ExternalSlots == nil {
+	if !b.unitsReported() && b.External == nil && b.ExternalSlots == nil {
 		return nil
 	}
 	color := func(c string) string {
@@ -932,19 +928,29 @@ func amsBambu(ctx context.Context, p *PrinterConfig, secret string) ([]AMSTray, 
 		return nil, err
 	}
 	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	var partial []AMSTray
 	for {
 		kind, body, err := mqttRead(r)
 		if err != nil {
+			if partial != nil && os.IsTimeout(err) {
+				return partial, nil
+			}
 			return nil, fmt.Errorf("Couldn't read AMS status from the printer: %w", err)
 		}
 		var message struct {
-			Print *bambuReport `json:"print"`
+			Print *struct {
+				bambuReport
+				Msg *int `json:"msg"`
+			} `json:"print"`
 		}
 		if bambuDecode(mqttPayload(kind, body), &message) != nil || message.Print == nil {
 			continue
 		}
 		if trays := message.Print.trays(); trays != nil {
-			return trays, nil
+			if message.Print.unitsReported() || message.Print.Msg != nil && *message.Print.Msg == 0 {
+				return trays, nil
+			}
+			partial = trays
 		}
 	}
 }
@@ -1002,7 +1008,7 @@ func monitorBambu(ctx context.Context, p *PrinterConfig, secret string, publish 
 		}
 		if command, _ := message.Print["command"].(string); command != "" && command != "push_status" {
 			echo := &bambuEcho{}
-			if b, err := json.Marshal(message.Print); err == nil && json.Unmarshal(b, echo) == nil {
+			if b, err := json.Marshal(message.Print); err == nil && bambuDecode(b, echo) == nil {
 				r.echo = echo
 			}
 		}
@@ -1031,7 +1037,7 @@ func bambuPublish(ctx context.Context, p *PrinterConfig, secret, scope string, c
 				return
 			}
 			var message map[string]bambuEcho
-			if json.Unmarshal(mqttPayload(kind, body), &message) != nil {
+			if bambuDecode(mqttPayload(kind, body), &message) != nil {
 				continue
 			}
 			if e := message[scope]; e.Command == action && e.Sequence == sequence {

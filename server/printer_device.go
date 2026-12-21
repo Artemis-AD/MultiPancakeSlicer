@@ -92,12 +92,25 @@ func (s *Server) printerJobThumbnail(w http.ResponseWriter, r *http.Request) {
 	fail(w, 404, "no_thumbnail_available_job")
 }
 
-func controlHostDevice(ctx context.Context, p *PrinterConfig, secret string, in bambuControlRequest) error {
+func controlHostDevice(ctx context.Context, p *PrinterConfig, secret string, in bambuControlRequest, st PrinterStatus) error {
 	if p.Kind == "elegoolink" {
 		return controlElegooDevice(ctx, p, in)
 	}
 	if p.Kind == "creality" {
 		return controlCrealityDevice(ctx, p, in)
+	}
+	if p.Kind == "moonraker" && (in.Control == "chamber" || in.Control == "fan") {
+		script, err := moonrakerControlScript(st, in)
+		if err != nil {
+			return err
+		}
+		h, base, err := httpSession(ctx, p, secret)
+		if err != nil {
+			return err
+		}
+		body, _ := json.Marshal(map[string]any{"script": script})
+		_, err = h.call(ctx, "POST", base.JoinPath("printer/gcode/script").String(), body, nil)
+		return err
 	}
 	if in.Value == nil || in.Control != "nozzle" && in.Control != "bed" {
 		return errors.New("This printer connection only supports setting nozzle and bed temperatures.")

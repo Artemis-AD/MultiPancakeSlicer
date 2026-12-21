@@ -15,6 +15,7 @@ type BambuControl struct {
 	Min    int  `json:"min"`
 	Max    int  `json:"max"`
 	Modern bool `json:"modern,omitempty"`
+	script func(int) string
 }
 
 type BambuControls struct {
@@ -177,7 +178,7 @@ func (s *Server) deviceControl(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, result.status(), result)
 		return
 	}
-	err = controlHostDevice(ctx, p, secret, in)
+	err = controlHostDevice(ctx, p, secret, in, status)
 	audit(map[string]any{"event": "printer_device_control", "printer": p.Printer, "control": in.Control, "fan": in.Fan, "value": *in.Value, "client": s.clientIP(r), "error": fmt.Sprint(err)})
 	if err != nil {
 		fail(w, 502, "bambu_controls_upstream", redact(err.Error(), secret))

@@ -50,6 +50,8 @@ func fail(w http.ResponseWriter, status int, code string, args ...any) {
 }
 
 var failureTexts = map[string]failureText{
+	"flashforge_lan_credentials":           {Text: "Flashforge print options require the printer serial number and check code."},
+	"flashforge_ifs_slot":                  {Text: "IFS slots must be numbered 1 through 4."},
 	"scope_required":                       {Text: "That needs a token with the %s scope."},
 	"outside_build_plate":                  {Text: "%s sticks out past the edge of the plate (%s).", Step: "Move it fully onto the print bed, then slice again."},
 	"tray_not_sent":                        {Text: "The tray change wasn't sent: %s", Step: "Check the printer and its Connection settings, then retry."},
@@ -121,6 +123,7 @@ var failureTexts = map[string]failureText{
 	"calibration_takes_no_files":           {Text: "a calibration takes no files, plate or project output"},
 	"camera_unavailable_check_camera":      {Text: "Camera unavailable—check your camera settings, access code, and LAN Liveview toggle on the printer."},
 	"checking_ams_too_frequently":          {Text: "Checking AMS too frequently—wait a few seconds and try again."},
+	"checking_cfs_too_frequently":          {Text: "Checking the CFS too frequently—wait a few seconds and try again."},
 	"controls_internal":                    {Text: "%s"},
 	"couldnt_compress_output_file":         {Text: "Couldn't compress the output file: %s"},
 	"couldnt_download_model_link":          {Text: "Oops! We couldn't download a model from that link. Make sure it's a public link and try again."},
@@ -221,7 +224,7 @@ var failureTexts = map[string]failureText{
 	"no_finished_g_code":                   {Text: "No finished G-code file was found for this job."},
 	"no_thumbnail_available_job":           {Text: "No thumbnail available for this job."},
 	"object_spacing_must_between":          {Text: "Object spacing must be between 0 and 100 mm."},
-	"only_ams_tray_reported":               {Text: "Only an AMS tray reported by the printer stores a colour on the printer — this slot keeps its colour here."},
+	"only_ams_tray_reported":               {Text: "The printer isn't reporting that AMS slot or external spool right now, so its filament can't be saved there."},
 	"orient_requires_one_stl":              {Text: "orient requires one STL without plate JSON or project output"},
 	"output_must_gcode_gcode":              {Text: "output must be gcode, gcode.3mf or 3mf"},
 	"pick_filament_library":                {Text: "Pick a filament from your library!"},
