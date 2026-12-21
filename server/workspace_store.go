@@ -30,6 +30,7 @@ type workspaceStore struct {
 	root           string
 	cached         *workspaceData
 	index          []byte
+	fresh          *workspaceData
 	stamp          [2]int64
 	blocked        error
 	blockedAt      time.Time

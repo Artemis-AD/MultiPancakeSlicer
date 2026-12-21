@@ -296,6 +296,17 @@ func (st *workspaceStore) checkSplit(d *workspaceData) error {
 	return nil
 }
 
+func (st *workspaceStore) freshData() (*workspaceData, error) {
+	if st.fresh == nil {
+		d := newWorkspaceData()
+		if _, err := migrateWorkspace(d, time.Now(), st.root); err != nil {
+			return nil, fmt.Errorf("workspace migration: %w", err)
+		}
+		st.fresh = d
+	}
+	return st.fresh.clone(), nil
+}
+
 func (st *workspaceStore) read() (*workspaceData, error) {
 	info, err := os.Stat(filepath.Join(st.root, workspaceFile))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -311,9 +322,12 @@ func (st *workspaceStore) read() (*workspaceData, error) {
 		return nil, err
 	}
 	if !found {
-		if len(d.Projects)+len(d.Drafts) > 0 {
-			st.cached = d.clone()
+		fresh, err := st.freshData()
+		if err != nil || len(d.Projects)+len(d.Drafts) == 0 {
+			return fresh, err
 		}
+		d.Migrations = fresh.Migrations
+		st.cached = d.clone()
 		return d, nil
 	}
 	original, loaded := legacy, d.clone()
