@@ -8,7 +8,7 @@ import { setThemePref, subscribeTheme, themePref, type ThemePref } from '../them
 import { cameraPrefsSnapshot, setCameraPrefs, subscribeCamera, type CameraPrefs } from '../camera';
 import { InfoTip } from './InfoTip';
 import { appUrl } from '../app-url';
-import { copyToClipboard } from '../clipboard';
+import { writeClipboard } from '../clipboard';
 import { serverUsesAccessTokens } from '../api/client';
 import { Modal, ModalBody, ModalFooter, ModalTitle } from './Modal';
 
@@ -63,7 +63,7 @@ function Preferences() {
   };
 
   const serverUrl = appUrl('/').replace(/\/$/, '');
-  const copyMcpConfig = () => {
+  const copyMcpConfig = async () => {
     if (desktop && !localAccess?.binaryPath) return;
     const config = JSON.stringify({
       mcpServers: {
@@ -77,7 +77,7 @@ function Preferences() {
         },
       },
     }, null, 2);
-    if (!copyToClipboard(config)) {
+    if (!await writeClipboard(config)) {
       toast('browser_blocked_clipboard_access');
       return;
     }
@@ -103,14 +103,14 @@ function Preferences() {
             <h3 className="modal-group">CLI &amp; MCP</h3>
             <label className="modal-check"><Check checked={localAccess.enabled} onCheckedChange={(next) => updateLocalAccess({ enabled: next })} />Allow local CLI and MCP</label>
             <label className="modal-check"><Check checked={localAccess.printerControl} disabled={!localAccess.enabled} onCheckedChange={(next) => updateLocalAccess({ printerControl: next })} />Allow printer control</label>
-            <div className="form-row"><span>MCP client config</span><button type="button" className="btn-secondary" disabled={!localAccess.enabled} onClick={copyMcpConfig}>{copied ? 'Copied' : 'Copy JSON'}</button></div>
+            <div className="form-row"><span>MCP client config</span><button type="button" className="btn-secondary" disabled={!localAccess.enabled} onClick={() => void copyMcpConfig()}>{copied ? 'Copied' : 'Copy JSON'}</button></div>
           </>
         )}
         {!desktop && (
           <>
             <h3 className="modal-group">CLI &amp; MCP</h3>
             <div className="form-row"><span>MCP client config<InfoTip label="MCP client config">{`Connects pancakeslicer mcp to ${serverUrl}.\npancakeslicer comes with the desktop app and the Docker image (docker exec -i CONTAINER pancakeslicer mcp).`}</InfoTip></span>
-              <button type="button" className="btn-secondary" onClick={copyMcpConfig}>{copied ? 'Copied' : 'Copy JSON'}</button></div>
+              <button type="button" className="btn-secondary" onClick={() => void copyMcpConfig()}>{copied ? 'Copied' : 'Copy JSON'}</button></div>
           </>
         )}
         <h3 className="modal-group">Advanced</h3>
