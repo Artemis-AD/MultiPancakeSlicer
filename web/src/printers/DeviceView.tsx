@@ -71,6 +71,8 @@ const when = (date: string) => {
 const jobName = (file: string) => file.replace(/\.gcode(\.3mf)?$/i, '').replace(/\.3mf$/i, '');
 const SPEEDS = [{ id: '1', label: 'Silent' }, { id: '2', label: 'Standard' }, { id: '3', label: 'Sport' }, { id: '4', label: 'Ludicrous' }] as const;
 type History = Transfer;
+const sameJob = (a: string, b: string) => jobName(a.split('/').pop()!) === jobName(b.split('/').pop()!);
+const historyKey = (transfers: readonly Transfer[]) => transfers.map((t) => `${t.id}:${t.state}:${t.outcome}:${t.job_end}`).join(',');
 
 function jobEnd(st: PrinterStatus | undefined): { label: string; tone?: StatusTone; reason?: string } {
   if (!st?.online) return { label: statusLine(st) || 'Connecting…', tone: 'offline' };
@@ -146,10 +148,9 @@ function DevicePanel({ connection, model, cover, status, live, hidden }: { conne
   const [thumbnailFailed, failThumbnail] = useState(false);
   const [error, setError] = useState(''), [pending, setPending] = useState(false), [history, setHistory] = useState<History[]>([]), [historyError, setHistoryError] = useState(''), [historyLoaded, setHistoryLoaded] = useState(false);
   const transfers = useStore((s) => s.printerConnections.transfers), [allJobs, showAllJobs] = useState(false);
-  const historyVersion = transfers.filter((t) => t.printer === connection.printer).map((t) => `${t.id}:${t.state}:${t.outcome}`).join(',');
+  const historyVersion = historyKey(transfers.filter((t) => t.printer === connection.printer));
   useEffect(() => {
     const abort = new AbortController();
-    setHistoryLoaded(false);
     void fetch(appUrl(`/api/printer-sends?printer=${encodeURIComponent(connection.printer)}`), { signal: abort.signal }).then(async (r) => {
       if (!r.ok) throw await responseError(r);
       const body = await r.json() as { sends: History[] }; if (!abort.signal.aborted) { setHistory(body.sends); setHistoryError(''); setHistoryLoaded(true); }
@@ -184,7 +185,7 @@ function DevicePanel({ connection, model, cover, status, live, hidden }: { conne
   const light = lightCtl.value === undefined ? undefined : lightCtl.value === 1, speed = speedCtl.value;
   const trays = readings?.trays ?? [];
   const lastJob = history.find((job) => job.state === 'done' && job.start);
-  const runningId = canStop && status?.file ? history.find((job) => job.start && job.outcome === 'printing' && !job.job_end && job.filename === status.file)?.id : undefined;
+  const runningId = canStop && status?.file ? history.find((job) => job.start && job.outcome === 'printing' && !job.job_end && sameJob(job.filename, status.file!))?.id : undefined;
   const filename = status?.file || (!canStop ? lastJob?.filename : undefined);
   const end = jobEnd(status);
   const eta = canStop && status?.remaining_s != null ? clock(new Date(status.at).getTime() + status.remaining_s * 1000) : undefined;
@@ -245,7 +246,7 @@ function DevicePanel({ connection, model, cover, status, live, hidden }: { conne
       </div>
       {historySkeleton}
       {historyLoaded && (history.length > 0 || historyError) && <Card title={allJobs ? 'All jobs' : 'Recent jobs'} className="device-recent">{historyError && <p role="status" className="device-error">{historyError}</p>}
-        {allJobs ? <AllJobs runningId={runningId} version={transfers.map((t) => `${t.id}:${t.state}:${t.outcome}`).join(',')} collapse={() => showAllJobs(false)} /> : <>
+        {allJobs ? <AllJobs runningId={runningId} version={historyKey(transfers)} collapse={() => showAllJobs(false)} /> : <>
           <ol className="device-history">{history.slice(0, 5).map((job) => <HistoryRow key={job.id} job={job} running={job.id === runningId} />)}</ol>
           <div className="device-history-more"><button type="button" className="link" onClick={() => showAllJobs(true)}>Show all</button></div></>}</Card>}
     </div>
