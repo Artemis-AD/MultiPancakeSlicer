@@ -278,6 +278,7 @@ var failureTexts = map[string]failureText{
 	"slow_down_too_many":                   {Text: "Whoa, slow down! Too many printer commands sent at once—wait a moment and try again."},
 	"source_code_archive_isnt":             {Text: "Source code archive isn't available on this server."},
 	"source_failed":                        {Text: "%s"},
+	"step_options_need_step":               {Text: "step_linear_deflection, step_angle_deflection, and step_split_compound need a STEP file."},
 	"surface_preview_grid_isnt":            {Text: "Surface preview grid isn't available for this job."},
 	"svg_takes_svg_use":                    {Text: "svg takes the SVG, and with use_surface one STL target, without plate JSON or project output"},
 	"text_takes_no_files":                  {Text: "text takes no files, plate or project output"},

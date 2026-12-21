@@ -641,6 +641,11 @@ func allSTL(files []string) bool {
 	return true
 }
 
+func isStep(file string) bool {
+	ext := filepath.Ext(file)
+	return strings.EqualFold(ext, ".step") || strings.EqualFold(ext, ".stp")
+}
+
 var fontID = regexp.MustCompile(`^[A-Za-z0-9_ .-]{1,80}$`)
 
 func (s *Server) embossFonts(w http.ResponseWriter, r *http.Request) {

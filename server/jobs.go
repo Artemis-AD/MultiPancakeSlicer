@@ -59,6 +59,9 @@ type JobRequest struct {
 	TextSurface            []string         `json:"text_surface,omitempty"`
 	ExportFormat           string           `json:"export_format,omitempty"`
 	DracoBits              int              `json:"draco_bits,omitempty"`
+	StepLinearDeflection   float64          `json:"step_linear_deflection,omitempty"`
+	StepAngleDeflection    float64          `json:"step_angle_deflection,omitempty"`
+	StepSplitCompound      bool             `json:"step_split_compound,omitempty"`
 	Printer                string           `json:"printer"`
 	Process                string           `json:"process"`
 	Filaments              []string         `json:"filaments"`
@@ -745,6 +748,15 @@ func (m *JobManager) toolArgs(j *Job) []string {
 		"--process", r.Process,
 	}
 	args = append(args, stageCacheArgs(m)...)
+	if r.StepLinearDeflection > 0 {
+		args = append(args, "--step-linear-deflection", strconv.FormatFloat(r.StepLinearDeflection, 'f', -1, 64))
+	}
+	if r.StepAngleDeflection > 0 {
+		args = append(args, "--step-angle-deflection", strconv.FormatFloat(r.StepAngleDeflection, 'f', -1, 64))
+	}
+	if r.StepSplitCompound {
+		args = append(args, "--step-split-compound")
+	}
 	if r.AutoOrient {
 		args = append(args, "--auto-orient")
 	}

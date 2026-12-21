@@ -60,6 +60,9 @@ type SliceSpec struct {
 	SimplifyMaxError       float64                    `json:"simplify_max_error,omitempty"`
 	DracoBits              int                        `json:"draco_bits,omitempty"`
 	SimplifyTriangles      int                        `json:"simplify_triangles,omitempty"`
+	StepLinearDeflection   *float64                   `json:"step_linear_deflection,omitempty"`
+	StepAngleDeflection    *float64                   `json:"step_angle_deflection,omitempty"`
+	StepSplitCompound      bool                       `json:"step_split_compound,omitempty"`
 	Budget                 *float64                   `json:"budget,omitempty"`
 	Angle                  *float64                   `json:"angle,omitempty"`
 	DepthValue             *float64                   `json:"depth,omitempty"`
@@ -557,6 +560,22 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 			fail(w, 500, "http_internal", err.Error())
 			return nil
 		}
+	}
+	if spec.StepLinearDeflection != nil || spec.StepAngleDeflection != nil || spec.StepSplitCompound {
+		if !slices.ContainsFunc(req.Files, isStep) {
+			fail(w, 400, "step_options_need_step")
+			return nil
+		}
+		if v := spec.StepLinearDeflection; v != nil && !(*v >= 0.001 && *v <= 0.1) {
+			fail(w, 400, "must_v_v", "step_linear_deflection", 0.001, 0.1)
+			return nil
+		}
+		if v := spec.StepAngleDeflection; v != nil && !(*v >= 0.01 && *v <= 1) {
+			fail(w, 400, "must_v_v", "step_angle_deflection", 0.01, 1.0)
+			return nil
+		}
+		req.StepLinearDeflection, req.StepAngleDeflection = numberValue(spec.StepLinearDeflection), numberValue(spec.StepAngleDeflection)
+		req.StepSplitCompound = spec.StepSplitCompound
 	}
 	if len(missing) > 0 {
 		writeJSON(w, 409, map[string]any{"error": "Re-syncing your model files with the slicing service…", "code": "blob_missing", "missing": missing})
