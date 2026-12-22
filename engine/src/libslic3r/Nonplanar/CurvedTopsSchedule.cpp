@@ -721,7 +721,7 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
     std::vector<std::vector<CellGroup>> fine_groups(grid.cell_count());
     std::vector<int> fine_samples;
 
-    auto collect_box_dependents = [&](int t, int u, std::vector<int> &out, const std::vector<char> *only, double material_top, std::vector<int> &marker) {
+    auto collect_box_dependents = [&](int t, int u, std::vector<int> &out, const std::vector<char> *only, double material_top, std::vector<int> &marker, int call) {
         if (model.boxes.empty())
             return;
         const Sample &s0 = all[size_t(t)];
@@ -738,7 +738,7 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                 if (key < 0 || cell_groups[size_t(key)].empty() || coarse_zmax[size_t(key)] <= lowest_floor)
                     continue;
                 const size_t stamp = unit_zmin.size() + fine_groups.size() + size_t(key);
-                if (!verify_dependents && marker[stamp] == u) continue;
+                if (!verify_dependents && marker[stamp] == call) continue;
                 const double unit_floor = unit_zmin[size_t(u)] + boxes_by_bottom.front().bottom - model.safety_mm + model.contact_tolerance;
                 bool complete = true;
                 for (const CellGroup &g : cell_groups[size_t(key)]) {
@@ -764,7 +764,7 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                         }
                     complete &= marker[size_t(g.unit)] == u;
                 }
-                if (complete && !verify_dependents) marker[stamp] = u;
+                if (complete && !verify_dependents) marker[stamp] = call;
             }
     };
     auto bound_unit = [&](int unit) -> const BoundingBoxf3& {
@@ -865,6 +865,8 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
     std::vector<int> changed_units;
     std::vector<int> old_unit_of;
     std::vector<std::atomic<char>> entered(all.size());
+    std::vector<int> affected_by(all.size(), -1);
+    int calls = 0;
     size_t refined_units = 0;
     std::set<std::pair<int, int>> dropped;
     size_t dropped_edges = 0;
@@ -1074,7 +1076,8 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
             std::fill(collected_for.begin(), collected_for.end(), -1);
         }
         rebuild_units = false;
-        auto collect_samples = [&](int u, const std::vector<char> *only, double material_top, const int *first, const int *last, std::vector<int> &out, std::vector<int> &marker) {
+        const std::vector<int> unit_first = unit_slot;
+        auto collect_samples = [&](int u, const std::vector<char> *only, double material_top, const int *first, const int *last, std::vector<int> &out, std::vector<int> &marker, int call) {
             for (const int *t = first; t != last; ++ t) {
                 if (verify_dependents) {
                     visit_followers(*t,
@@ -1087,7 +1090,7 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                         if (radius <= 0.) return;
                         grid.visit_cells(s0.x, s0.y, radius, [&](size_t cell) {
                             const size_t stamp = members.size() + cell;
-                            if (marker[stamp] == u) return;
+                            if (marker[stamp] == call) return;
                             bool complete = true;
                             const double floor = unit_zmin[size_t(u)] + std::min(block_dz_min, 0.1 - 1e-6);
                             for (const CellGroup &g : fine_groups[cell]) {
@@ -1111,13 +1114,13 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                                 }
                                 complete &= marker[size_t(g.unit)] == u;
                             }
-                            if (complete) marker[stamp] = u;
+                            if (complete) marker[stamp] = call;
                         });
                     };
                     collect(reach(*t, material_top), s0.z + block_dz_min, std::numeric_limits<double>::max(), false);
                     collect(2. * s0.half_width, s0.z + 0.1 - 1e-6, s0.z + 0.35 + 1e-6, true);
                 }
-                collect_box_dependents(*t, u, out, only, material_top, marker);
+                collect_box_dependents(*t, u, out, only, material_top, marker, call);
             }
         };
         tbb::enumerable_thread_specific<std::pair<std::vector<int>, std::vector<int>>> workers(
@@ -1132,7 +1135,7 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
             } unpick { eligible, picked };
             double material_top = -std::numeric_limits<double>::max();
             const auto pick = [&](int v) {
-                const Slot key {earliest[size_t(members[size_t(v)].back())], unit_base[size_t(v)]};
+                const Slot key {unit_first[size_t(v)], unit_base[size_t(v)]};
                 if (v != u && key > from && key <= to) {
                     eligible[size_t(v)] = 1;
                     picked.push_back(v);
@@ -1145,18 +1148,25 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                 for (int v = 0; v < int(members.size()); ++v) pick(v);
             if (material_top == -std::numeric_limits<double>::max()) return;
             for (int v : out) collected_for[size_t(v)] = u;
-            std::fill(collected_for.begin() + members.size(), collected_for.end(), -1);
+            const int call = calls++;
             std::vector<int> affected;
             if (only_changed && !verify_dependents && members[size_t(u)].size() >= 256) {
                 auto query = [&](const Vec2d &lo, const Vec2d &hi, double top) {
                     if (top < unit_zmin[size_t(u)]) return;
-                    const Vec2d center = 0.5 * (lo + hi);
-                    const double radius = 0.5 * (hi - lo).maxCoeff() + 1e-6;
-                    grid.visit_z(center.x(), center.y(), radius, unit_zmin[size_t(u)] - 1e-6, top + 1e-6, z_of, [&](int t) {
-                        const Sample &q = all[size_t(t)];
-                        if (unit_of[size_t(t)] == u && q.x >= lo.x() - 1e-6 && q.x <= hi.x() + 1e-6 &&
-                            q.y >= lo.y() - 1e-6 && q.y <= hi.y() + 1e-6)
-                            affected.push_back(t);
+                    grid.visit_cells_in(lo.x() - 1e-6, lo.y() - 1e-6, hi.x() + 1e-6, hi.y() + 1e-6, [&](size_t cell) {
+                        const std::vector<CellGroup> &groups = fine_groups[cell];
+                        const auto g = std::lower_bound(groups.begin(), groups.end(), u, [](const CellGroup &a, int unit) { return a.unit < unit; });
+                        if (g == groups.end() || g->unit != u) return;
+                        for (int k = g->end; k-- > g->begin;) {
+                            const int t = fine_samples[size_t(k)];
+                            const Sample &q = all[size_t(t)];
+                            if (q.z >= top + 1e-6) break;
+                            if (affected_by[size_t(t)] != call && q.x >= lo.x() - 1e-6 && q.x <= hi.x() + 1e-6 &&
+                                q.y >= lo.y() - 1e-6 && q.y <= hi.y() + 1e-6) {
+                                affected_by[size_t(t)] = call;
+                                affected.push_back(t);
+                            }
+                        }
                     });
                 };
                 const double grow = max_half_width + model.bead_margin + model.safety_mm + model.sample_step;
@@ -1177,21 +1187,18 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                     query(box.min.head<2>() - pad, box.max.head<2>() + pad, box.max.z() - 0.1);
                 }
                 std::sort(affected.begin(), affected.end());
-                affected.erase(std::unique(affected.begin(), affected.end()), affected.end());
             }
             const std::vector<int> &samples = only_changed && !verify_dependents && members[size_t(u)].size() >= 256
                 ? affected : members[size_t(u)];
             if (samples.size() < 256 || verify_dependents) {
-                collect_samples(u, &eligible, material_top, samples.data(), samples.data() + samples.size(), out, collected_for);
+                collect_samples(u, &eligible, material_top, samples.data(), samples.data() + samples.size(), out, collected_for, call);
                 return;
             }
-            for (auto &w : workers) {
+            for (auto &w : workers)
                 w.second.clear();
-                std::fill(w.first.begin() + members.size(), w.first.end(), -1);
-            }
             tbb::parallel_for(tbb::blocked_range<size_t>(0, samples.size(), 64), [&](const tbb::blocked_range<size_t> &range) {
                 auto &[marker, found] = workers.local();
-                collect_samples(u, &eligible, material_top, samples.data() + range.begin(), samples.data() + range.end(), found, marker);
+                collect_samples(u, &eligible, material_top, samples.data() + range.begin(), samples.data() + range.end(), found, marker, call);
             });
             for (auto &w : workers)
                 for (int v : w.second)
