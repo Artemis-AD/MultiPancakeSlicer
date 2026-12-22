@@ -3,18 +3,22 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -230,9 +234,9 @@ func servePacked(w http.ResponseWriter, r *http.Request, f *packedFile) {
 	case acceptsGzip(r):
 		h.Set("Content-Encoding", "gzip")
 		if r.Method != http.MethodHead {
-			z := gzip.NewWriter(w)
-			copyOrAbort(z, f)
-			z.Close()
+			if err := gzipBlocks(w, f); err != nil {
+				panic(http.ErrAbortHandler)
+			}
 		}
 	default:
 		h.Set("Content-Length", fmt.Sprint(f.Size()))
@@ -240,6 +244,57 @@ func servePacked(w http.ResponseWriter, r *http.Request, f *packedFile) {
 			copyOrAbort(w, f)
 		}
 	}
+}
+
+type gzipBlock struct {
+	raw []byte
+	out bytes.Buffer
+	z   *flate.Writer
+}
+
+func gzipBlocks(w io.Writer, src io.Reader) error {
+	blocks := make([]gzipBlock, min(runtime.GOMAXPROCS(0), packWorkers))
+	sum, size := uint32(0), uint32(0)
+	if _, err := io.WriteString(w, "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"); err != nil {
+		return err
+	}
+	var readErr error
+	for readErr == nil {
+		var running sync.WaitGroup
+		n := 0
+		for ; n < len(blocks) && readErr == nil; n++ {
+			b := &blocks[n]
+			if b.raw == nil {
+				b.raw = make([]byte, 512<<10)
+				b.z, _ = flate.NewWriter(io.Discard, flate.DefaultCompression)
+			}
+			var k int
+			k, readErr = io.ReadFull(src, b.raw[:cap(b.raw)])
+			b.raw = b.raw[:k]
+			sum = crc32.Update(sum, crc32.IEEETable, b.raw)
+			size += uint32(k)
+			running.Add(1)
+			go func() {
+				defer running.Done()
+				b.out.Reset()
+				b.z.Reset(&b.out)
+				b.z.Write(b.raw)
+				b.z.Flush()
+			}()
+		}
+		running.Wait()
+		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+			return readErr
+		}
+		for i := range blocks[:n] {
+			if _, err := w.Write(blocks[i].out.Bytes()); err != nil {
+				return err
+			}
+		}
+	}
+	le := binary.LittleEndian
+	_, err := w.Write(le.AppendUint32(le.AppendUint32([]byte{3, 0}, sum), size))
+	return err
 }
 
 func copyOrAbort(w io.Writer, src io.Reader) {
