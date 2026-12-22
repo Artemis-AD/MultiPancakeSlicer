@@ -35,6 +35,7 @@ type Server struct {
 	jobs          *JobManager
 	catalog       *resolve.Catalog
 	library       *libraryStore
+	live          *liveFeed
 	workspace     *workspaceStore
 	sends         *SendManager
 	blobs         *blobStore
@@ -79,6 +80,7 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 		}
 		s.library.reportLoad()
 	}
+	s.live = newLiveFeed(s)
 	s.reconcileStoredConnections("startup")
 	desktopReadyNonce := os.Getenv("ORCA_DESKTOP_READY_NONCE")
 	healthProbe := jobs.cfg.NativeHealth
@@ -405,6 +407,8 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	if strings.HasSuffix(path, ".3mf") || r.Header.Get("Range") != "" {
+		w.Header().Set("Cache-Control", jobOutputCache)
+		w.Header().Set("ETag", fmt.Sprintf(`"%x-%x"`, f.ModTime().UnixNano(), f.Size()))
 		http.ServeContent(w, r, name, f.ModTime(), f)
 		return
 	}
@@ -442,7 +446,7 @@ func (s *Server) exploded(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "model/3mf")
-	serveStream(w, r, f, st, "private, max-age=300, must-revalidate")
+	serveStream(w, r, f, st, jobOutputCache)
 }
 
 func (s *Server) moves(w http.ResponseWriter, r *http.Request) {
@@ -478,7 +482,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if j == nil {
 		return
 	}
-	from := 0
+	from, logs := 0, r.URL.Query().Get("logs") != "0"
 	if last := r.Header.Get("Last-Event-ID"); last != "" {
 		n, err := strconv.Atoi(last)
 		if err != nil || n < 0 {
@@ -511,6 +515,10 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		}
 		events, changed, done := j.EventsSince(from)
 		for _, e := range events {
+			if e.Type == "log" && !logs {
+				from = e.ID
+				continue
+			}
 			b, _ := json.Marshal(e)
 			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", e.ID, e.Type, b); err != nil {
 				return
