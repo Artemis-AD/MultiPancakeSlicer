@@ -252,28 +252,40 @@ func presetDisplayName(name string) string {
 	return path.Base(strings.ReplaceAll(name, "\\", "/"))
 }
 
-const uploadIdleTimeout = 10 * time.Second
-const uploadProgressBytes = 64 << 10
+const uploadIdleTimeout = 30 * time.Second
+const uploadRateGrace = 60 * time.Second
 
 type uploadBody struct {
 	io.ReadCloser
-	controller   *http.ResponseController
-	rate         int64
-	pending      int
-	rateDeadline time.Time
+	controller *http.ResponseController
+	rate       int64
+	received   int64
+	started    time.Time
+}
+
+func newUploadBody(body io.ReadCloser, controller *http.ResponseController, rate int64) (*uploadBody, error) {
+	b := &uploadBody{ReadCloser: body, controller: controller, rate: rate, started: time.Now()}
+	return b, b.extend()
+}
+
+func (b *uploadBody) extend() error {
+	deadline := time.Now().Add(uploadIdleTimeout)
+	earned := time.Duration(float64(b.received) / float64(b.rate) * float64(time.Second))
+	if slowest := b.started.Add(uploadRateGrace + earned); slowest.Before(deadline) {
+		deadline = slowest
+	}
+	return b.controller.SetReadDeadline(deadline)
 }
 
 func (b *uploadBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	b.pending += n
-	if b.pending >= uploadProgressBytes {
-		b.rateDeadline = b.rateDeadline.Add(time.Duration(float64(b.pending) / float64(b.rate) * float64(time.Second)))
-		b.pending = 0
-		deadline := time.Now().Add(uploadIdleTimeout)
-		if b.rateDeadline.Before(deadline) {
-			deadline = b.rateDeadline
-		}
-		if deadlineErr := b.controller.SetReadDeadline(deadline); deadlineErr != nil && err == nil {
+	if err == io.EOF {
+		b.controller.SetReadDeadline(time.Time{})
+		return n, err
+	}
+	if n > 0 {
+		b.received += int64(n)
+		if deadlineErr := b.extend(); deadlineErr != nil && err == nil {
 			err = deadlineErr
 		}
 	}

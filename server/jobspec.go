@@ -106,14 +106,13 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	controller := http.NewResponseController(w)
-	deadline := time.Now().Add(uploadIdleTimeout)
-	if err := controller.SetReadDeadline(deadline); err != nil {
+	body, err := newUploadBody(http.MaxBytesReader(w, r.Body, maxSpecBytes), controller, s.cfg.UploadMinRate)
+	if err != nil {
 		fail(w, 500, "couldnt_set_upload_timeout")
 		return
 	}
 	defer controller.SetReadDeadline(time.Time{})
-	r.Body = &uploadBody{ReadCloser: http.MaxBytesReader(w, r.Body, maxSpecBytes),
-		controller: controller, rate: s.cfg.UploadMinRate, rateDeadline: deadline}
+	r.Body = body
 	var spec SliceSpec
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
