@@ -470,7 +470,7 @@ func (s *Server) moves(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "http_internal", err.Error())
 		return
 	}
-	serveMoves(w, r, path, st)
+	serveMoves(w, r, path, j.ExtendedMovesPath(), st)
 }
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {

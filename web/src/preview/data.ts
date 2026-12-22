@@ -1,5 +1,5 @@
 import { timeInteraction } from '../interaction-metrics';
-import { MoveType, ROLE_COUNT, readStatistics, type Header, type LayerRec, type MoveChunk, type States, type StreamMeta } from './format';
+import { MoveType, ROLE_COUNT, putStates, readStatistics, type Header, type LayerRec, type MoveChunk, type States, type StreamMeta } from './format';
 import { updateCachedRanges } from './colors';
 import type { WorkerIn, WorkerOut } from './loader.worker';
 
@@ -270,6 +270,7 @@ export function loadMoves(src: WorkerIn, on: LoadHandlers, colours?: string[]): 
         on.header(d);
       } else if (m.kind === 'chunk') {
         const t0 = performance.now();
+        if (m.states) putStates(d.states!, m.states, m.statesAt);
         d.onChunk(m.chunk, m.layers, m.lod, m.lodBlocks);
         d.bytes = m.bytes;
         on.chunk(d, m.chunk.start, m.chunk.count);

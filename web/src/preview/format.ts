@@ -1,6 +1,7 @@
 export const MAGIC = 'ORCAMV01';
 export const TRANSFER_MAGIC = 'ORCAMT02';
-export const TRANSFER_FORM = 'mt2';
+export const PACKED_MAGIC = 'ORCAMP01';
+export const TRANSFER_FORM = 'mp1';
 
 export const CHUNK = 16384;
 export const transferBlockSize = (k: number) => CHUNK >> Math.max(0, 4 - k);
@@ -65,7 +66,8 @@ export interface Header {
   layerStride: number;
   metaBytes: number;
   block: number;
-  transfer: boolean;
+  transfer: 0 | 1 | 2;
+  mode?: number;
   extended: boolean;
   oriented?: boolean;
   tableRotary?: boolean;
@@ -117,7 +119,7 @@ export interface LayerRec {
 export function readHeader(dv: DataView): Header {
   let magic = '';
   for (let i = 0; i < 8; ++i) magic += String.fromCharCode(dv.getUint8(i));
-  if (magic !== MAGIC && magic !== TRANSFER_MAGIC) throw new Error(`invalid toolpath stream header (${JSON.stringify(magic)})`);
+  if (magic !== MAGIC && magic !== TRANSFER_MAGIC && magic !== PACKED_MAGIC) throw new Error(`invalid toolpath stream header (${JSON.stringify(magic)})`);
   if (dv.getUint32(24, true) !== 1) throw new Error(`unrecognized measurement units (${dv.getUint32(24, true)})`);
   const u64 = (o: number) => {
     const v = dv.getBigUint64(o, true);
@@ -133,8 +135,9 @@ export function readHeader(dv: DataView): Header {
     stateCount: dv.getUint32(40, true),
     layerCount: dv.getUint32(44, true),
     metaBytes: u64(48),
-    block: magic === MAGIC ? 0 : u64(56),
-    transfer: magic === TRANSFER_MAGIC,
+    block: magic === MAGIC ? 0 : magic === PACKED_MAGIC ? dv.getUint32(56, true) : u64(56),
+    mode: magic === PACKED_MAGIC ? dv.getUint32(60, true) : undefined,
+    transfer: magic === PACKED_MAGIC ? 2 : magic === TRANSFER_MAGIC ? 1 : 0,
     extended: (dv.getUint32(28, true) & 1) !== 0,
     oriented: (dv.getUint32(28, true) & 0x10000) !== 0,
     tableRotary: (dv.getUint32(28, true) & 0x20000) !== 0,
@@ -145,13 +148,24 @@ export function readHeader(dv: DataView): Header {
   return h;
 }
 
+export const allocStates = (n: number): States => ({
+  fan: new Float32Array(n), temp: new Float32Array(n), pa: new Float32Array(n), accel: new Float32Array(n),
+  jerk: new Float32Array(n), printZ: new Float32Array(n), label: new Int32Array(n), shell: new Uint8Array(n),
+  band: new Int8Array(n), patch: new Int16Array(n),
+});
+
+const STATE_KEYS = Object.keys(allocStates(0)) as (keyof States)[];
+
+export const sliceStates = (s: States, from: number, to: number) =>
+  Object.fromEntries(STATE_KEYS.map((k) => [k, s[k].slice(from, to)])) as unknown as States;
+
+export function putStates(s: States, part: States, at: number) {
+  for (const k of STATE_KEYS) s[k].set(part[k], at);
+}
+
 export function readStates(dv: DataView, offset: number, h: Header): States {
   const n = h.stateCount;
-  const s: States = {
-    fan: new Float32Array(n), temp: new Float32Array(n), pa: new Float32Array(n), accel: new Float32Array(n),
-    jerk: new Float32Array(n), printZ: new Float32Array(n), label: new Int32Array(n), shell: new Uint8Array(n),
-    band: new Int8Array(n), patch: new Int16Array(n),
-  };
+  const s = allocStates(n);
   for (let i = 0, o = offset; i < n; ++i, o += h.stateStride) {
     s.fan[i] = dv.getFloat32(o, true);
     s.temp[i] = dv.getFloat32(o + 4, true);
