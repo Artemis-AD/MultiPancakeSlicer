@@ -886,7 +886,8 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
             for (size_t o = 0; o < old_known.size(); ++ o)
                 if (pending[o])
                     old_known[o] = 0;
-            old_unit_of = unit_of;
+            old_unit_of.resize(unit_of.size());
+            old_unit_of.swap(unit_of);
             std::unordered_map<std::tuple<int, int, long, int>, int, UnitKeyHash> shells;
             std::unordered_map<const void*, int> entities;
             std::unordered_map<std::tuple<long, int, long>, int, UnitKeyHash> chunks;
@@ -1008,34 +1009,37 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                             cells[k].push_back({-1, 0., begin, int(samples.size())});
                     }
                 }
-                for (auto &groups : cells) {
-                    if (groups.empty()) continue;
-                    bool rebuild = false;
-                    int begin = int(samples.size()), end = 0;
-                    for (CellGroup &g : groups) {
-                        begin = std::min(begin, g.begin);
-                        end = std::max(end, g.end);
-                        if (g.unit < 0 || size_t(g.unit) >= new_of.size() || new_of[size_t(g.unit)] < 0)
-                            rebuild = true;
-                        else
-                            g.unit = new_of[size_t(g.unit)];
+                tbb::parallel_for(tbb::blocked_range<size_t>(0, cells.size(), 8), [&](const tbb::blocked_range<size_t> &range) {
+                    for (size_t cell = range.begin(); cell < range.end(); ++cell) {
+                        auto &groups = cells[cell];
+                        if (groups.empty()) continue;
+                        bool rebuild = false;
+                        int begin = int(samples.size()), end = 0;
+                        for (CellGroup &g : groups) {
+                            begin = std::min(begin, g.begin);
+                            end = std::max(end, g.end);
+                            if (g.unit < 0 || size_t(g.unit) >= new_of.size() || new_of[size_t(g.unit)] < 0)
+                                rebuild = true;
+                            else
+                                g.unit = new_of[size_t(g.unit)];
+                        }
+                        if (!rebuild) {
+                            auto by_unit = [](const CellGroup &a, const CellGroup &b) { return a.unit < b.unit; };
+                            if (!std::is_sorted(groups.begin(), groups.end(), by_unit))
+                                std::sort(groups.begin(), groups.end(), by_unit);
+                            continue;
+                        }
+                        std::sort(samples.begin() + begin, samples.begin() + end, less);
+                        groups.clear();
+                        for (int k = begin; k < end; ++k) {
+                            const int m = samples[size_t(k)], u = unit_of[size_t(m)];
+                            if (!groups.empty() && groups.back().unit == u)
+                                groups.back().end = k + 1;
+                            else
+                                groups.push_back({u, all[size_t(m)].z, k, k + 1});
+                        }
                     }
-                    if (!rebuild) {
-                        auto by_unit = [](const CellGroup &a, const CellGroup &b) { return a.unit < b.unit; };
-                        if (!std::is_sorted(groups.begin(), groups.end(), by_unit))
-                            std::sort(groups.begin(), groups.end(), by_unit);
-                        continue;
-                    }
-                    std::sort(samples.begin() + begin, samples.begin() + end, less);
-                    groups.clear();
-                    for (int k = begin; k < end; ++k) {
-                        const int m = samples[size_t(k)], u = unit_of[size_t(m)];
-                        if (!groups.empty() && groups.back().unit == u)
-                            groups.back().end = k + 1;
-                        else
-                            groups.push_back({u, all[size_t(m)].z, k, k + 1});
-                    }
-                }
+                });
             };
             group_cells(coarse, cell_groups, cell_samples);
             group_cells(grid, fine_groups, fine_samples);
@@ -1251,7 +1255,7 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                     std::hypot(upper.x - lower.x, upper.y - lower.y) < 0.5 * (upper.half_width + lower.half_width);
             };
             const double below_margin = std::min(block_dz_min, 0.1 - 1e-6);
-            std::vector<int> tried(all.size(), -1);
+            std::vector<std::atomic<char>> clear(first_conformal);
             for (size_t T = 0; T < members.size() && conflict_a < 0; ++ T) {
                 const int t0 = members[T].front();
                 if (! i_is_conformal(t0))
@@ -1259,48 +1263,64 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                 const ExtrusionPath &tp = *sampled[size_t(all[size_t(t0)].path)].path;
                 if (! (tp.nonplanar_source && tp.distance_to_top < 0.001f))
                     continue;
+                throw_if_canceled();
                 double top_zmax = -std::numeric_limits<double>::max();
                 for (int t : members[T])
                     top_zmax = std::max(top_zmax, all[size_t(t)].z);
                 const double p_zmax = top_zmax - below_margin + 1e-6;
-                for (int t : members[T]) {
-                    if (conflict_a >= 0)
-                        break;
-                    throw_if_canceled();
+                for (std::atomic<char> &c : clear)
+                    c.store(0, std::memory_order_relaxed);
+                auto obstructs = [&](int p) {
+                    if (unit_after(unit_of[size_t(p)], int(T)))
+                        return false;
+                    const Sample &sp = all[size_t(p)];
+                    bool back = false;
+                    const double rp = reach(p);
+                    if (rp > 0)
+                        grid.visit_z(sp.x, sp.y, rp, sp.z + block_dz_min, std::numeric_limits<double>::max(), z_of, [&](int m) {
+                            back = back || (m != p && unit_of[size_t(m)] == int(T) && blocks(all[size_t(m)], sp, true));
+                        });
+                    if (! back)
+                        grid.visit_z(sp.x, sp.y, 2. * sp.half_width, sp.z + 0.1 - 1e-6, sp.z + 0.35 + 1e-6, z_of, [&](int m) {
+                            back = back || (m != p && unit_of[size_t(m)] == int(T) && rests_on(all[size_t(m)], sp));
+                        });
+                    return back;
+                };
+                auto first_obstacle = [&](int t) {
                     const Sample &st = all[size_t(t)];
+                    int hit = -1;
                     auto candidate = [&](int p) {
-                        if (conflict_a >= 0 || i_is_conformal(p) || tried[size_t(p)] == int(T))
-                            return;
-                        tried[size_t(p)] = int(T);
-                        const int v = unit_of[size_t(p)];
-                        if (unit_after(v, int(T)))
-                            return;
-                        const Sample &sp = all[size_t(p)];
-                        bool back = false;
-                        const double rp = reach(p);
-                        if (rp > 0)
-                            grid.visit_z(sp.x, sp.y, rp, sp.z + block_dz_min, std::numeric_limits<double>::max(), z_of, [&](int m) {
-                                back = back || (m != p && unit_of[size_t(m)] == int(T) && blocks(all[size_t(m)], sp, true));
-                            });
-                        if (! back)
-                            grid.visit_z(sp.x, sp.y, 2. * sp.half_width, sp.z + 0.1 - 1e-6, sp.z + 0.35 + 1e-6, z_of, [&](int m) {
-                                back = back || (m != p && unit_of[size_t(m)] == int(T) && rests_on(all[size_t(m)], sp));
-                            });
-                        if (back) {
-                            conflict_a = t;
-                            conflict_b = p;
-                        }
+                        if (obstructs(p))
+                            hit = p;
+                        else
+                            clear[size_t(p)].store(1, std::memory_order_relaxed);
                     };
+                    auto open = [&](int p) { return hit < 0 && ! i_is_conformal(p) && ! clear[size_t(p)].load(std::memory_order_relaxed); };
                     const double r = reach(t);
                     if (r > 0)
                         grid.visit_z(st.x, st.y, r, st.z + block_dz_min, p_zmax, z_of, [&](int p) {
-                            if (p != t && tried[size_t(p)] != int(T) && ! i_is_conformal(p) && blocks(all[size_t(p)], st, true))
+                            if (open(p) && blocks(all[size_t(p)], st, true))
                                 candidate(p);
                         });
                     grid.visit_z(st.x, st.y, 2. * st.half_width, st.z + 0.1 - 1e-6, std::min(st.z + 0.35 + 1e-6, p_zmax), z_of, [&](int p) {
-                        if (p != t && tried[size_t(p)] != int(T) && ! i_is_conformal(p) && rests_on(all[size_t(p)], st))
+                        if (open(p) && rests_on(all[size_t(p)], st))
                             candidate(p);
                     });
+                    return hit;
+                };
+                const std::vector<int> &tops = members[T];
+                std::atomic<size_t> struck { tops.size() };
+                tbb::parallel_for(tbb::blocked_range<size_t>(0, tops.size(), 64), [&](const tbb::blocked_range<size_t> &range) {
+                    for (size_t i = range.begin(); i < range.end() && i < struck.load(std::memory_order_relaxed); ++i)
+                        if (first_obstacle(tops[i]) >= 0) {
+                            size_t seen = struck.load();
+                            while (i < seen && ! struck.compare_exchange_weak(seen, i)) {}
+                            break;
+                        }
+                });
+                if (struck < tops.size()) {
+                    conflict_a = tops[struck];
+                    conflict_b = first_obstacle(conflict_a);
                 }
             }
             if (conflict_a >= 0) {
