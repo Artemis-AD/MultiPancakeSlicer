@@ -391,7 +391,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	f, err := os.Open(path)
+	f, err := openStored(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			j.setState(StateStale, "completed output is unavailable; slice again")
@@ -402,18 +402,17 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		fail(w, 500, "http_internal", err.Error())
-		return
-	}
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	if strings.HasSuffix(path, ".3mf") || r.Header.Get("Range") != "" {
-		http.ServeContent(w, r, st.Name(), st.ModTime(), f)
+		http.ServeContent(w, r, name, f.ModTime(), f)
 		return
 	}
-	serveGzipped(w, r, path, st, ".gz", `W/"%x-%x"`, func(src io.Reader, dst io.Writer, _ func() error) error {
+	if packed, ok := f.(*packedFile); ok {
+		servePacked(w, r, packed)
+		return
+	}
+	serveGzipped(w, r, path, f, ".gz", `W/"%x-%x"`, func(src io.Reader, dst io.Writer, _ func() error) error {
 		_, err := io.Copy(dst, src)
 		return err
 	})
@@ -867,7 +866,7 @@ func (h *engineHealth) qualifiedOutput(hash string) bool {
 }
 
 func bundleFileHash(name string) (string, error) {
-	f, err := os.Open(name)
+	f, err := openStored(name)
 	if err != nil {
 		return "", err
 	}

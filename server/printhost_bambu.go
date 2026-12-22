@@ -131,7 +131,7 @@ func (bambuDriver) send(ctx context.Context, u *upload) (string, error) {
 	plate, digest := "", md5.New()
 	if !strings.HasSuffix(strings.ToLower(u.filename), ".gcode") || u.start {
 		var err error
-		if plate, err = packagePlate(u.file); err != nil {
+		if plate, err = packagePlate(u.file, u.size); err != nil {
 			return "", err
 		}
 		if _, err := io.Copy(digest, u.file); err != nil {
@@ -160,12 +160,8 @@ func (bambuDriver) send(ctx context.Context, u *upload) (string, error) {
 
 var plateEntry = regexp.MustCompile(`^Metadata/plate_[0-9]+\.gcode$`)
 
-func packagePlate(f *os.File) (string, error) {
-	st, err := f.Stat()
-	if err != nil {
-		return "", err
-	}
-	z, err := zip.NewReader(f, st.Size())
+func packagePlate(f io.ReaderAt, size int64) (string, error) {
+	z, err := zip.NewReader(f, size)
 	if err != nil {
 		return "", errors.New("The exported file isn't a valid .gcode.3mf package.")
 	}

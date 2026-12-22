@@ -1070,6 +1070,11 @@ func (m *JobManager) run(ctx context.Context, j *Job) {
 				return
 			}
 		}
+		if previewableRequest(j.Request) {
+			if err := packFile(j.OutputPath("gcode")); err != nil {
+				log.Printf("job %s G-code left uncompressed: %v", j.ID, err)
+			}
+		}
 		if ctx.Err() == nil {
 			storeJobResult(m, j, args, raw)
 		}

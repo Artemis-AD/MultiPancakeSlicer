@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -82,6 +83,11 @@ func (s *Server) sendFile(w http.ResponseWriter, r *http.Request) {
 		drop()
 		fail(w, 400, "send_file_empty")
 		return
+	}
+	if output == "gcode" {
+		if err := packFile(j.OutputPath(output)); err != nil {
+			log.Printf("job %s G-code left uncompressed: %v", j.ID, err)
+		}
 	}
 	j.mu.Lock()
 	j.setStateLocked(StateQueued, "")

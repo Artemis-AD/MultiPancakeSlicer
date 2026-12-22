@@ -12,7 +12,6 @@ import (
 	"maps"
 	"mime"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -321,7 +320,7 @@ func (s *Server) compatSlice(w http.ResponseWriter, r *http.Request) {
 		compatError(w, 422, "Hold on—that path hits the print head", j.curveRefusal())
 		return
 	}
-	out, err := os.Open(j.OutputPath(j.Request.Output))
+	out, err := openStored(j.OutputPath(j.Request.Output))
 	if err != nil {
 		compatError(w, 500, "Couldn't find the sliced file", err.Error())
 		return

@@ -624,15 +624,13 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 		fail(w, 429, "too_many_print_uploads")
 		return
 	}
-	f, err := os.Open(j.OutputPath(j.Request.Output))
-	if err != nil {
-		fail(w, 404, "download_link_has_expired")
+	f, err := openStored(j.OutputPath(j.Request.Output))
+	if errors.Is(err, errPacked) {
+		fail(w, 500, "couldnt_read_exported_print")
 		return
 	}
-	st, err := f.Stat()
 	if err != nil {
-		f.Close()
-		fail(w, 500, "couldnt_read_exported_print")
+		fail(w, 404, "download_link_has_expired")
 		return
 	}
 	project, version := s.workspace.versionOfJob(j.ID)
@@ -664,7 +662,7 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 	base, stopTimeout := context.WithTimeoutCause(context.Background(), sendTimeout, errors.New("Oops! That upload ran past 30 minutes and gave up."))
 	ctx, cancel := context.WithCancelCause(base)
 	t := &Transfer{ID: newSendID(), Job: j.ID, Printer: p.Printer, Name: p.Name, Kind: p.Kind, Start: start, Filename: filename, State: TransferUploading,
-		Total: st.Size(), Started: time.Now().UTC(), sent: &atomic.Int64{}, cancel: cancel}
+		Total: f.Size(), Started: time.Now().UTC(), sent: &atomic.Int64{}, cancel: cancel}
 	t.Project, t.Version = project, version
 	j.send = t
 	view := *t
@@ -674,7 +672,7 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 	m.mu.Unlock()
 	m.history.record(view)
 	m.hub.changed()
-	audit(map[string]any{"event": "send_accepted", "job_id": j.ID, "printer": p.Printer, "kind": p.Kind, "client": client, "start_print": start, "bytes": st.Size()})
+	audit(map[string]any{"event": "send_accepted", "job_id": j.ID, "printer": p.Printer, "kind": p.Kind, "client": client, "start_print": start, "bytes": f.Size()})
 	options := bambuOptions{bedLeveling: body.BedLeveling == nil && caps.bedLeveling || body.BedLeveling != nil && *body.BedLeveling, flowCali: body.FlowCali, timelapse: body.Timelapse, vibrationCali: body.VibrationCali == nil || *body.VibrationCali, amsMapping: amsMapping, amsMapping2: amsMapping2}
 	options.flashforgeIFS = body.FlashforgeIFS
 	options.ifsSlots = body.IFSSlots
@@ -696,10 +694,13 @@ const sendTimeout = 30 * time.Minute
 const sendStall = 30 * time.Second
 
 type upload struct {
-	printer        *PrinterConfig
-	secret         string
-	filename       string
-	file           *os.File
+	printer  *PrinterConfig
+	secret   string
+	filename string
+	file     interface {
+		io.ReadSeeker
+		io.ReaderAt
+	}
 	size           int64
 	start          bool
 	progress       *atomic.Int64
@@ -733,7 +734,7 @@ type bambuOptions struct {
 	amsMapping2                                             []bambuTrayAddress
 }
 
-func (s *Server) runSend(ctx context.Context, stopTimeout context.CancelFunc, j *Job, t *Transfer, p *PrinterConfig, f *os.File, client string, options bambuOptions, resend bool) {
+func (s *Server) runSend(ctx context.Context, stopTimeout context.CancelFunc, j *Job, t *Transfer, p *PrinterConfig, f storedFile, client string, options bambuOptions, resend bool) {
 	defer f.Close()
 	m := s.sends
 	began := time.Now()

@@ -161,7 +161,7 @@ func serveStream(w http.ResponseWriter, r *http.Request, f *os.File, st os.FileI
 	io.Copy(z, f)
 }
 
-func serveGzipped(w http.ResponseWriter, r *http.Request, path string, st os.FileInfo, suffix, etag string, encode func(src io.Reader, dst io.Writer, flush func() error) error) {
+func serveGzipped(w http.ResponseWriter, r *http.Request, path string, st storedInfo, suffix, etag string, encode func(src io.Reader, dst io.Writer, flush func() error) error) {
 	tag := fmt.Sprintf(etag, st.ModTime().UnixNano(), st.Size())
 	h := w.Header()
 	h.Set("Cache-Control", "private, max-age=31536000, immutable")
@@ -207,6 +207,38 @@ func serveGzipped(w http.ResponseWriter, r *http.Request, path string, st os.Fil
 	}
 	if r.Method != http.MethodHead {
 		copyOrAbort(w, z)
+	}
+}
+
+func servePacked(w http.ResponseWriter, r *http.Request, f *packedFile) {
+	tag := fmt.Sprintf(`W/"%x-%x"`, f.ModTime().UnixNano(), f.Size())
+	h := w.Header()
+	h.Set("Cache-Control", "private, max-age=31536000, immutable")
+	h.Set("ETag", tag)
+	h.Set("Vary", "Accept-Encoding")
+	if match := r.Header.Get("If-None-Match"); match == tag || match == "*" {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	switch {
+	case acceptsBrotli(r):
+		h.Set("Content-Encoding", "br")
+		h.Set("Content-Length", fmt.Sprint(f.wire))
+		if r.Method != http.MethodHead {
+			copyOrAbort(w, io.NewSectionReader(f.f, 0, f.wire))
+		}
+	case acceptsGzip(r):
+		h.Set("Content-Encoding", "gzip")
+		if r.Method != http.MethodHead {
+			z := gzip.NewWriter(w)
+			copyOrAbort(z, f)
+			z.Close()
+		}
+	default:
+		h.Set("Content-Length", fmt.Sprint(f.Size()))
+		if r.Method != http.MethodHead {
+			copyOrAbort(w, f)
+		}
 	}
 }
 

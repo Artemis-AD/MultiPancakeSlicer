@@ -480,7 +480,7 @@ func (s *Server) versionRoutes(mux *http.ServeMux) {
 			err = errors.Join(copyKeptSlice(j.Dir, pending), atomicJobFile(filepath.Join(pending, "record.json"), view.Slice), atomicJobFile(filepath.Join(pending, "request.json"), request))
 			if err == nil {
 				staged := &Job{Dir: pending, Request: view.Request}
-				_, err = os.Stat(staged.OutputPath(view.Request.Output))
+				_, err = storedSize(staged.OutputPath(view.Request.Output))
 			}
 		}
 		stageErr := err
