@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -766,12 +767,16 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                 if (complete && !verify_dependents) marker[stamp] = u;
             }
     };
-    auto visit_unit_followers = [&](int t, int unit, auto &&extra, auto &&found) {
-        const Sample &s0 = all[size_t(t)];
+    auto bound_unit = [&](int unit) -> const BoundingBoxf3& {
         BoundingBoxf3 &bounds = unit_bounds[size_t(unit)];
         if (!bounds.defined)
             for (int m : members[size_t(unit)])
                 bounds.merge(Vec3d(all[size_t(m)].x, all[size_t(m)].y, all[size_t(m)].z));
+        return bounds;
+    };
+    auto visit_unit_followers = [&](int t, int unit, auto &&extra, auto &&found) {
+        const Sample &s0 = all[size_t(t)];
+        const BoundingBoxf3 &bounds = unit_bounds[size_t(unit)];
         const double dx = std::max({bounds.min.x() - s0.x, s0.x - bounds.max.x(), 0.});
         const double dy = std::max({bounds.min.y() - s0.y, s0.y - bounds.max.y(), 0.});
         const double dz = bounds.max.z() - s0.z;
@@ -859,6 +864,7 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
     std::vector<char> raw_known, pending, old_known, changed, eligible;
     std::vector<int> changed_units;
     std::vector<int> old_unit_of;
+    std::vector<std::atomic<char>> entered(all.size());
     size_t refined_units = 0;
     std::set<std::pair<int, int>> dropped;
     size_t dropped_edges = 0;
@@ -1382,31 +1388,42 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                 }
                 continue;
             }
-            std::set<int> involved;
             const int leader   = cycle[(k + 1) % cycle.size()];
             const int follower = cycle[(k + cycle.size() - 1) % cycle.size()];
-            std::set<int> entering, leaving;
-            for (int t : members[size_t(leader)])
-                visit_unit_followers(t, c, [](int) { return true; },
-                                     [&](int m) { entering.insert(m); });
-            for (int t : members[size_t(c)])
-                visit_unit_followers(t, follower, [&](int) { return ! leaving.count(t); },
-                                     [&](int) { leaving.insert(t); });
-            if (entering.empty() || (! leaving.empty() && leaving.size() < entering.size()))
-                involved = leaving;
-            else
-                involved = entering;
+            bound_unit(c);
+            bound_unit(follower);
+            const std::vector<int> &leads = members[size_t(leader)], &own = members[size_t(c)];
+            tbb::parallel_for(tbb::blocked_range<size_t>(0, leads.size(), 64), [&](const tbb::blocked_range<size_t> &range) {
+                for (size_t i = range.begin(); i < range.end(); ++i)
+                    visit_unit_followers(leads[i], c, [&](int m) { return !entered[size_t(m)].load(std::memory_order_relaxed); },
+                                         [&](int m) { entered[size_t(m)].store(1, std::memory_order_relaxed); });
+            });
+            std::vector<char> leaves(own.size(), 0);
+            tbb::parallel_for(tbb::blocked_range<size_t>(0, own.size(), 64), [&](const tbb::blocked_range<size_t> &range) {
+                for (size_t i = range.begin(); i < range.end(); ++i)
+                    visit_unit_followers(own[i], follower, [&](int) { return !leaves[i]; }, [&](int) { leaves[i] = 1; });
+            });
+            std::vector<int> entering, leaving;
+            for (size_t i = 0; i < own.size(); ++i) {
+                if (entered[size_t(own[i])].exchange(0, std::memory_order_relaxed)) entering.push_back(own[i]);
+                if (leaves[i]) leaving.push_back(own[i]);
+            }
+            std::vector<std::pair<int, double>> involved;
+            for (int m : entering.empty() || (! leaving.empty() && leaving.size() < entering.size()) ? leaving : entering)
+                involved.emplace_back(all[size_t(m)].path, all[size_t(m)].s);
+            std::sort(involved.begin(), involved.end());
             bool marked = false;
-            for (int t : members[size_t(c)]) {
+            for (int t : own) {
                 if (edge_level[size_t(t)] > 0)
                     continue;
-                for (int m : involved)
-                    if (all[size_t(m)].path == all[size_t(t)].path && std::abs(all[size_t(m)].s - all[size_t(t)].s) < scaled<double>(edge_band)) {
-                        edge_level[size_t(t)] = 1;
-                        path_has_edge[size_t(all[size_t(t)].path)] = 1;
-                        marked = true;
-                        break;
-                    }
+                const Sample &st = all[size_t(t)];
+                auto near = [&](const std::pair<int, double> &m) { return m.first == st.path && std::abs(m.second - st.s) < scaled<double>(edge_band); };
+                const auto it = std::lower_bound(involved.begin(), involved.end(), std::make_pair(st.path, st.s));
+                if ((it != involved.end() && near(*it)) || (it != involved.begin() && near(*std::prev(it)))) {
+                    edge_level[size_t(t)] = 1;
+                    path_has_edge[size_t(st.path)] = 1;
+                    marked = true;
+                }
             }
             if (marked) {
                 progress = true;
