@@ -1,6 +1,6 @@
 import { appUrl } from '../app-url';
 import type { JobLibrary, ProjectValues } from './types';
-import { mutation, type ApiError } from './access';
+import { mutation, type ApiError, type NoticeOwner } from './access';
 import { sha256 } from '../sha256';
 
 export interface JobFile { name: string; blob: Blob }
@@ -24,6 +24,43 @@ export function blobDigest(blob: Blob): Promise<string> {
   return digest;
 }
 
+interface Upload { done: Promise<void>; controller: AbortController; listeners: Set<(fraction: number) => void>; fraction: number }
+const uploads = new Map<string, Upload>();
+const canceled = () => new Error('Slicing canceled');
+
+function startUpload(sum: string, blob: Blob, owner?: NoticeOwner): Upload {
+  const controller = new AbortController();
+  const entry: Upload = { done: Promise.resolve(), controller, listeners: new Set(), fraction: 0 };
+  const progress = (fraction: number) => { entry.fraction = fraction; entry.listeners.forEach((listener) => listener(fraction)); };
+  entry.done = mutation(appUrl(`/api/blobs/${sum}`), { method: 'PUT', body: blob }, false, controller.signal, progress, false, owner)
+    .then(() => { present.add(sum); })
+    .finally(() => { if (uploads.get(sum) === entry) uploads.delete(sum); });
+  uploads.set(sum, entry);
+  return entry;
+}
+
+export function uploadContent(sum: string, blob: Blob, { signal, onUpload, owner }: { signal?: AbortSignal; onUpload?: (fraction: number) => void; owner?: NoticeOwner } = {}): Promise<void> {
+  if (signal?.aborted) return Promise.reject(canceled());
+  if (present.has(sum)) return Promise.resolve();
+  const entry = uploads.get(sum) ?? startUpload(sum, blob, owner);
+  const listener = (fraction: number) => onUpload?.(fraction);
+  entry.listeners.add(listener);
+  listener(entry.fraction);
+  return new Promise((resolve, reject) => {
+    const leave = () => { entry.listeners.delete(listener); signal?.removeEventListener('abort', abort); };
+    const abort = () => {
+      leave();
+      if (!entry.listeners.size) {
+        if (uploads.get(sum) === entry) uploads.delete(sum);
+        entry.controller.abort();
+      }
+      reject(canceled());
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    entry.done.then(() => { leave(); resolve(); }, (error) => { leave(); reject(error); });
+  });
+}
+
 async function upload(blobs: Map<string, Blob>, signal?: AbortSignal, onUpload?: (fraction: number) => void) {
   const total = [...blobs.values()].reduce((n, b) => n + b.size, 0) || 1;
   const sent = new Map<string, number>();
@@ -32,10 +69,8 @@ async function upload(blobs: Map<string, Blob>, signal?: AbortSignal, onUpload?:
   await Promise.all(Array.from({ length: Math.min(3, queue.length) }, async () => {
     for (let next = queue.shift(); next; next = queue.shift()) {
       const [sum, blob] = next;
-      if (signal?.aborted) throw new Error('Slicing canceled');
-      await mutation(appUrl(`/api/blobs/${sum}`), { method: 'PUT', body: blob }, false, signal, (f) => { sent.set(sum, f * blob.size); report(); });
+      await uploadContent(sum, blob, { signal, onUpload: (f) => { sent.set(sum, f * blob.size); report(); } });
       sent.set(sum, blob.size);
-      present.add(sum);
       report();
     }
   }));

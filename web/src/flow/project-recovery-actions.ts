@@ -339,7 +339,7 @@ export async function saveProjectSnapshot(runtime: RecoveryRuntime, capture: {
     if (runtime.removed.has(id)) { if (runtime.activeWrite(id, gen, version)) throw trashed(id, revision); return; }
     if (runtime.activeWrite(id, gen, version) && project.get().value === 'conflict') throw failureError(project.get().context.failure ?? conflictFailure(id, revision));
     const { encode, nameOf, plateCount, thumbnail } = await codec();
-    const { stored, blobs } = encode(document);
+    const { stored, blobs } = await encode(document);
     for (const [k, b] of blobs) {
       if (runtime.known.has(`${id}/${k}`)) continue;
       await storage.putBlob(id, k, b);

@@ -148,7 +148,9 @@ async function handle(request: Request): Promise<Response> {
     return json({ revision: s[path].revision, operationId: input.operationId });
   }
   if (path.startsWith('assets/') || path.startsWith('blobs/')) {
-    const key = path.slice(path.indexOf('/') + 1); if (key === 'missing') return json({ missing: [] });
+    const name = path.slice(path.indexOf('/') + 1), key = path.startsWith('blobs/') ? `sha256-${name}` : name;
+    if (path === 'blobs/missing') return json({ missing: [] });
+    if (path === 'assets/missing') return json({ missing: (await body(request)).sha256.filter((sum: string) => !s.assets[`sha256-${sum}`] && !files[`./fixtures/assets/sha256-${sum}.gz`]) });
     if (method === 'PUT') { let blob = await request.blob(); if (request.headers.get('content-encoding') === 'gzip') blob = await new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).blob(); s.assets[key] = await base64(blob); save(s); return json({}); }
     if (s.assets[key]) return method === 'HEAD' ? new Response(null) : from64(s.assets[key]);
     if (!files[`./fixtures/assets/${key}.gz`]) return missing();

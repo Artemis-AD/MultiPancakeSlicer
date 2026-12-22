@@ -27,7 +27,7 @@ export function createDraftJournal<D>(owner: string, storage: () => Promise<Proj
         await delay;
         pending.delete(projectId);
         const { checkpoint, baseRevision, document, failure, editedAt, supersedes } = batch.latest;
-        const { encode, nameOf, plateCount } = await codec(), { stored, blobs } = encode(document);
+        const { encode, nameOf, plateCount } = await codec(), { stored, blobs } = await encode(document);
         const draft: ProjectDraft = { ...checkpoint, owner, projectId, baseRevision, doc: stored,
           name: nameOf(document), objects: plateCount(document), updatedAt: Date.now(), editedAt, kind: 'dirty', failure,
           blobs: Object.fromEntries(blobs) };

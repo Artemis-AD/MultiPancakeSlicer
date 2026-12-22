@@ -32,8 +32,8 @@ export async function bootstrapAccessToken() {
   await bootstrapping;
 }
 
-export const STALL_MS = 60_000;
-export const stalled = () => new TypeError('Oops! The connection stalled. Check your connection and try again.');
+const STALL_MS = 60_000;
+const stalled = () => new TypeError('Oops! The connection stalled. Check your connection and try again.');
 
 function sendWithProgress(path: string, init: RequestInit, headers: Headers, onUpload: (fraction: number) => void, signal?: AbortSignal | null): Promise<Response> {
   return new Promise((resolve, reject) => {

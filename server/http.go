@@ -95,7 +95,8 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 		}
 	}()
 	s.versionRoutes(mux)
-	s.blobs = &blobStore{root: filepath.Join(c.DataDir, "blobs"), limit: blobCacheBytes}
+	s.blobs = &blobStore{root: filepath.Join(c.DataDir, "blobs"), limit: blobCacheBytes, assets: workspace}
+	workspace.blobs = s.blobs
 	s.blobs.register(mux, c.MaxUploadSize)
 	s.tokenRoutes(mux)
 	s.v1Routes(mux)

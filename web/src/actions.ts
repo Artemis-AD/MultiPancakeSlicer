@@ -152,8 +152,7 @@ export async function importFiles(files: FileList | File[], opts: { sourceUrl?: 
     return imported;
   }
   const project = !!getState().project;
-  for (const f of list) void Promise.all([import('./api/blobs'), import('./persist/session')])
-    .then(([{ blobDigest }, { assignBlobKey }]) => blobDigest(f).then((sum) => assignBlobKey(f, `sha256-${sum}`))).catch(() => {});
+  for (const f of list) void import('./api/blobs').then(({ blobDigest }) => blobDigest(f)).catch(() => {});
   const step = /\.(step|stp)$/i;
   list = list.filter((f) => /\.(stl|obj|3mf|drc)$/i.test(f.name) || step.test(f.name) ||
     (toast('isnt_supported_3d_model', { name: f.name, value: ', STEP' }), false));

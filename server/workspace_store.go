@@ -38,6 +38,7 @@ type workspaceStore struct {
 	leases         map[string]*projectLease
 	watch          sync.Mutex
 	sessionChanged chan struct{}
+	blobs          *blobStore
 }
 
 func (st *workspaceStore) sessionWritten() {
@@ -627,6 +628,7 @@ func (st *workspaceStore) register(mux *http.ServeMux) {
 		})
 		mux.HandleFunc(value.method+" /api/"+value.kind, func(w http.ResponseWriter, r *http.Request) { st.putValue(w, r, kind) })
 	}
+	mux.HandleFunc("POST /api/assets/missing", st.missingAssets)
 	mux.HandleFunc("PUT /api/assets/{key}", st.putAsset)
 	mux.HandleFunc("GET /api/assets/{key}", st.getAsset)
 }
@@ -868,6 +870,51 @@ func (st *workspaceStore) putValue(w http.ResponseWriter, r *http.Request, kind 
 func (st *workspaceStore) assetPath(key string) string {
 	return filepath.Join(st.root, "assets", workspaceDigest(key))
 }
+func (st *workspaceStore) missingAssets(w http.ResponseWriter, r *http.Request) {
+	missingDigests(w, r, func(sum string) bool { return st.hasAsset(sum) || st.adoptBlob(sum) })
+}
+func (st *workspaceStore) hasAsset(sum string) bool {
+	path := st.assetPath("sha256-" + sum)
+	st.mu.Lock()
+	now := time.Now()
+	os.Chtimes(path, now, now)
+	st.mu.Unlock()
+	digest, err := fileDigest(path)
+	return err == nil && digest == sum
+}
+func (st *workspaceStore) adoptBlob(sum string) bool {
+	if st.blobs == nil || !st.blobs.has(sum) {
+		return false
+	}
+	blob, path := st.blobs.path(sum), st.assetPath("sha256-"+sum)
+	digest, err := fileDigest(blob)
+	if err != nil {
+		return false
+	}
+	if digest != sum {
+		os.Remove(blob)
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if digest, err := fileDigest(path); err == nil {
+		return digest == sum
+	}
+	dir := filepath.Dir(path)
+	if err = os.MkdirAll(dir, 0700); err == nil {
+		err = linkOrCopy(blob, path)
+	}
+	if err == nil {
+		err = syncWorkspaceDirectory(path)
+	}
+	if err == nil {
+		err = syncWorkspaceDirectory(dir)
+	}
+	if err != nil {
+		log.Printf("asset storage: %v", err)
+	}
+	return err == nil
+}
 func (st *workspaceStore) putAsset(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if key == "" || len(key) > 1024 {
@@ -909,6 +956,10 @@ func (st *workspaceStore) putAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	digest := hex.EncodeToString(hash.Sum(nil))
+	if sum, ok := strings.CutPrefix(key, "sha256-"); ok && sum != digest {
+		workspaceFailure(w, 400, "asset_checksum", "Oops, the uploaded model doesn't match its checksum — give it another try!", "retry_same_asset", 0)
+		return
+	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	path := st.assetPath(key)
