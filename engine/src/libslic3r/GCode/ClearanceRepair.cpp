@@ -107,7 +107,7 @@ std::vector<Box> verifier_boxes(const HeadEnvelope &head, bool allowance)
     return out;
 }
 
-struct Segment { size_t move; size_t run; Vec3d a, b; double half_width; };
+struct Segment { size_t move; size_t run; Vec3d a, b; double half_width; double top() const { return std::max(a.z(), b.z()); } };
 class SegmentGrid
 {
 public:
@@ -137,29 +137,34 @@ public:
                 visit(bounds(segment), [&](int64_t key) { in_reach = in_reach || cells.count(key) > 0; });
             if (!in_reach)
                 continue;
-            const size_t id = m_segments.size();
             m_segments.push_back(segment);
-            visit(bounds(segment), [&](int64_t key) { m_cells[key].push_back(id); });
         }
+        std::sort(m_segments.begin(), m_segments.end(), [](const Segment &l, const Segment &r) {
+            return l.top() > r.top() || (l.top() == r.top() && l.move > r.move);
+        });
+        for (size_t id = 0; id < m_segments.size(); ++id)
+            visit(bounds(m_segments[id]), [&](int64_t key) { m_cells[key].push_back(id); });
     }
     size_t run_of(size_t move) const { auto it = m_run_of.find(move); return it == m_run_of.end() ? size_t(-1) : it->second; }
     const std::vector<Segment> &segments() const { return m_segments; }
-    template<class Fn> void query(const BoundingBoxf &rect, Fn fn) const
+    template<class Below, class Fn> void query(const BoundingBoxf &rect, Below below, Fn fn) const
     {
         if (!rect.min.allFinite() || !rect.max.allFinite()) {
-            for (const Segment &s : m_segments) fn(s);
+            for (const Segment &s : m_segments) {
+                if (below(s)) break;
+                fn(s);
+            }
             return;
         }
-        std::vector<size_t> ids;
         visit(rect, [&](int64_t key) {
-            if (auto it = m_cells.find(key); it != m_cells.end())
-                ids.insert(ids.end(), it->second.begin(), it->second.end());
+            const auto it = m_cells.find(key);
+            if (it == m_cells.end()) return;
+            for (size_t id : it->second) {
+                const Segment &s = m_segments[id];
+                if (below(s)) break;
+                if (bounds(s).overlap(rect)) fn(s);
+            }
         });
-        std::sort(ids.begin(), ids.end());
-        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-        for (size_t id : ids)
-            if (bounds(m_segments[id]).overlap(rect))
-                fn(m_segments[id]);
     }
 
 private:
@@ -209,10 +214,10 @@ Blame blame(const GCodeProcessorResult &result, const SegmentGrid &grid, size_t 
             if (box.inf_x) rect.min.x() = -Inf, rect.max.x() = Inf;
             if (box.inf_y) rect.min.y() = -Inf, rect.max.y() = Inf;
             const double floor = std::min(p0.z(), p1.z()) + box.min.z();
-            grid.query(rect, [&](const Segment &s) {
+            grid.query(rect, [&](const Segment &s) { return s.top() - floor < best.depth; }, [&](const Segment &s) {
                 if (s.move >= move_id || (box.nozzle && extruding && s.run == run))
                     return;
-                const double depth = std::max(s.a.z(), s.b.z()) - floor;
+                const double depth = s.top() - floor;
                 if (depth > best.depth || (depth == best.depth && best.culprit && s.move > best.culprit->move))
                     best = Blame { &s, depth, floor, box.min.z(), rect, p1 };
             });
