@@ -164,7 +164,7 @@ func newMovePacker(mode int, defs [][8]uint32) *movePacker {
 	c.minor = at(5 * 32 * packNum)
 	c.z = at(64 * packNum)
 	c.layer = at(2 * packNum)
-	c.line = at(256 * 64 * packNum)
+	c.line = at(16 * 64 * packNum)
 	c.stateSame, c.stateKey, c.stateNew = at(64), at(2), at(2)
 	c.stateRecent = at(64)
 	c.defSame, c.defRecent, c.defWhole, c.defNum = at(8), at(8*64), at(8), at(8*packNum)
@@ -380,7 +380,7 @@ func (m *movePacker) geometry(r *moveRow) {
 	if same == 1 {
 		step = int(m.hline[q]) - int(m.hline[o])
 	}
-	m.num(c.line+((t*16+pt)*64+diff*4+changed*2+same)*packNum, int(r.line)-int(pr.line)-step)
+	m.num(c.line+(t*64+diff*4+changed*2+same)*packNum, int(r.line)-int(pr.line)-step)
 	l := length(float64(d[0]), float64(d[1]), float64(d[2])) / 1000
 	role := int(r.flags >> 8 & 31)
 	mm3, kept := float(r.mm3), float(pr.mm3)
@@ -1109,13 +1109,14 @@ func packMode(f io.ReadSeeker) (int, error) {
 	}
 	best, fewest := 0, math.MaxInt
 	tried := make([]moveRow, len(rows))
+	m := newMovePacker(0, s.defs)
 	for _, mode := range planModes {
 		copy(tried, rows)
-		m := newMovePacker(mode, s.defs)
-		m.v, m.rows = tried[0].v, len(tried)
 		for i := range tried {
 			tried[i].twin = -1
 		}
+		m.mode, m.v, m.rows, m.missed, m.last = mode, tried[0].v, len(tried), 0, packPlan{}
+		m.start()
 		m.plan(tried, tried[0])
 		m.motion(tried)
 		if m.missed < fewest {

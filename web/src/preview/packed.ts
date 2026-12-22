@@ -138,7 +138,7 @@ export class PackedMoves {
     const at = (length: number) => (total += length) - length;
     this.c = {
       match: at(64), flags: at(256 * 64), tool: at(16), major: at(9 * 16 * NUM), minor: at(5 * 32 * NUM), z: at(64 * NUM),
-      layer: at(2 * NUM), line: at(256 * 64 * NUM), stateSame: at(64), stateKey: at(2), stateNew: at(2), stateRecent: at(64),
+      layer: at(2 * NUM), line: at(16 * 64 * NUM), stateSame: at(64), stateKey: at(2), stateNew: at(2), stateRecent: at(64),
       defSame: at(8), defRecent: at(8 * 64), defWhole: at(8), defNum: at(8 * NUM),
       valueSame: at(3 * 256), valueRecent: at(3 * 2 * 64), valueWhole: at(3), valueNum: at(3 * NUM),
       capped: at(2), capNum: at(NUM), deMatch: at(17 * NUM), de: at(16 * NUM), wipe: at(2 * NUM),
@@ -321,7 +321,7 @@ export class PackedMoves {
     let bead = high * (toFloat(r.width) - high * BEAD_CORNER);
     r.feed = this.value(2, pr.feed, same ? hv[2][q] : 0, same ? hv[2][o] : 0, key, at, changed, same, t === 10 && bead > 0 ? bead : 0);
     const diff = (r.width !== pr.width ? 1 : 0) | (r.height !== pr.height ? 2 : 0) | (r.feed !== pr.feed ? 4 : 0) | (r.state !== pr.state ? 8 : 0);
-    r.line = pr.line + (same ? this.hline[q] - this.hline[o] : 1) + this.num(c.line + ((t * 16 + pt) * 64 + diff * 4 + changed * 2 + same) * NUM);
+    r.line = pr.line + (same ? this.hline[q] - this.hline[o] : 1) + this.num(c.line + (t * 64 + diff * 4 + changed * 2 + same) * NUM);
     const l = size(dx, dy, dz) / 1000, role = (r.flags >>> 8) & 31;
     if (t === 10 && l > 0) {
       if (bead <= 0) bead = 1;
