@@ -147,7 +147,7 @@ func serveMoves(w http.ResponseWriter, r *http.Request, path, wide string, st os
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(path)}))
 	if r.URL.Query().Get("form") == movePackForm {
-		if ws, err := os.Stat(wide); err == nil && packed(wide, ws) {
+		if ws, err := os.Stat(wide); err == nil && movePackable(wide, ws) {
 			serveMovePack(w, r, wide, ws)
 			return
 		}
@@ -155,7 +155,7 @@ func serveMoves(w http.ResponseWriter, r *http.Request, path, wide string, st os
 	serveGzipped(w, r, path, st, ".mt2.gz", `"mt2-%x-%x"`, encodeMoveTransfer)
 }
 
-func packed(path string, st os.FileInfo) bool {
+func movePackable(path string, st os.FileInfo) bool {
 	if c, err := os.Stat(path + ".mp1"); err == nil && !c.ModTime().Before(st.ModTime()) {
 		return true
 	}

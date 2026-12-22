@@ -334,7 +334,7 @@ export class PackedMoves {
       if (this.bit(c.flow)) {
         mm3 = toFloat(same ? this.hmm3[q] : pr.mm3);
         if (this.bit(c.flow + 1)) {
-          mm3 = this.bit(c.flow + 2) ? Math.fround(by * (1 + this.num(c.flowSkew) / 1000)) : toFloat(this.raw(32));
+          mm3 = this.bit(c.flow + 2) ? Math.fround(by * (1 + this.num(c.flowSkew) / 10000)) : toFloat(this.raw(32));
           if (r.de > 100000 || (r.de > 2000 && Math.abs(by - mm3) > 0.1 * mm3)) this.area = (mm3 * l) / (r.de / 1e5);
         }
       }

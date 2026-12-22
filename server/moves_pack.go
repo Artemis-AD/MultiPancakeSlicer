@@ -397,19 +397,15 @@ func (m *movePacker) geometry(r *moveRow) {
 		by := float64(float32(m.area * float64(r.de) / 1e5 / l))
 		off, stay := math.Abs(by-mm3), math.Abs(kept-mm3)
 		use := 2
-		if off <= 2e-4*mm3 {
+		if off <= 1e-4*mm3 {
 			use = 0
-		} else if stay <= 2e-4*mm3 {
-			use = 1
-		} else if off <= 1e-3*mm3 {
-			use = 0
-		} else if stay <= 1e-3*mm3 {
+		} else if stay <= 1e-4*mm3 {
 			use = 1
 		}
 		if m.flag(c.flow, use != 0) && m.flag(c.flow+1, use != 1) {
-			if skew := round((mm3/by - 1) * 1000); m.flag(c.flow+2, by > 0 && abs(skew) < 1000) {
+			if skew := round((mm3/by - 1) * 10000); m.flag(c.flow+2, by > 0 && abs(skew) < 10000) {
 				m.num(c.flowSkew, skew)
-				mm3 = float64(float32(by * (1 + float64(skew)/1000)))
+				mm3 = float64(float32(by * (1 + float64(skew)/10000)))
 			} else {
 				m.raw(32, r.mm3)
 			}
@@ -439,7 +435,7 @@ func (m *movePacker) geometry(r *moveRow) {
 				m.num(c.retractNum+t*packNum, r.de)
 			}
 		}
-		if m.flag(c.flowKept+t, math.Abs(kept-mm3) > 2e-4*math.Abs(mm3)) {
+		if m.flag(c.flowKept+t, math.Abs(kept-mm3) > 1e-4*math.Abs(mm3)) {
 			k := m.flowRecent.take(r.mm3)
 			m.tree(c.flowRecent, 6, k)
 			if k == 63 {
