@@ -23,7 +23,7 @@ import (
 const (
 	packSuffix  = ".br"
 	packMagic   = "PSGC"
-	packWindow  = 22
+	packWindow  = 23
 	packChunk   = 1 << packWindow
 	packBlock   = 64 << 10
 	packWorkers = 4
@@ -31,12 +31,7 @@ const (
 	packFixed   = 16
 )
 
-var (
-	errPacked = errors.New("compressed file is damaged")
-	packStart = string([]byte{packWindowCode | 3<<5, 0})
-)
-
-const packWindowCode = 1 | (packWindow-17)<<1
+var errPacked = errors.New("compressed file is damaged")
 
 type storedInfo interface {
 	Size() int64
@@ -111,9 +106,10 @@ type packer struct {
 	finder  matchfinder.Bargain1
 	encoder brotli.Encoder
 	matches []matchfinder.Match
-	plain   *brotli.Reader
-	raw     []byte
+	block   [packBlock]byte
 	out     []byte
+	sum     uint32
+	lines   uint32
 	err     error
 }
 
@@ -123,37 +119,23 @@ func (p *packer) pack(src io.ReaderAt, at, size int64) (err error) {
 			err = fmt.Errorf("compress: %v", r)
 		}
 	}()
-	if p.raw == nil {
-		p.raw, p.out, p.plain = make([]byte, size), make([]byte, 0, size/3), brotli.NewReader(nil)
-	}
-	p.raw = p.raw[:size]
-	if _, err := io.ReadFull(io.NewSectionReader(src, at, size), p.raw); err != nil {
-		return err
-	}
 	p.finder.MaxDistance = packChunk - 16
 	p.finder.Reset()
 	p.encoder.Reset()
 	p.encoder.Encode(nil, nil, nil, true)
-	p.out = p.out[:0]
-	for rest := p.raw; len(rest) > 0; {
-		block := rest[:min(packBlock, len(rest))]
-		rest = rest[len(block):]
-		p.matches = p.finder.FindMatches(p.matches[:0], block)
-		p.out = p.encoder.Encode(p.out, block, p.matches, len(rest) == 0)
-	}
-	p.out = continueStream(p.out)
-	p.plain.Reset(io.MultiReader(strings.NewReader(packStart), bytes.NewReader(p.out)))
-	check := make([]byte, 64<<10)
-	for rest := p.raw; len(rest) > 0; {
-		n, err := io.ReadFull(p.plain, check[:min(len(check), len(rest))])
-		if err != nil {
+	p.out, p.sum, p.lines = p.out[:0], 0, 0
+	for end := at + size; at < end; {
+		block := p.block[:min(packBlock, end-at)]
+		if n, err := src.ReadAt(block, at); n < len(block) {
 			return err
 		}
-		if !bytes.Equal(check[:n], rest[:n]) {
-			return errPacked
-		}
-		rest = rest[n:]
+		at += int64(len(block))
+		p.matches = p.finder.FindMatches(p.matches[:0], block)
+		p.out = p.encoder.Encode(p.out, block, p.matches, at == end)
+		p.sum = crc32.Update(p.sum, crc32.IEEETable, block)
+		p.lines += uint32(bytes.Count(block, []byte{'\n'}))
 	}
+	p.out = continueStream(p.out)
 	return nil
 }
 
@@ -171,7 +153,7 @@ func packHead(rows int) []byte {
 	if size > 256 {
 		width = 2
 	}
-	head := binary.LittleEndian.AppendUint32(nil, uint32(packWindowCode|3<<5|width<<8|(size-1)<<10))
+	head := binary.LittleEndian.AppendUint32(nil, uint32(1|(packWindow-17)<<1|3<<5|width<<8|(size-1)<<10))
 	return append(head[:2+width], make([]byte, size)...)
 }
 
@@ -191,6 +173,9 @@ func packFile(path string) error {
 	}
 	defer os.Remove(tmp.Name())
 	if err = pack(tmp, in, st.Size()); err == nil {
+		err = verifyPacked(tmp)
+	}
+	if err == nil {
 		err = tmp.Sync()
 	}
 	if err = errors.Join(err, tmp.Close(), in.Close()); err != nil {
@@ -240,8 +225,8 @@ func pack(dst io.WriterAt, src io.ReaderAt, size int64) error {
 			}
 			row := index[packFixed+packRow*(first+i):]
 			le.PutUint32(row, uint32(len(p.out)))
-			le.PutUint32(row[4:], crc32.ChecksumIEEE(p.raw))
-			le.PutUint32(row[8:], uint32(bytes.Count(p.raw, []byte{'\n'})))
+			le.PutUint32(row[4:], p.sum)
+			le.PutUint32(row[8:], p.lines)
 			at += int64(len(p.out))
 		}
 	}
@@ -256,6 +241,7 @@ type packedFile struct {
 	f           *os.File
 	size, chunk int64
 	wire        int64
+	start       string
 	starts      []int64
 	sums        []uint32
 	lines       []int
@@ -273,12 +259,41 @@ func openPacked(path string) (*packedFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &packedFile{f: f, stream: brotli.NewReader(nil)}
-	if err := p.readIndex(); err != nil {
+	p, err := readPacked(f)
+	if err != nil {
 		f.Close()
+	}
+	return p, err
+}
+
+func verifyPacked(f *os.File) error {
+	p, err := readPacked(f)
+	if err != nil {
+		return err
+	}
+	defer p.release()
+	_, err = io.Copy(io.Discard, p)
+	return err
+}
+
+var packStreams = sync.Pool{New: func() any { return brotli.NewReader(nil) }}
+
+func readPacked(f *os.File) (*packedFile, error) {
+	p := &packedFile{f: f}
+	if err := p.readIndex(); err != nil {
 		return nil, err
 	}
+	p.stream = packStreams.Get().(*brotli.Reader)
 	return p, nil
+}
+
+func (p *packedFile) release() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stream != nil {
+		packStreams.Put(p.stream)
+		p.stream = nil
+	}
 }
 
 func (p *packedFile) readIndex() error {
@@ -295,9 +310,10 @@ func (p *packedFile) readIndex() error {
 	v := le.Uint32(head)
 	width := int(v >> 8 & 3)
 	size := int(v>>10&(1<<(8*width)-1)) + 1
-	if v&0xff != packWindowCode|3<<5 || width < 1 || width > 2 || size < packFixed+packRow || (size-packFixed)%packRow != 0 {
+	if v&0xf1 != 1|3<<5 || width < 1 || width > 2 || size < packFixed+packRow || (size-packFixed)%packRow != 0 {
 		return errPacked
 	}
+	p.start = string([]byte{head[0], 0})
 	index := make([]byte, size)
 	if _, err := p.f.ReadAt(index, int64(2+width)); err != nil {
 		return errPacked
@@ -322,13 +338,17 @@ func (p *packedFile) readIndex() error {
 
 func (p *packedFile) Size() int64        { return p.size }
 func (p *packedFile) ModTime() time.Time { return p.modified }
-func (p *packedFile) Close() error       { return p.f.Close() }
+
+func (p *packedFile) Close() error {
+	p.release()
+	return p.f.Close()
+}
 
 func (p *packedFile) decode(b []byte) (int, error) {
 	k := p.next / p.chunk
 	if p.next%p.chunk == 0 {
 		p.sum = 0
-		p.stream.Reset(io.MultiReader(strings.NewReader(packStart), io.NewSectionReader(p.f, p.starts[k], p.starts[k+1]-p.starts[k])))
+		p.stream.Reset(io.MultiReader(strings.NewReader(p.start), io.NewSectionReader(p.f, p.starts[k], p.starts[k+1]-p.starts[k])))
 	}
 	end := min((k+1)*p.chunk, p.size)
 	n, err := p.stream.Read(b[:min(int64(len(b)), end-p.next)])
@@ -347,6 +367,9 @@ func (p *packedFile) ReadAt(b []byte, off int64) (int, error) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.stream == nil {
+		return 0, os.ErrClosed
+	}
 	if off >= p.size {
 		return 0, io.EOF
 	}
