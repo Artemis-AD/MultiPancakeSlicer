@@ -998,6 +998,7 @@ func (l *libraryStore) reset(epoch string) error {
 func (s *Server) libraryRoutes(mux *http.ServeMux) {
 	l := s.library
 	mux.HandleFunc("GET /api/print-catalog", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", catalogCache)
 		writeJSON(w, 200, printCatalog())
 	})
 	mux.HandleFunc("GET /api/library", func(w http.ResponseWriter, r *http.Request) {
@@ -1008,7 +1009,7 @@ func (s *Server) libraryRoutes(mux *http.ServeMux) {
 			libraryFailure(w, 503, "library_unavailable", "Oops! Couldn't read profiles: "+storageCause(err), "retry_storage", 0)
 			return
 		}
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Cache-Control", privateRevalidate)
 		writeJSON(w, 200, l.libraryAnswer(e, nil))
 	})
 

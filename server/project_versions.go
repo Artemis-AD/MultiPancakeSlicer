@@ -393,7 +393,7 @@ func (s *Server) versionRoutes(mux *http.ServeMux) {
 			etag := fmt.Sprintf(`"%s.%d"`, v.Record, len(d.Migrations))
 			w.Header().Set("Cache-Control", "private, no-cache")
 			w.Header().Set("ETag", etag)
-			if r.Header.Get("If-None-Match") == etag {
+			if etagMatches(r, etag) {
 				w.WriteHeader(http.StatusNotModified)
 				return
 			}
