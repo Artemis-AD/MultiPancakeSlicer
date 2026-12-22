@@ -16,7 +16,7 @@ export interface RecoveryRuntime {
   storage(): ProjectStore | null; removed: Set<string>;
   checkpoint(): { checkpoint: DraftCheckpoint; durable: Promise<ProjectDraft> };
   hasUnsaved(): boolean; waitForWrites(): Promise<void>;
-  beginOpen(): number; invalidateWrites(): void; isCurrent(mine: number): boolean; adopt(action: () => void): void;
+  beginOpen(): number; openSignal(): AbortSignal; invalidateWrites(): void; isCurrent(mine: number): boolean; adopt(action: () => void): void;
   previous(id: string): void; restored(): ProjectDraftMeta | null; setRestored(draft: ProjectDraftMeta | null): void; resetCaptured(): void;
   restoreEditedAt(at: number): void;
   checkpointRecovered(id: string, revision: number, failure: ProjectFailure): unknown;
@@ -136,7 +136,7 @@ export async function openProject(runtime: RecoveryRuntime, id: string, options:
     versionView.send({ type: 'LATEST' });
     setState({ tab: 'prepare' }); if (options.history !== false) writeRoute(`/p/${id}`); return;
   }
-  const mine = runtime.beginOpen();
+  const mine = runtime.beginOpen(), signal = runtime.openSignal();
   if (!options.reload && !project.get().context.loadError) await flushProject();
   else { runtime.invalidateWrites(); await runtime.waitForWrites(); }
   if (!runtime.isCurrent(mine)) return;
@@ -149,7 +149,7 @@ export async function openProject(runtime: RecoveryRuntime, id: string, options:
   try {
     let loadError: unknown;
     let rec: Awaited<ReturnType<ProjectStore['load']>> = null;
-    try { const store = runtime.storage(); if (!store) throw new Error('Oops! Project storage isn\'t available right now.'); rec = await store.load(id); } catch (error) { loadError = error; }
+    try { const store = runtime.storage(); if (!store) throw new Error('Oops! Project storage isn\'t available right now.'); rec = await store.load(id, signal); } catch (error) { loadError = error; }
     const drafts: ProjectDraftMeta[] = await runtime.drafts().then((storage) => storage.listMetadata(rec?.meta.id ?? id)).catch((error: unknown) => {
       throw new Error(`Couldn't check this project for unsaved changes, so it wasn't opened: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     });
@@ -167,7 +167,7 @@ export async function openProject(runtime: RecoveryRuntime, id: string, options:
     const document = recoveryDocument(rec.doc) as StoredDoc;
     if (!runtime.isCurrent(mine)) return;
     const offered = documentOffer(document);
-    const fields = await (await codec()).decode(document, (k) => runtime.storage()!.getBlob(rec.meta.id, k));
+    const fields = await (await codec()).decode(document, (k) => runtime.storage()!.getBlob(rec.meta.id, k, signal));
     const settleOffer = await offered;
     if (!runtime.isCurrent(mine)) return;
     if (runtime.removed.has(rec.meta.id)) { project.send({ type: 'MISSING', id }); return; }

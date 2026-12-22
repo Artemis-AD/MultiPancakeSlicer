@@ -13,6 +13,7 @@ import { currentRoute, writeRoute } from './routes';
 import type { createDraftJournal } from './project-journal';
 import { importing } from './import';
 import { writesDiscarded } from '../api/access';
+import { backoffDelay, whenReachable } from '../api/reconnect';
 import { versionShown, versionView, versionWanted } from './version-view';
 import { acquireLease, followProjectLease, leaseRefused, leaseSettled, leaseWritable } from './project-lease';
 
@@ -56,6 +57,7 @@ const removed = new Set<string>();
 let generation = documentGeneration();
 let epoch = 0;
 let opening = 0;
+let opened = new AbortController();
 let adopting = false;
 let routing = false;
 let previous: string | null = null;
@@ -103,6 +105,11 @@ export function refreshProjectDrafts(): Promise<ProjectDraftInventory> {
   }
   return draftReadNext ??= draftRead.catch(() => {}).then(() => { draftReadNext = null; return refreshProjectDrafts(); });
 }
+function noteProjectDraft(draft: ProjectDraftMeta) {
+  if (draftRead || draftInventory.status !== 'ready') { void refreshProjectDrafts(); return; }
+  draftInventory = { ...draftInventory, drafts: [draft, ...draftInventory.drafts.filter((d) => d.id !== draft.id)] };
+  draftListeners.forEach((listener) => listener());
+}
 function checkpointProject(document = snapshot(), id = project.get().context.id, revision = project.get().context.revision,
   failure = project.get().context.failure) {
   if (project.get().context.draft.state !== 'failed' && captured?.id === id && captured.revision === revision && captured.failure === failure && sameDoc(captured.document, document)) return captured.receipt;
@@ -116,7 +123,7 @@ function checkpointProject(document = snapshot(), id = project.get().context.id,
   project.send({ type: 'DRAFT', id, durability: { state: 'pending', checkpoint: receipt.checkpoint } });
   void receipt.durable.then((draft) => {
     if (activeWrite(id, gen, version) && project.get().value !== 'saved') project.send({ type: 'DRAFT', id, durability: { state: 'durable', checkpoint: receipt.checkpoint, updatedAt: draft.updatedAt } });
-    void refreshProjectDrafts();
+    if (adopted) void refreshProjectDrafts(); else noteProjectDraft(draftActivity!.draftMetadata(draft));
   }, (error: unknown) => {
     if (activeWrite(id, gen, version)) project.send({ type: 'DRAFT', id, durability: { state: 'failed', checkpoint: receipt.checkpoint, message: errorText(error) } });
   });
@@ -129,18 +136,16 @@ export function writeProjectRoute(replace = false) {
   writeRoute('/', replace);
   if (hasUnsavedProject()) history.replaceState({ ...history.state, [UNSAVED]: id }, '');
 }
-let retryDelay = 1000, retries = 0, retryTimer: ReturnType<typeof setTimeout> | undefined;
+let retries = 0, cancelRetry: (() => void) | null = null;
 function retryUnavailable() {
   const { value, context } = project.get();
-  if (value === 'saved') { retryDelay = 1000; retries = 0; }
-  if (value !== 'failed' || context.failure?.kind !== 'unavailable' || retryTimer || retries >= 30) return;
-  const again = () => {
-    clearTimeout(retryTimer); retryTimer = undefined; window.removeEventListener('online', again);
+  if (value === 'saved') retries = 0;
+  if (value !== 'failed' || context.failure?.kind !== 'unavailable' || cancelRetry || retries >= 30) return;
+  cancelRetry = whenReachable(backoffDelay(retries, 1000, 10_000), () => {
+    cancelRetry = null;
     const now = project.get();
     if (now.value === 'failed' && now.context.failure?.kind === 'unavailable') { retries++; void retryProject(); }
-  };
-  retryTimer = setTimeout(again, retryDelay); window.addEventListener('online', again);
-  retryDelay = Math.min(retryDelay * 2, 10_000);
+  });
 }
 function routeSavedProject() {
   const c = project.get().context;
@@ -252,15 +257,17 @@ export const projectListSnapshot=()=>listStatus;
 export const subscribeProjectList=(listener:()=>void)=>{listeners.add(listener);return()=>{listeners.delete(listener);};};
 export async function refreshProjects(){try{if(!store)store=await projectStore(true);refreshList();}catch(error){listStatus={state:'failed',error:errorText(error)};listeners.forEach(f=>f());}}
 const listeners = new Set<() => void>();
-let listing = 0;
+let listing = false, listAgain = false;
 function refreshList() {
-  const mine = ++listing;
   listStatus={state:'loading',error:null};listeners.forEach(f=>f());
   if (!store) { listStatus={state:'failed',error:'Oops! Can\'t reach project storage right now. Try reconnecting to the service.'};listeners.forEach(f=>f());return; }
+  if (listing) { listAgain = true; return; }
+  listing = true;
   void store.list().then((l) => {
-    if (mine !== listing) return;
+    if (listAgain) return;
     list = l;listStatus={state:'ready',error:null}; listeners.forEach((f) => f());
-  }).catch((e: unknown) => {if(mine!==listing)return;listStatus={state:'failed',error:errorText(e)};listeners.forEach(f=>f());});
+  }).catch((e: unknown) => {if(listAgain)return;listStatus={state:'failed',error:errorText(e)};listeners.forEach(f=>f());})
+    .finally(() => { listing = false; if (listAgain) { listAgain = false; refreshList(); } });
 }
 function adopt(f: () => void) {
   adopting = true;
@@ -400,7 +407,7 @@ async function start(ready: Promise<unknown>) {
       if (!routing) writeProjectRoute(true);
     }
   });
-  const flush = () => { void flushProject().catch(() => {}); };
+  const flush = () => { void journal.flush().catch(() => {}); void flushProject().catch(() => {}); };
   window.addEventListener('pagehide', flush);
   window.addEventListener('beforeunload', (e) => {
     if (window.orcaDesktop || writesDiscarded()) return;
@@ -512,7 +519,7 @@ export async function restoreProjectVersion() {
 const recoveryActions = () => import('./project-recovery-actions');
 const recoveryRuntime: import('./project-recovery-actions').RecoveryRuntime = {
   storage: () => store, removed, checkpoint: () => checkpointProject(),
-  hasUnsaved: hasUnsavedProject, waitForWrites: () => queue, beginOpen: () => ++opening,
+  hasUnsaved: hasUnsavedProject, waitForWrites: () => queue, beginOpen: () => { opened.abort(); opened = new AbortController(); return ++opening; }, openSignal: () => opened.signal,
   invalidateWrites: () => { epoch++; }, isCurrent: (mine) => mine === opening, adopt,
   previous: (id) => { previous = id; }, restored: () => restoredDraft, setRestored: (draft) => { restoredDraft = draft; },
   resetCaptured: () => { captured = null; }, restoreEditedAt: (at: number) => { restoredEdit = at; }, checkpointRecovered: (id, revision, failure) => checkpointProject(snapshot(), id, revision, failure),

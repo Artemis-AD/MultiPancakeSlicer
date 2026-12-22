@@ -5,7 +5,12 @@ import type { NoticeOwner } from '../api/access';
 import { captureProjectWire, prepareOnce, projectJson as serviceJson, projectWrite } from './project-wire';
 interface ProjectRecord { meta: ProjectMeta; doc: StoredDocBase; jobReferences?: unknown }
 const projectPath = (id: string) => appUrl(`/api/projects/${routeKey(id)}`);
-const pendingSaves = new Map<string, Promise<{ request: RequestInit; savedAt: number }>>();
+const envelopes = new Map<string, ProjectRecord>();
+function remember(id: string, record: ProjectRecord) {
+  envelopes.delete(id); envelopes.set(id, { ...record, doc: null as never });
+  while (envelopes.size > 8) envelopes.delete(envelopes.keys().next().value!);
+}
+const pendingSaves = new Map<string, Promise<{ request: RequestInit; savedAt: number; record: ProjectRecord }>>();
 async function required<T>(path: string, init?: RequestInit, owner?: NoticeOwner): Promise<T> {
   const value = await serviceJson<T>(path, init, false, owner);
   if (value === null) throw new Error('Oops! The server didn\'t return any data for this project.');
@@ -88,7 +93,11 @@ async function projectCommand(command: Command) {
 export const serviceStore: ProjectStore = {
   kind: 'service',
   list: () => required<ProjectMeta[]>(appUrl('/api/projects')),
-  load: (id) => serviceJson<ProjectRecord>(projectPath(id), undefined, true),
+  async load(id, signal) {
+    const record = await serviceJson<ProjectRecord>(projectPath(id), { signal }, true);
+    if (record) remember(record.meta.id, record);
+    return record;
+  },
   async save(id, meta, doc, thumbnail) {
     const capture = await captureProjectWire({ doc, name: meta.name, objects: meta.objects });
     let revision = meta.revision ?? 0;
@@ -101,16 +110,18 @@ export const serviceStore: ProjectStore = {
     }
     const key = `${id}/${revision}/${capture.digest}`;
     const preparation = prepareOnce(pendingSaves, key, async () => {
-      const previous = revision > 0 ? await required<ProjectRecord>(projectPath(id)) : null;
+      const known = envelopes.get(id);
+      const previous = revision > 0 && known?.meta.revision === revision ? known : revision > 0 ? await required<ProjectRecord>(projectPath(id)) : null;
       if (previous && (previous.meta.revision ?? 0) !== revision) throw Object.assign(new Error('Heads up: this project was updated elsewhere. Reload the latest version or save your current edits.'), { name: 'ProjectConflictError' });
-      const record = { ...previous, meta: { ...previous?.meta, ...meta, revision, id, thumbnail: thumbnail === undefined ? previous?.meta.thumbnail ?? null : thumbnail }, doc: null };
-      return { request: projectWrite(await capture.project({ operationId: newKey(), expectedRevision: revision, record })), savedAt: meta.savedAt };
+      const record = { ...previous, meta: { ...previous?.meta, ...meta, revision, id, thumbnail: thumbnail === undefined ? previous?.meta.thumbnail ?? null : thumbnail }, doc: null as never };
+      return { request: projectWrite(await capture.project({ operationId: newKey(), expectedRevision: revision, record })), savedAt: meta.savedAt, record };
     });
     let pending: Awaited<typeof preparation>;
     try { pending = await preparation; } finally { capture.release(); }
     const ack = await required<{revision:number}>(projectPath(id), pending.request, 'project');
     if (ack.revision !== revision + 1) throw new Error('Oops! Couldn\'t verify the saved project version.');
     if (pendingSaves.get(key) === preparation) pendingSaves.delete(key);
+    remember(id, { ...pending.record, meta: { ...pending.record.meta, revision: ack.revision } });
     return { revision: ack.revision, savedAt: pending.savedAt };
   },
   rename: async (id, name) => await projectCommand({ id, kind: 'rename', name }) as ProjectCommandAck,
@@ -126,5 +137,5 @@ export const serviceStore: ProjectStore = {
   },
   referenceDocuments: () => required<ProfileReferenceDocuments>(appUrl('/api/projects/references')),
   async putBlob(_id, key, data) { await putAsset(key, data); },
-  getBlob: (_id, key) => readAsset(key),
+  getBlob: (_id, key, signal) => readAsset(key, signal),
 };

@@ -28,7 +28,7 @@ export interface ProjectStore {
   referenceDocuments(): Promise<ProfileReferenceDocuments>;
   readonly kind: 'service';
   list(): Promise<ProjectMeta[]>;
-  load(id: string): Promise<{ meta: ProjectMeta; doc: StoredDocBase } | null>;
+  load(id: string, signal?: AbortSignal): Promise<{ meta: ProjectMeta; doc: StoredDocBase } | null>;
   save(id: string, meta: Omit<ProjectMeta, 'id' | 'thumbnail'>, doc: StoredDocBase, thumbnail?: string | null): Promise<{ revision: number; savedAt: number }>;
   rename(id: string, name: string): Promise<ProjectCommandAck>;
   duplicate(id: string, newId: string, name: string): Promise<ProjectMeta>;
@@ -38,7 +38,7 @@ export interface ProjectStore {
   subscribeCommands(listener: () => void): () => void;
   discardRejectedCommand(operationId: string): void;
   putBlob(id: string, key: string, data: Blob): Promise<void>;
-  getBlob(id: string, key: string): Promise<Blob | null>;
+  getBlob(id: string, key: string, signal?: AbortSignal): Promise<Blob | null>;
   emptyTrash?(): Promise<void>;
 }
 
