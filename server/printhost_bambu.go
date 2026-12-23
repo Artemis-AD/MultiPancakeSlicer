@@ -7,6 +7,7 @@ import (
 	"crypto/md5"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"log"
 	"maps"
 	"net"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -27,7 +29,101 @@ import (
 
 const bambuUser = "bblp"
 
-func sendBambu(ctx context.Context, u *upload) (string, error) {
+type bambuDriver struct{ baseDriver }
+
+func (bambuDriver) capabilities() printerCapabilities {
+	return printerCapabilities{label: "Bambu Lab (LAN)", output: "gcode.3mf", needsSecret: true, accessCode: true, noWebUI: true,
+		pinned: true, keepsModel: true, keepsCard: true, bedLeveling: true, ams: true}
+}
+
+func (bambuDriver) address(edit *connectionEdit, sp *storedPrinter) (*url.URL, error) {
+	sp.Host, sp.Serial = edit.Host, edit.Serial
+	return hostAddress(edit.Host, "8883"), nil
+}
+
+func (bambuDriver) validate(p *PrinterConfig, resources string) error {
+	if err := validateHost(p); err != nil {
+		return err
+	}
+	if !bambuSerial.MatchString(p.Serial) {
+		return errors.New("Pop in your printer's serial number here.")
+	}
+	if p.URL != "" {
+		return errors.New("Bambu Lab printers want the Host IP field instead of a URL.")
+	}
+	if p.TLS == "" {
+		p.TLS = "bambu-ca"
+	}
+	if p.TLS == "system" {
+		return errors.New("Bambu Lab printers use Bambu-signed certs — set TLS mode to bambu-ca or pin.")
+	}
+	if p.TLS == "bambu-ca" || p.TLS == "tofu" {
+		pem, err := os.ReadFile(resources + "/cert/printer.cer")
+		if err != nil {
+			return fmt.Errorf("tls bambu-ca needs resources/cert/printer.cer: %w", err)
+		}
+		p.bambuRoots = x509.NewCertPool()
+		if !p.bambuRoots.AppendCertsFromPEM(pem) {
+			return errors.New("resources/cert/printer.cer holds no certificates")
+		}
+	}
+	return nil
+}
+
+func (bambuDriver) control(ctx context.Context, s *Server, p *PrinterConfig, secret, action string) (*commandResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, controlWait)
+	defer cancel()
+	shows := map[string]func(PrinterStatus) bool{
+		"pause":  func(st PrinterStatus) bool { return st.State == "paused" },
+		"resume": func(st PrinterStatus) bool { return st.State == "printing" },
+		"stop": func(st PrinterStatus) bool {
+			return st.State != "printing" && st.State != "paused" && st.State != "busy"
+		},
+	}[action]
+	result := s.runBambuCommand(ctx, p, secret, bambuCommand{scope: "print", body: map[string]any{"command": action, "param": ""},
+		codes: "control", what: "the " + action, judge: shownBy(shows)})
+	return &result, nil
+}
+
+func (bambuDriver) controlDevice(ctx context.Context, s *Server, p *PrinterConfig, secret string, in bambuControlRequest, st PrinterStatus) (*commandResult, error) {
+	scope, command, err := bambuDeviceCommand(st, in)
+	if err != nil {
+		return nil, err
+	}
+	result := s.runBambuCommand(ctx, p, secret, bambuCommand{scope: scope, body: command, codes: "control", what: "the " + in.Control + " change",
+		judge: shownBy(in.shownBy)})
+	return &result, nil
+}
+
+func (bambuDriver) cameras(_ context.Context, p *PrinterConfig) (cameraList, error) {
+	list, format := cameraList{}, "mjpeg"
+	model := strings.ToUpper(p.model)
+	if model == "" && len(p.Serial) >= 3 {
+		model = strings.ToUpper(bambuModel("", p.Serial[:3]))
+	}
+	switch {
+	case strings.Contains(model, "A1"), strings.Contains(model, "P1"):
+	case strings.Contains(model, "X1"), strings.Contains(model, "H2"), strings.Contains(model, "P2"):
+		format = "mp4"
+	default:
+		return list, nil
+	}
+	list.add(p, "Chamber camera", format, "")
+	return list, nil
+}
+
+func (bambuDriver) stream(ctx context.Context, p *PrinterConfig, camera cameraSource, emit func([]byte, bool)) error {
+	secret, err := p.secret()
+	if err != nil {
+		return err
+	}
+	if camera.Format == "mp4" {
+		return rtspCamera(ctx, p, secret, emit)
+	}
+	return jpegCamera(ctx, p, secret, emit)
+}
+
+func (bambuDriver) send(ctx context.Context, u *upload) (string, error) {
 	p := u.printer
 	if strings.ContainsAny(u.filename, "\r\n/") {
 		return "", errors.New("That file name contains characters that can't be sent over FTP.")
@@ -602,7 +698,7 @@ type PrinterTest struct {
 	Model   string `json:"model,omitempty"`
 }
 
-func testBambu(ctx context.Context, p *PrinterConfig, secret string) PrinterTest {
+func (bambuDriver) test(ctx context.Context, p *PrinterConfig, secret string) PrinterTest {
 	failed := func(err error) PrinterTest {
 		var c *connError
 		if errors.As(err, &c) {
@@ -987,7 +1083,8 @@ func amsBambu(ctx context.Context, p *PrinterConfig, secret string) ([]AMSTray, 
 	}
 }
 
-func monitorBambu(ctx context.Context, p *PrinterConfig, secret string, publish func(PrinterStatus), heard func(bambuHeard)) error {
+func (bambuDriver) status(ctx context.Context, mon *monitor, secret string) error {
+	p := mon.cfg
 	conn, r, err := mqttSession(ctx, p, secret)
 	if err != nil {
 		return err
@@ -1031,7 +1128,7 @@ func monitorBambu(ctx context.Context, p *PrinterConfig, secret string, publish 
 		if decodeLoose(raw, &report) == nil && report.State != "" {
 			last = time.Now()
 			st := report.status()
-			publish(st)
+			mon.publish(st)
 			r.status = &st
 		}
 		r.state = report.trays()
@@ -1041,7 +1138,7 @@ func monitorBambu(ctx context.Context, p *PrinterConfig, secret string, publish 
 				r.echo = echo
 			}
 		}
-		heard(r)
+		mon.hub.heard(mon, r)
 	}
 }
 

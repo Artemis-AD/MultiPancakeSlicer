@@ -83,6 +83,7 @@ func (h *statusHub) heard(from *monitor, r bambuHeard) {
 }
 
 type monitor struct {
+	hub    *statusHub
 	cfg    *PrinterConfig
 	cancel context.CancelFunc
 	poke   chan struct{}
@@ -176,7 +177,7 @@ func (h *statusHub) reconcile() {
 	want := map[string]*PrinterConfig{}
 	if watching {
 		for _, p := range conns {
-			if p.Printer != "" && p.Kind != "bambu-connect" {
+			if p.Printer != "" && !p.capabilities().external {
 				want[p.Printer] = p
 			}
 		}
@@ -192,7 +193,7 @@ func (h *statusHub) reconcile() {
 	for key, p := range want {
 		if h.monitors[key] == nil {
 			ctx, cancel := context.WithCancel(context.Background())
-			mon := &monitor{cfg: p, cancel: cancel, poke: make(chan struct{}, 1), link: LinkConnecting}
+			mon := &monitor{hub: h, cfg: p, cancel: cancel, poke: make(chan struct{}, 1), link: LinkConnecting}
 			h.monitors[key] = mon
 			h.status[key] = PrinterStatus{Printer: key, Link: LinkConnecting, State: "connecting", At: time.Now().UTC()}
 			go h.run(ctx, mon)
@@ -280,17 +281,7 @@ func (h *statusHub) run(ctx context.Context, mon *monitor) {
 		secret, err := p.secret()
 		began := time.Now()
 		if err == nil {
-			publish := func(st PrinterStatus) { h.set(mon, st) }
-			switch p.Kind {
-			case "bambu-lan":
-				err = monitorBambu(ctx, p, secret, publish, func(r bambuHeard) { h.heard(mon, r) })
-			case "flashforge":
-				err = pollFlashforge(ctx, p, publish, mon.poke)
-			case "creality":
-				err = pollCreality(ctx, p, publish, mon.poke, &mon.noCFS)
-			default:
-				err = pollHost(ctx, p, secret, publish, mon.poke)
-			}
+			err = p.driver().status(ctx, mon, secret)
 		}
 		if ctx.Err() != nil {
 			return
@@ -318,37 +309,21 @@ func (h *statusHub) run(ctx context.Context, mon *monitor) {
 	}
 }
 
-func pollHost(ctx context.Context, p *PrinterConfig, secret string, publish func(PrinterStatus), poke chan struct{}) error {
-	if p.Kind == "elegoolink" {
-		return pollElegoo(ctx, p, secret, publish, poke)
-	}
-	h, base, err := httpSession(ctx, p, secret)
-	if err != nil {
-		return err
-	}
-	if p.Kind == "duet" {
-		if _, err := duetConnect(ctx, h, base); err != nil {
-			return err
-		}
-		defer duetDisconnect(h, base)
-	}
+func (mon *monitor) publish(st PrinterStatus) { mon.hub.set(mon, st) }
+
+func (mon *monitor) poll(ctx context.Context, timeout time.Duration, next func(context.Context) (PrinterStatus, error)) error {
 	for {
-		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		var st PrinterStatus
-		if p.Kind == "duet" {
-			st, err = statusDuet(rctx, h, base)
-		} else {
-			st, err = statusHTTP(rctx, h, base)
-		}
+		rctx, cancel := context.WithTimeout(ctx, timeout)
+		st, err := next(rctx)
 		cancel()
 		if err != nil {
 			return err
 		}
-		publish(st)
+		mon.publish(st)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-poke:
+		case <-mon.poke:
 		case <-time.After(pollInterval):
 		}
 	}
@@ -609,7 +584,7 @@ func (h *sendHistory) cards() map[string]string {
 	for _, t := range h.list {
 		key := t.Printer + "\x00" + t.Filename
 		switch {
-		case t.Kind != "bambu-lan" || t.Printer == "":
+		case !kindCapabilities(t.Kind).keepsCard || t.Printer == "":
 		case t.State == "done":
 			out[key] = t.Job
 		case t.Sent > 0 || t.State == "uploading" || t.State == "starting":

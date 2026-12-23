@@ -144,7 +144,7 @@ func (s *Server) bootShape(project string) *bootShape {
 			}
 		}
 	}
-	if c := s.sends.printer(p.ID); c != nil && c.Kind == "bambu-lan" {
+	if c := s.sends.printer(p.ID); c != nil && c.capabilities().ams {
 		out.Connected = true
 		reports, err := s.printerSlotsFor(p.ID, lib)
 		if err != nil {

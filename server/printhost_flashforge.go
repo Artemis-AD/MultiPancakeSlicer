@@ -24,6 +24,35 @@ type flashforgeConsole struct {
 	stop func() bool
 }
 
+type flashforgeDriver struct{ baseDriver }
+
+func (flashforgeDriver) capabilities() printerCapabilities {
+	return printerCapabilities{label: "Flashforge (LAN)", hostType: "flashforge", output: "gcode", accessCode: true, ifs: true}
+}
+
+func (flashforgeDriver) importProfile(edit *connectionEdit, config map[string]string) {
+	importHost(edit)
+	edit.Serial, edit.AccessCode = strings.ToUpper(strings.TrimSpace(config["flashforge_serial_number"])), strings.TrimSpace(config["printhost_apikey"])
+}
+
+func (flashforgeDriver) address(edit *connectionEdit, sp *storedPrinter) (*url.URL, error) {
+	sp.Host, sp.Serial = edit.Host, edit.Serial
+	return hostAddress(edit.Host, "8899"), nil
+}
+
+func (flashforgeDriver) validate(p *PrinterConfig, _ string) error {
+	if err := validateHost(p); err != nil {
+		return err
+	}
+	if p.Serial != "" && !bambuSerial.MatchString(p.Serial) {
+		return errors.New("Pop in your printer's serial number here.")
+	}
+	if p.URL != "" || p.TLS != "" {
+		return errors.New("Flashforge printers want the Host IP field instead of a URL.")
+	}
+	return nil
+}
+
 func flashforgeTarget(ctx context.Context, p *PrinterConfig, port string) (string, error) {
 	target, err := p.hosts.resolve(ctx, &url.URL{Scheme: "tcp", Host: net.JoinHostPort(p.Host, port)})
 	if err != nil {
@@ -101,7 +130,7 @@ func flashforgeFilename(name string) string {
 
 func flashforgeAPI(p *PrinterConfig, secret string) bool { return p.Serial != "" && secret != "" }
 
-func sendFlashforge(ctx context.Context, u *upload) (string, error) {
+func (flashforgeDriver) send(ctx context.Context, u *upload) (string, error) {
 	name := flashforgeFilename(u.filename)
 	if flashforgeAPI(u.printer, u.secret) {
 		return sendFlashforgeAPI(ctx, u, name)
@@ -456,30 +485,18 @@ func statusFlashforge(c *flashforgeConsole) (PrinterStatus, error) {
 	return st, nil
 }
 
-func pollFlashforge(ctx context.Context, p *PrinterConfig, publish func(PrinterStatus), poke chan struct{}) error {
-	for {
-		rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		c, err := flashforgeDial(rctx, p)
-		var st PrinterStatus
-		if err == nil {
-			st, err = statusFlashforge(c)
-			c.close()
-		}
-		cancel()
+func (flashforgeDriver) status(ctx context.Context, mon *monitor, _ string) error {
+	return mon.poll(ctx, 15*time.Second, func(ctx context.Context) (PrinterStatus, error) {
+		c, err := flashforgeDial(ctx, mon.cfg)
 		if err != nil {
-			return err
+			return PrinterStatus{}, err
 		}
-		publish(st)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-poke:
-		case <-time.After(pollInterval):
-		}
-	}
+		defer c.close()
+		return statusFlashforge(c)
+	})
 }
 
-func testFlashforge(ctx context.Context, p *PrinterConfig, secret string) PrinterTest {
+func (flashforgeDriver) test(ctx context.Context, p *PrinterConfig, secret string) PrinterTest {
 	c, err := flashforgeDial(ctx, p)
 	if err != nil {
 		return hostFailure(err)
@@ -516,12 +533,12 @@ func testFlashforge(ctx context.Context, p *PrinterConfig, secret string) Printe
 	return PrinterTest{OK: true, Stage: "ok", Message: "Connected to " + cmpOr(model, "the Flashforge printer"), Model: model}
 }
 
-func controlFlashforge(ctx context.Context, p *PrinterConfig, action string) error {
+func (flashforgeDriver) control(ctx context.Context, _ *Server, p *PrinterConfig, _, action string) (*commandResult, error) {
 	c, err := flashforgeDial(ctx, p)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer c.close()
 	_, err = c.command(map[string]string{"pause": "M25", "resume": "M24", "stop": "M26"}[action], 15*time.Second)
-	return err
+	return nil, err
 }

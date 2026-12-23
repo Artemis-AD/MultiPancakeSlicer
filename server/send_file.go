@@ -37,7 +37,7 @@ func (s *Server) sendFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := s.sends.printer(r.PathValue("printer"))
-	if p == nil || p.Kind == "bambu-connect" {
+	if p == nil || p.capabilities().external {
 		fail(w, 404, "printer_isnt_connected_add")
 		return
 	}

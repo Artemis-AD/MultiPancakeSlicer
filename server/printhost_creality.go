@@ -23,6 +23,29 @@ import (
 	"time"
 )
 
+type crealityDriver struct{ baseDriver }
+
+func (crealityDriver) capabilities() printerCapabilities {
+	return printerCapabilities{label: "Creality (LAN)", hostType: "crealityprint", output: "gcode", cfs: true}
+}
+
+func (crealityDriver) importProfile(edit *connectionEdit, _ map[string]string) { importHost(edit) }
+
+func (crealityDriver) address(edit *connectionEdit, sp *storedPrinter) (*url.URL, error) {
+	sp.Host = edit.Host
+	return hostAddress(edit.Host, "9999"), nil
+}
+
+func (crealityDriver) validate(p *PrinterConfig, _ string) error {
+	if err := validateHost(p); err != nil {
+		return err
+	}
+	if p.URL != "" || p.TLS != "" || p.Serial != "" {
+		return errors.New("Creality LAN printers want the Host IP field instead of a URL.")
+	}
+	return nil
+}
+
 func crealityTarget(ctx context.Context, p *PrinterConfig, port string) (string, error) {
 	target, err := p.hosts.resolve(ctx, &url.URL{Scheme: "tcp", Host: net.JoinHostPort(p.Host, port)})
 	if err != nil {
@@ -439,7 +462,7 @@ func (s *crealityState) status() PrinterStatus {
 	return st
 }
 
-func sendCreality(ctx context.Context, u *upload) (string, error) {
+func (crealityDriver) send(ctx context.Context, u *upload) (string, error) {
 	safeName := crealitySafeFilename(u.filename)
 	model := crealityInfo(ctx, u.printer)
 	client, base, err := crealityHTTPClient(ctx, u.printer)
@@ -524,19 +547,19 @@ func crealityStartRefused(code int) error {
 	return &connError{"refused", fmt.Sprintf("The printer refused to start (code %d).", code)}
 }
 
-func pollCreality(ctx context.Context, p *PrinterConfig, publish func(PrinterStatus), poke chan struct{}, noCFS *bool) error {
+func (crealityDriver) status(ctx context.Context, mon *monitor, _ string) error {
 	var state crealityState
 	for {
-		refused, err := watchCreality(ctx, p, &state, publish, poke, !*noCFS)
+		refused, err := watchCreality(ctx, mon, &state, !mon.noCFS)
 		if !refused || ctx.Err() != nil {
 			return err
 		}
-		*noCFS = true
+		mon.noCFS = true
 	}
 }
 
-func watchCreality(ctx context.Context, p *PrinterConfig, state *crealityState, publish func(PrinterStatus), poke chan struct{}, probe bool) (bool, error) {
-	ws, err := dialCrealityWS(ctx, p)
+func watchCreality(ctx context.Context, mon *monitor, state *crealityState, probe bool) (bool, error) {
+	ws, err := dialCrealityWS(ctx, mon.cfg)
 	if err != nil {
 		return false, err
 	}
@@ -544,7 +567,7 @@ func watchCreality(ctx context.Context, p *PrinterConfig, state *crealityState, 
 	var asked time.Time
 	for {
 		select {
-		case <-poke:
+		case <-mon.poke:
 		default:
 		}
 		ws.conn.SetReadDeadline(time.Now().Add(30 * time.Second))
@@ -560,7 +583,7 @@ func watchCreality(ctx context.Context, p *PrinterConfig, state *crealityState, 
 			continue
 		}
 		if state.apply(pkt) {
-			publish(state.status())
+			mon.publish(state.status())
 		}
 		if pkt.CFS != nil {
 			asked = time.Time{}
@@ -573,7 +596,7 @@ func watchCreality(ctx context.Context, p *PrinterConfig, state *crealityState, 
 	}
 }
 
-func testCreality(ctx context.Context, p *PrinterConfig) PrinterTest {
+func (crealityDriver) test(ctx context.Context, p *PrinterConfig, _ string) PrinterTest {
 	model := crealityInfo(ctx, p)
 	ws, err := dialCrealityWS(ctx, p)
 	if err != nil {
@@ -615,33 +638,33 @@ func crealitySet(ctx context.Context, p *PrinterConfig, params map[string]any) e
 	return nil
 }
 
-func controlCreality(ctx context.Context, p *PrinterConfig, action string) error {
+func (crealityDriver) control(ctx context.Context, _ *Server, p *PrinterConfig, _, action string) (*commandResult, error) {
 	switch action {
 	case "pause":
-		return crealitySet(ctx, p, map[string]any{"pause": 1})
+		return nil, crealitySet(ctx, p, map[string]any{"pause": 1})
 	case "resume":
-		return crealitySet(ctx, p, map[string]any{"pause": 0})
+		return nil, crealitySet(ctx, p, map[string]any{"pause": 0})
 	case "stop":
-		return crealitySet(ctx, p, map[string]any{"stop": 1})
+		return nil, crealitySet(ctx, p, map[string]any{"stop": 1})
 	default:
-		return errors.New("This printer connection only supports pause, resume and stop.")
+		return nil, errors.New("This connection only speaks pause, resume, and stop.")
 	}
 }
 
-func controlCrealityDevice(ctx context.Context, p *PrinterConfig, in bambuControlRequest) error {
+func (crealityDriver) controlDevice(ctx context.Context, _ *Server, p *PrinterConfig, _ string, in bambuControlRequest, _ PrinterStatus) (*commandResult, error) {
 	if in.Value == nil {
-		return errors.New("Please provide a valid printer control and a whole-number value.")
+		return nil, errors.New("Pick a real printer control and a whole-number value!")
 	}
 	v := *in.Value
 	switch {
 	case in.Control == "nozzle" && v >= 0 && v <= 320:
-		return crealitySet(ctx, p, map[string]any{"nozzleTempControl": v})
+		return nil, crealitySet(ctx, p, map[string]any{"nozzleTempControl": v})
 	case in.Control == "bed" && v >= 0 && v <= 120:
-		return crealitySet(ctx, p, map[string]any{"bedTempControl": map[string]any{"num": 0, "val": v}})
+		return nil, crealitySet(ctx, p, map[string]any{"bedTempControl": map[string]any{"num": 0, "val": v}})
 	case in.Control == "light" && (v == 0 || v == 1):
-		return crealitySet(ctx, p, map[string]any{"lightSw": v})
+		return nil, crealitySet(ctx, p, map[string]any{"lightSw": v})
 	case in.Control == "nozzle" || in.Control == "bed":
-		return errors.New("That target temperature is outside your printer's supported range.")
+		return nil, errors.New("Whoa, that target temp is outside what this printer supports.")
 	}
-	return errors.New("This printer connection supports nozzle temperature, bed temperature, and light controls.")
+	return nil, errors.New("This connection only lets you adjust nozzle temp, bed temp, and the light.")
 }

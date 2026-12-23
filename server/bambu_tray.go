@@ -99,7 +99,7 @@ func (w trayWanted) judge(slot, name string) func(bambuHeard, bool) (CommandStat
 
 func (s *Server) setTray(w http.ResponseWriter, r *http.Request) {
 	p := s.sends.printer(r.PathValue("printer"))
-	if p == nil || p.Kind != "bambu-lan" {
+	if p == nil || !p.capabilities().ams {
 		fail(w, 404, "printer_doesnt_have_bambu")
 		return
 	}
@@ -189,7 +189,7 @@ func (s *Server) setTray(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) unloadFilament(w http.ResponseWriter, r *http.Request) {
 	p := s.sends.printer(r.PathValue("printer"))
-	if p == nil || p.Kind != "bambu-lan" {
+	if p == nil || !p.capabilities().ams {
 		fail(w, 404, "printer_doesnt_have_bambu")
 		return
 	}
