@@ -106,18 +106,21 @@ func ValidProfileName(name string) error {
 	return nil
 }
 
-func validScope(printers []string) bool {
+func scopeProblem(name string, printers []string) error {
 	if len(printers) > 256 {
-		return false
+		return fmt.Errorf("Whoa, %s has too many printers! You can only pick up to 256.", name)
 	}
 	seen := map[string]bool{}
 	for _, id := range printers {
-		if !strings.HasPrefix(id, "profile:") || seen[id] {
-			return false
+		if !strings.HasPrefix(id, "profile:") {
+			return fmt.Errorf("Oops! %s lists a printer we don't recognize: %q.", name, id)
+		}
+		if seen[id] {
+			return fmt.Errorf("Oops! %s lists the same printer twice: %s.", name, id)
 		}
 		seen[id] = true
 	}
-	return true
+	return nil
 }
 
 func decodeList[T any](doc map[string]json.RawMessage, key string) ([]*T, error) {
@@ -192,8 +195,8 @@ func (c *Catalog) parseLibrary(doc map[string]json.RawMessage, stored *Library, 
 		if !unique(p.ID, "profile:") || p.Revision == nil {
 			return nil, errors.New("Every process needs a unique id, a name without an \"@\" suffix and a revision.")
 		}
-		if !validScope(p.Printers) {
-			return nil, fmt.Errorf("%s: you can only pick up to 256 printers (no duplicates)", p.Name)
+		if err := scopeProblem(p.Name, p.Printers); err != nil {
+			return nil, err
 		}
 		if p.Problem, err = problem(c.processProblem(p), p, stored.process(p.ID)); err != nil {
 			return nil, err
@@ -208,8 +211,8 @@ func (c *Catalog) parseLibrary(doc map[string]json.RawMessage, stored *Library, 
 		if !unique(f.ID, "profile:") || f.Revision == nil || f.Product == "" {
 			return nil, fmt.Errorf("%s: a filament needs a unique id, a name, a revision and a product", f.Name)
 		}
-		if !validScope(f.Printers) {
-			return nil, fmt.Errorf("%s: you can only pick up to 256 printers (no duplicates)", f.Name)
+		if err := scopeProblem(f.Name, f.Printers); err != nil {
+			return nil, err
 		}
 		if f.Problem, err = problem(c.filamentProblem(f), f, stored.filament(f.ID)); err != nil {
 			return nil, err

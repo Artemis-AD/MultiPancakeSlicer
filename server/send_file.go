@@ -97,7 +97,7 @@ func (s *Server) sendFile(w http.ResponseWriter, r *http.Request) {
 	forward, err := http.NewRequestWithContext(r.Context(), "POST", "/api/jobs/"+j.ID+"/send", bytes.NewReader(body))
 	if err != nil {
 		drop()
-		fail(w, 500, "http_internal")
+		fail(w, 500, "http_internal", err.Error())
 		return
 	}
 	forward.RemoteAddr, forward.Host, forward.TLS = r.RemoteAddr, r.Host, r.TLS
