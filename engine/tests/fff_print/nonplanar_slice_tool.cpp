@@ -132,6 +132,41 @@
 #else
 #include <unistd.h>
 #endif
+#ifdef __linux__
+#include <oneapi/tbb/scalable_allocator.h>
+
+static void *scalable_new(std::size_t size, std::size_t alignment = 0) noexcept
+{
+    const std::size_t bytes = std::max<std::size_t>(size, 1);
+    return alignment == 0 ? scalable_malloc(bytes) : scalable_aligned_malloc(bytes, alignment);
+}
+static void *checked_new(void *block)
+{
+    if (block == nullptr)
+        throw std::bad_alloc();
+    return block;
+}
+void *operator new(std::size_t size) { return checked_new(scalable_new(size)); }
+void *operator new[](std::size_t size) { return checked_new(scalable_new(size)); }
+void *operator new(std::size_t size, const std::nothrow_t &) noexcept { return scalable_new(size); }
+void *operator new[](std::size_t size, const std::nothrow_t &) noexcept { return scalable_new(size); }
+void *operator new(std::size_t size, std::align_val_t align) { return checked_new(scalable_new(size, std::size_t(align))); }
+void *operator new[](std::size_t size, std::align_val_t align) { return checked_new(scalable_new(size, std::size_t(align))); }
+void *operator new(std::size_t size, std::align_val_t align, const std::nothrow_t &) noexcept { return scalable_new(size, std::size_t(align)); }
+void *operator new[](std::size_t size, std::align_val_t align, const std::nothrow_t &) noexcept { return scalable_new(size, std::size_t(align)); }
+void operator delete(void *block) noexcept { scalable_free(block); }
+void operator delete[](void *block) noexcept { scalable_free(block); }
+void operator delete(void *block, std::size_t) noexcept { scalable_free(block); }
+void operator delete[](void *block, std::size_t) noexcept { scalable_free(block); }
+void operator delete(void *block, const std::nothrow_t &) noexcept { scalable_free(block); }
+void operator delete[](void *block, const std::nothrow_t &) noexcept { scalable_free(block); }
+void operator delete(void *block, std::align_val_t) noexcept { scalable_aligned_free(block); }
+void operator delete[](void *block, std::align_val_t) noexcept { scalable_aligned_free(block); }
+void operator delete(void *block, std::size_t, std::align_val_t) noexcept { scalable_aligned_free(block); }
+void operator delete[](void *block, std::size_t, std::align_val_t) noexcept { scalable_aligned_free(block); }
+void operator delete(void *block, std::align_val_t, const std::nothrow_t &) noexcept { scalable_aligned_free(block); }
+void operator delete[](void *block, std::align_val_t, const std::nothrow_t &) noexcept { scalable_aligned_free(block); }
+#endif
 
 using namespace Slic3r;
 namespace fs = boost::filesystem;
@@ -3598,10 +3633,10 @@ int main(int argc, char **argv)
         }
         config.apply(resolve(args, Preset::TYPE_PRINT, args.process));
         apply_filaments(args, config);
-        if (heads.valid())
-            heads.get();
         Model model;
         const bool project_input = boost::algorithm::iequals(fs::path(args.model).extension().string(), ".3mf");
+        if (heads.valid() && (project_input || !args.plate.empty() || !args.project.empty() || !args.calib.empty()))
+            heads.get();
         if (args.plate_index && !project_input && args.plate.empty())
             throw std::runtime_error("--plate-index requires a saved .3mf project or a plate JSON");
         if (!args.edit.empty() && !project_input)
@@ -3712,6 +3747,8 @@ int main(int argc, char **argv)
             else if (args.plate_index > 1)
                 throw std::runtime_error("--plate-index does not name a plate in this plate JSON");
         }
+        if (heads.valid())
+            heads.get();
         if (!args.json.empty())
             record["model_context"]["presets"] = context_presets(config, project_settings);
         for (const auto &[key, value] : args.overrides) {
