@@ -76,7 +76,7 @@ static void fill_initial_stats(const indexed_triangle_set &its, TriangleMeshStat
     out.volume              = its_volume(its);
     update_bounding_box(its, out);
 
-    const std::vector<Vec3i32> face_neighbors = its_face_neighbors(its);
+    const std::vector<Vec3i32> face_neighbors = its_face_neighbors_par(its);
     out.number_of_parts = its_number_of_patches(its, face_neighbors);
     out.open_edges      = its_num_open_edges(face_neighbors);
 }
@@ -1904,17 +1904,22 @@ float its_volume(const indexed_triangle_set &its)
     if (its.empty()) return 0.;
 
     auto p0 = its.vertices.front();
+    std::vector<float> parts(its.indices.size());
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, parts.size(), 4096), [&its, &p0, &parts](const tbb::blocked_range<size_t> &range) {
+        for (size_t i = range.begin(); i < range.end(); ++ i) {
+            its_triangle triangle = its_triangle_vertices(its, i);
+            Vec3f U = triangle[1] - triangle[0];
+            Vec3f V = triangle[2] - triangle[0];
+            Vec3f C = U.cross(V);
+            Vec3f normal = C.normalized();
+            float area = 0.5 * C.norm();
+            float height = normal.dot(triangle[0] - p0);
+            parts[i] = (area * height) / 3.0f;
+        }
+    });
     float volume = 0.f;
-    for (size_t i = 0; i < its.indices.size(); ++ i) {
-        its_triangle triangle = its_triangle_vertices(its, i);
-        Vec3f U = triangle[1] - triangle[0];
-        Vec3f V = triangle[2] - triangle[0];
-        Vec3f C = U.cross(V);
-        Vec3f normal = C.normalized();
-        float area = 0.5 * C.norm();
-        float height = normal.dot(triangle[0] - p0);
-        volume += (area * height) / 3.0f;
-    }
+    for (float part : parts)
+        volume += part;
 
     return volume;
 }
