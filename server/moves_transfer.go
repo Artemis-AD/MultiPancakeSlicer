@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"time"
 )
 
 const (
@@ -148,54 +147,23 @@ func serveMoves(w http.ResponseWriter, r *http.Request, path, wide string, st os
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(path)}))
 	if r.URL.Query().Get("form") == movePackForm {
 		if ws, err := os.Stat(wide); err == nil && movePackable(wide, ws) {
-			serveMovePack(w, r, wide, ws)
+			serveResumable(w, r, wide, ws, movePackSuffix, `"mp1-%x-%x"`, encodeMovePack)
 			return
 		}
+	}
+	if r.URL.Query().Get("raw") == "1" {
+		serveResumable(w, r, path, st, ".mt2.gz", `"mt2z-%x-%x"`, gzipped(encodeMoveTransfer))
+		return
 	}
 	serveGzipped(w, r, path, st, ".mt2.gz", `"mt2-%x-%x"`, encodeMoveTransfer)
 }
 
 func movePackable(path string, st os.FileInfo) bool {
-	if c, err := os.Stat(path + ".mp1"); err == nil && !c.ModTime().Before(st.ModTime()) {
+	if liveSidecar(path+movePackSuffix, st) {
+		return true
+	}
+	if c, err := os.Stat(path + movePackSuffix); err == nil && !c.ModTime().Before(st.ModTime()) {
 		return true
 	}
 	return packable(path) == nil
-}
-
-func serveMovePack(w http.ResponseWriter, r *http.Request, path string, st os.FileInfo) {
-	h, cached := w.Header(), path+".mp1"
-	h.Set("Cache-Control", "private, max-age=31536000, immutable")
-	h.Set("ETag", fmt.Sprintf(`"mp1-%x-%x"`, st.ModTime().UnixNano(), st.Size()))
-	f, err := os.Open(cached)
-	if err == nil {
-		c, serr := f.Stat()
-		if serr == nil && !c.ModTime().Before(st.ModTime()) {
-			defer f.Close()
-			http.ServeContent(w, r, "", time.Time{}, f)
-			return
-		}
-		f.Close()
-	}
-	in, err := os.Open(path)
-	if err != nil {
-		failUncached(w, "couldnt_open_output_file")
-		return
-	}
-	defer in.Close()
-	tmp, err := os.CreateTemp(filepath.Dir(cached), filepath.Base(cached)+".*.tmp")
-	if err != nil {
-		failUncached(w, "couldnt_compress_output_file", err.Error())
-		return
-	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-	out, controller := io.Writer(tmp), http.NewResponseController(w)
-	flush := func() error { return nil }
-	if r.Method != http.MethodHead {
-		out, flush = io.MultiWriter(tmp, w), controller.Flush
-	}
-	if err := errors.Join(encodeMovePack(in, out, flush), tmp.Close()); err != nil {
-		panic(http.ErrAbortHandler)
-	}
-	os.Rename(tmp.Name(), cached)
 }

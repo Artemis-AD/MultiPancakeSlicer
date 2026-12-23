@@ -1,6 +1,7 @@
 import { unzipSync } from 'fflate';
 import { gcodeToStream } from './gcode';
 import { PackedMoves } from './packed';
+import { openWire, wakeWire, type Wire } from './wire';
 import { BLOCK, CHUNK, MAGIC, PACKED_MAGIC, TRANSFER_FORM, TRANSFER_MAGIC, readHeader, sliceStates, transferBlockSize, readStates, readStatistics, MoveType, type Header, type LayerRec, type MoveChunk, type States, type StreamMeta } from './format';
 
 const LOD_TOLERANCE = 0.05;
@@ -15,7 +16,7 @@ export type WorkerOut =
 
 const post = (m: WorkerOut, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(m, transfer);
 
-async function open(src: WorkerIn): Promise<{ stream: ReadableStream<Uint8Array>; total: number; wide: boolean }> {
+async function open(src: WorkerIn, wire: Wire): Promise<{ stream: ReadableStream<Uint8Array>; total: number; wide: boolean }> {
   let body: ReadableStream<Uint8Array>;
   let total = 0, wide = true;
   if (src.file) {
@@ -39,12 +40,10 @@ async function open(src: WorkerIn): Promise<{ stream: ReadableStream<Uint8Array>
     if (url.pathname.endsWith('/moves')) {
       wide = url.searchParams.get('extended') === '1';
       url.searchParams.set('extended', '1');
+      if (typeof DecompressionStream !== 'undefined') url.searchParams.set('raw', '1');
     }
     url.searchParams.set('form', TRANSFER_FORM);
-    const r = await fetch(url);
-    if (!r.ok || !r.body) throw new Error(`${r.status} ${r.statusText} for ${src.url}`);
-    body = r.body;
-    if (!r.headers.get('content-encoding')) total = Number(r.headers.get('content-length') ?? 0);
+    ({ body, total } = await openWire(url, wire));
   }
   const reader = body.getReader();
   const first = await reader.read();
@@ -204,9 +203,9 @@ function readMeta(bytes: Uint8Array): StreamMeta {
   }
 }
 
-async function run(src: WorkerIn) {
+async function run(src: WorkerIn, wire: Wire) {
   const t0 = performance.now();
-  const { stream, total, wide } = await open(src);
+  const { stream, total, wide } = await open(src, wire);
   const reader = stream.getReader();
   const q = new Bytes();
   let received = 0;
@@ -395,8 +394,15 @@ async function run(src: WorkerIn) {
   post({ kind: 'done', layers: final, meta, ms: performance.now() - t0, bytes: received, layerTableMatches: matches });
 }
 
+async function load(src: WorkerIn) {
+  for (let left = 3; ; --left) {
+    const wire: Wire = { changed: false };
+    try { return await run(src, wire); } catch (err) { if (!wire.changed || !left) throw err; }
+  }
+}
+
 let resume: (() => void) | null = null;
-self.onmessage = (e: MessageEvent<WorkerIn | { kind: 'ready' }>) => {
-  if ('kind' in e.data) { const next = resume; resume = null; next?.(); return; }
-  run(e.data).catch((err) => post({ kind: 'error', message: String(err?.message ?? err) }));
+self.onmessage = (e: MessageEvent<WorkerIn | { kind: 'ready' | 'wake' }>) => {
+  if ('kind' in e.data) { if (e.data.kind === 'wake') return wakeWire(); const next = resume; resume = null; next?.(); return; }
+  load(e.data).catch((err) => post({ kind: 'error', message: String(err?.message ?? err) }));
 };

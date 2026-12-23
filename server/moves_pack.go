@@ -14,6 +14,7 @@ import (
 const (
 	movePackMagic   = "ORCAMP01"
 	movePackForm    = "mp1"
+	movePackSuffix  = ".mp1"
 	movePackBlock   = 16384
 	movePackHistory = 1 << 16
 	packNum         = 160
