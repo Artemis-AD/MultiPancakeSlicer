@@ -41,6 +41,7 @@ public:
     bool step_down_morph_direction(const GCodeProcessorResult &result);
     bool step_down_conformal(const GCodeProcessorResult &result);
     bool step_down_slant(const GCodeProcessorResult &result);
+    bool steps_down(GCodeProcessorResult &result) const;
 
     bool restore_planar_remainders();
 

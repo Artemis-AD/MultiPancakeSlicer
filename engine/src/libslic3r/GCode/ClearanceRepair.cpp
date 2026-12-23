@@ -407,6 +407,8 @@ void ClearanceRepair::check_export(Print &print, GCodeProcessorResult &result)
         check_export_clearance(print, result);
         return;
     }
+    if (self->steps_down(result))
+        return;
     const bool auto_only = std::any_of(print.objects().begin(), print.objects().end(),
                                        [](const PrintObject *o) { return o->config().nonplanar_mode.value == NonplanarMode::Auto; }) &&
                            std::all_of(print.objects().begin(), print.objects().end(), [](const PrintObject *o) {
@@ -1139,6 +1141,37 @@ bool ClearanceRepair::step_down_slant(const GCodeProcessorResult &result)
         BOOST_LOG_TRIVIAL(warning) << "Slant fallback: " << object->model_object()->name << ", " << report.hit_moves << " head contacts at "
                                    << object->slant_choice()->angle_deg << " deg, step " << step;
     }
+    return true;
+}
+
+bool ClearanceRepair::steps_down(GCodeProcessorResult &result) const
+{
+    if (m_pass > 0 || m_print.config().nonplanar_collision_check.value == NonplanarCollisionCheck::Block ||
+        research_switch("NP_CONFORMAL_NO_FALLBACK") != nullptr)
+        return false;
+    const bool ladder = std::any_of(m_print.objects().begin(), m_print.objects().end(), [this](const PrintObject *object) {
+        const auto *set = object->model_object()->config.get().option<ConfigOptionEnum<NonplanarMode>>("nonplanar_mode");
+        const NonplanarMode requested = set ? set->value : m_print.default_object_config().nonplanar_mode.value;
+        switch (object->config().nonplanar_mode.value) {
+        case NonplanarMode::SmoothMorph:
+            return requested == NonplanarMode::SmoothMorph || requested == NonplanarMode::Auto ||
+                   (requested == NonplanarMode::NonplanarTop && top_picks_morph());
+        case NonplanarMode::ConformalLayers:
+            return conformal_cap_step(*object->model_object()) < ConformalSteps;
+        case NonplanarMode::Slant:
+            return object->slant_choice() && object->slant_choice()->angle_deg > 0. && slant_step(*object->model_object()) < SlantSteps;
+        default:
+            return false;
+        }
+    });
+    if (!ladder)
+        return false;
+    const ClearanceParams params = clearance_params(m_print.config(), print_clearance_mode(m_print), true);
+    ClearanceReport report = verify(m_print, result, params, *make_tool_kinematics(m_print.config()));
+    if (report.hit_moves == 0)
+        return false;
+    result.clearance_report = std::move(report);
+    result.clearance        = result.clearance_report.per_move;
     return true;
 }
 
