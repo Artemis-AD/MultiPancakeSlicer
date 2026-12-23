@@ -89,7 +89,7 @@ bool ExPolygon::contains(const Polyline &polyline) const
     BoundingBox bbox1 = get_extents(*this);
     BoundingBox bbox2 = get_extents(polyline);
     bbox2.inflated(1);
-    if (!bbox1.overlap(bbox2))
+    if (!bbox1.overlap(bbox2) || !bbox1.inflated(SCALED_EPSILON).contains(bbox2))
         return false;
 
     return diff_pl(polyline, *this).empty();

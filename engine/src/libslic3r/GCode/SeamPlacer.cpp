@@ -1,4 +1,5 @@
 #include "SeamPlacer.hpp"
+#include "SeamOcclusion.hpp"
 
 #include "libslic3r/Point.hpp"
 #include "libslic3r/AABBTreeIndirect.hpp"
@@ -17,6 +18,7 @@
 #include "tbb/parallel_for.h"
 #include "tbb/blocked_range.h"
 #include "tbb/parallel_reduce.h"
+#include "tbb/task_arena.h"
 #include <atomic>
 #include <boost/log/trivial.hpp>
 #include <boost/format.hpp>
@@ -800,6 +802,8 @@ void process_perimeter_polygon(const Polygon &orig_polygon, float z_coord, const
 
 }
 
+static constexpr size_t occlusion_cache_capacity = 8;
+
 void compute_global_occlusion(GlobalModelInfo &result, const PrintObject *po,
                               std::function<void(void)> throw_if_canceled,
                               SeamPosition seam_position = spAligned) {
@@ -918,7 +922,7 @@ void compute_global_occlusion(GlobalModelInfo &result, const PrintObject *po,
   {
     std::lock_guard<std::mutex> lock(occlusion_mutex);
     occlusion_cache.push_front({ std::move(key), result.mesh_samples, result.mesh_samples_visibility, result.mesh_samples_radius });
-    if (occlusion_cache.size() > 8)
+    if (occlusion_cache.size() > occlusion_cache_capacity)
       occlusion_cache.pop_back();
   }
 #ifdef DEBUG_FILES
@@ -1857,6 +1861,27 @@ void SeamPlacer::place_seam(const Layer *layer, ExtrusionLoop &loop,
     loop.split_at(seam_point, true);
   }
 
+}
+
+std::future<void> prepare_seam_occlusion(const Print &print, std::function<void(void)> throw_if_canceled) {
+  std::vector<const PrintObject *> objects;
+  for (const PrintObject *po : print.objects())
+    if (const SeamPosition position = po->config().seam_position.value;
+        !po->get_shared_object() && objects.size() < SeamPlacerImpl::occlusion_cache_capacity &&
+        (position == spAligned || position == spNearest || position == spAlignedBack))
+      objects.emplace_back(po);
+  return std::async(std::launch::async, [objects = std::move(objects), throw_if_canceled = std::move(throw_if_canceled)]() {
+    tbb::task_arena arena(tbb::task_arena::automatic, 1, tbb::task_arena::priority::low);
+    arena.execute([&objects, &throw_if_canceled]() {
+      try {
+        for (const PrintObject *po : objects) {
+          SeamPlacerImpl::GlobalModelInfo unused;
+          SeamPlacerImpl::compute_global_occlusion(unused, po, throw_if_canceled, po->config().seam_position.value);
+        }
+      } catch (...) {
+      }
+    });
+  });
 }
 
 }

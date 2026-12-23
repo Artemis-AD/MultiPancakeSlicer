@@ -12451,13 +12451,15 @@ bool GCode::needs_retraction(const Polyline &travel, ExtrusionRole role, LiftTyp
                 }
 
                 for (const auto& layer : layers_of_objects[idx]) {
-                    for (ExPolygon overhang : layer->loverhangs) {
-                        overhang.translate(instance_shift);
-                        BoundingBox bbox1 = get_extents(overhang);
+                    for (const ExPolygon &source : layer->loverhangs) {
+                        BoundingBox bbox1 = get_extents(source);
+                        bbox1.translate(instance_shift);
 
                         if (!bbox1.overlap(travel_bbox))
                             continue;
 
+                        ExPolygon overhang = source;
+                        overhang.translate(instance_shift);
                         if (intersection_pl(travel, overhang).empty())
                             continue;
 

@@ -82,6 +82,7 @@
 #include "Nonplanar/CurvedTopsAccess.hpp"
 #include "Nonplanar/CurvedTopsSchedule.hpp"
 #include "GCode/ClearanceVerifier.hpp"
+#include "GCode/SeamOcclusion.hpp"
 #include "Nonplanar/HeadEnvelope.hpp"
 #include "Nonplanar/Report.hpp"
 #include "GCode/WipeTower2.hpp"
@@ -111,6 +112,7 @@
 
 #include <tbb/blocked_range.h>
 #include <tbb/parallel_for.h>
+#include <tbb/task_arena.h>
 
 #include "nlohmann/json.hpp"
 
@@ -2973,10 +2975,33 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
 
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": total object counts %1% in current print, need to slice %2%")%m_objects.size()%need_slicing_objects.size();
     BOOST_LOG_TRIVIAL(info) << "Starting the slicing process." << log_memory_info();
+    const std::future<void> seam_occlusion = prepare_seam_occlusion(*this, [this]() { this->throw_if_canceled(); });
     if (!use_cache) {
         auto hook_after = [this](PrintObject* obj, bool was_done, PrintObjectStep pstep, SlicingPipelineStepPlugin sstep) {
             if (m_pipeline_plugin_active && !was_done && obj->is_step_done(pstep))
                 run_pipeline_hook(sstep, obj);
+        };
+        std::set<const ModelObject*> models;
+        for (const PrintObject *obj : m_objects)
+            models.insert(obj->model_object());
+        const bool independent_objects = m_objects.size() > 1 && models.size() == m_objects.size() && !m_pipeline_plugin_active;
+        const auto for_each_object = [this, independent_objects](const auto &step) {
+            if (!independent_objects) {
+                for (PrintObject *obj : m_objects)
+                    step(obj);
+                return;
+            }
+            std::vector<std::exception_ptr> failures(m_objects.size());
+            tbb::parallel_for(size_t(0), m_objects.size(), [this, &step, &failures](size_t i) {
+                try {
+                    tbb::this_task_arena::isolate([this, &step, i]() { step(m_objects[i]); });
+                } catch (...) {
+                    failures[i] = std::current_exception();
+                }
+            }, tbb::simple_partitioner());
+            for (const std::exception_ptr &failure : failures)
+                if (failure)
+                    std::rethrow_exception(failure);
         };
 
         for (PrintObject *obj : m_objects) {
@@ -2991,7 +3016,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                 if (obj->set_started(posSlice)) obj->set_done(posSlice);
             }
         }
-        for (PrintObject *obj : m_objects) {
+        for_each_object([&](PrintObject *obj) {
             if (need_slicing_objects.count(obj) != 0) {
                 const bool was_done = obj->is_step_done(posPerimeters);
                 obj->make_perimeters();
@@ -2999,7 +3024,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
             } else {
                 if (obj->set_started(posPerimeters)) obj->set_done(posPerimeters);
             }
-        }
+        });
         for (PrintObject *obj : m_objects) {
             if (need_slicing_objects.count(obj) != 0) {
                 const bool was_done = obj->is_step_done(posEstimateCurledExtrusions);
@@ -3011,7 +3036,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                     obj->set_done(posEstimateCurledExtrusions);
             }
         }
-        for (PrintObject *obj : m_objects) {
+        for_each_object([&](PrintObject *obj) {
             if (need_slicing_objects.count(obj) != 0) {
                 const bool prepare_was_done = obj->is_step_done(posPrepareInfill);
                 obj->prepare_infill();
@@ -3026,7 +3051,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                 if (obj->set_started(posInfill))
                     obj->set_done(posInfill);
             }
-        }
+        });
         for (PrintObject *obj : m_objects) {
             if (need_slicing_objects.count(obj) != 0) {
                 const bool was_done = obj->is_step_done(posIroning);
