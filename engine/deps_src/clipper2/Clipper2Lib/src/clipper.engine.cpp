@@ -43,7 +43,6 @@ namespace Clipper2Lib {
   void T::operator delete[](void* ptr) noexcept { scalable_free(ptr); }
   CLIPPER2_DEFINE_NODE_ALLOCATOR(Vertex)
   CLIPPER2_DEFINE_NODE_ALLOCATOR(OutRec)
-  CLIPPER2_DEFINE_NODE_ALLOCATOR(LocalMinima)
   CLIPPER2_DEFINE_NODE_ALLOCATOR(PolyPath)
 #undef CLIPPER2_DEFINE_NODE_ALLOCATOR
 
@@ -91,16 +90,21 @@ namespace Clipper2Lib {
     }
   };
 
-  struct LocMinSorter {
-    inline bool operator()(const LocalMinima_ptr& locMin1,
-      const LocalMinima_ptr& locMin2)
-    {
-      if (locMin2->vertex->pt.y != locMin1->vertex->pt.y)
-        return locMin2->vertex->pt.y < locMin1->vertex->pt.y;
-      else
-        return locMin2->vertex->pt.x > locMin1->vertex->pt.x;
-    }
+  struct KeyedLocalMinima {
+    int64_t y, x;
+    LocalMinima* minima;
+    bool operator<(const KeyedLocalMinima& other) const { return y != other.y ? y > other.y : x < other.x; }
   };
+
+  static void SortLocalMinima(LocalMinimaList& list)
+  {
+    if (list.size() < 2) return;
+    std::vector<KeyedLocalMinima> keyed;
+    keyed.reserve(list.size());
+    for (LocalMinima* minima : list) keyed.push_back({ minima->vertex->pt.y, minima->vertex->pt.x, minima });
+    std::stable_sort(keyed.begin(), keyed.end()); //#594
+    for (size_t i = 0; i < keyed.size(); ++i) list[i] = keyed[i].minima;
+  }
 
 
   inline bool IsOdd(int val)
@@ -356,11 +360,13 @@ namespace Clipper2Lib {
   }
 
 
-  bool IntersectListSort(const IntersectNode& a, const IntersectNode& b)
-  {
-    //note different inequality tests ...
-    return (a.pt.y == b.pt.y) ? (a.pt.x < b.pt.x) : (a.pt.y > b.pt.y);
-  }
+  struct IntersectListSorter {
+    bool operator()(const IntersectNode& a, const IntersectNode& b) const
+    {
+      //note different inequality tests ...
+      return (a.pt.y == b.pt.y) ? (a.pt.x < b.pt.x) : (a.pt.y > b.pt.y);
+    }
+  };
 
 
   inline void SetSides(OutRec& outrec, Active& start_edge, Active& end_edge)
@@ -635,18 +641,18 @@ namespace Clipper2Lib {
     return Path2ContainsPath1(GetCleanPath(op1), GetCleanPath(op2)); // (#973)
   }
 
-  void AddLocMin(LocalMinimaList& list,
+  void AddLocMin(LocalMinimaList& list, NodeArena& nodes,
     Vertex& vert, PathType polytype, bool is_open)
   {
     //make sure the vertex is added only once ...
     if ((VertexFlags::LocalMin & vert.flags) != VertexFlags::Empty) return;
 
     vert.flags = (vert.flags | VertexFlags::LocalMin);
-    list.emplace_back(std::make_unique <LocalMinima>(&vert, polytype, is_open));
+    list.push_back(new (nodes.Take()) LocalMinima(&vert, polytype, is_open));
   }
 
   void AddPaths_(const Paths64& paths, PathType polytype, bool is_open,
-    std::vector<Vertex*>& vertexLists, LocalMinimaList& locMinList)
+    std::vector<Vertex*>& vertexLists, LocalMinimaList& locMinList, NodeArena& locMinNodes)
   {
     const auto total_vertex_count =
       std::accumulate(paths.begin(), paths.end(), size_t(0),
@@ -654,7 +660,7 @@ namespace Clipper2Lib {
         {return a + path.size(); });
     if (total_vertex_count == 0) return;
 
-    Vertex* vertices = new Vertex[total_vertex_count], * v = vertices;
+    Vertex* vertices = static_cast<Vertex*>(Vertex::operator new[](total_vertex_count * sizeof(Vertex))), * v = vertices;
     for (const Path64& path : paths)
     {
       //for each path create a circular double linked list of vertices
@@ -697,7 +703,7 @@ namespace Clipper2Lib {
         if (going_up)
         {
           v0->flags = VertexFlags::OpenStart;
-          AddLocMin(locMinList , *v0, polytype, true);
+          AddLocMin(locMinList, locMinNodes, *v0, polytype, true);
         }
         else
           v0->flags = VertexFlags::OpenStart | VertexFlags::LocalMax;
@@ -725,7 +731,7 @@ namespace Clipper2Lib {
         else if (curr_v->pt.y < prev_v->pt.y && !going_up)
         {
           going_up = true;
-          AddLocMin(locMinList, *prev_v, polytype, is_open);
+          AddLocMin(locMinList, locMinNodes, *prev_v, polytype, is_open);
         }
         prev_v = curr_v;
         curr_v = curr_v->next;
@@ -737,11 +743,11 @@ namespace Clipper2Lib {
         if (going_up)
           prev_v->flags = prev_v->flags | VertexFlags::LocalMax;
         else
-          AddLocMin(locMinList, *prev_v, polytype, is_open);
+          AddLocMin(locMinList, locMinNodes, *prev_v, polytype, is_open);
       }
       else if (going_up != going_up0)
       {
-        if (going_up0) AddLocMin(locMinList, *prev_v, polytype, false);
+        if (going_up0) AddLocMin(locMinList, locMinNodes, *prev_v, polytype, false);
         else prev_v->flags = prev_v->flags | VertexFlags::LocalMax;
       }
     } // end processing current path
@@ -759,13 +765,13 @@ namespace Clipper2Lib {
     if ((VertexFlags::LocalMin & vert.flags) != VertexFlags::Empty) return;
 
     vert.flags = (vert.flags | VertexFlags::LocalMin);
-    minima_list_.emplace_back(std::make_unique <LocalMinima>(&vert, polytype, is_open));
+    minima_list_.push_back(new (minima_nodes_.Take()) LocalMinima(&vert, polytype, is_open));
   }
 
   void ReuseableDataContainer64::AddPaths(const Paths64& paths,
     PathType polytype, bool is_open)
   {
-    AddPaths_(paths, polytype, is_open, vertex_lists_, minima_list_);
+    AddPaths_(paths, polytype, is_open, vertex_lists_, minima_list_, minima_nodes_);
   }
 
   ReuseableDataContainer64::~ReuseableDataContainer64()
@@ -776,7 +782,8 @@ namespace Clipper2Lib {
   void ReuseableDataContainer64::Clear()
   {
     minima_list_.clear();
-    for (auto v : vertex_lists_) delete[] v;
+    minima_nodes_.Reset();
+    for (auto v : vertex_lists_) Vertex::operator delete[](v);
     vertex_lists_.clear();
   }
 
@@ -817,7 +824,7 @@ namespace Clipper2Lib {
   {
     if (!minima_list_sorted_)
     {
-      std::stable_sort(minima_list_.begin(), minima_list_.end(), LocMinSorter()); //#594
+      SortLocalMinima(minima_list_);
       minima_list_sorted_ = true;
     }
     scanline_locmin_iter_ = minima_list_.cbegin();
@@ -864,7 +871,7 @@ namespace Clipper2Lib {
   {
     if (is_open) has_open_paths_ = true;
     minima_list_sorted_ = false;
-    AddPaths_(paths, polytype, is_open, vertex_lists_, minima_list_);
+    AddPaths_(paths, polytype, is_open, vertex_lists_, minima_list_, minima_nodes_);
   }
 
   void ClipperBase::AddReuseableData(const ReuseableDataContainer64& reuseable_data)
@@ -876,7 +883,7 @@ namespace Clipper2Lib {
     LocalMinimaList::const_iterator i;
     for (i = reuseable_data.minima_list_.cbegin(); i != reuseable_data.minima_list_.cend(); ++i)
     {
-      minima_list_.emplace_back(std::make_unique <LocalMinima>((*i)->vertex, (*i)->polytype, (*i)->is_open));
+      minima_list_.push_back(new (minima_nodes_.Take()) LocalMinima((*i)->vertex, (*i)->polytype, (*i)->is_open));
       if ((*i)->is_open) has_open_paths_ = true;
     }
   }
@@ -916,7 +923,7 @@ namespace Clipper2Lib {
   bool ClipperBase::PopLocalMinima(int64_t y, LocalMinima*& local_minima)
   {
     if (current_locmin_iter_ == minima_list_.end() || (*current_locmin_iter_)->vertex->pt.y != y) return false;
-    local_minima = (current_locmin_iter_++)->get();
+    local_minima = *current_locmin_iter_++;
     return true;
   }
 
@@ -933,7 +940,8 @@ namespace Clipper2Lib {
   void ClipperBase::DisposeVerticesAndLocalMinima()
   {
     minima_list_.clear();
-    for (auto v : vertex_lists_) delete[] v;
+    minima_nodes_.Reset();
+    for (auto v : vertex_lists_) Vertex::operator delete[](v);
     vertex_lists_.clear();
   }
 
@@ -944,7 +952,7 @@ namespace Clipper2Lib {
     if ((VertexFlags::LocalMin & vert.flags) != VertexFlags::Empty) return;
 
     vert.flags = (vert.flags | VertexFlags::LocalMin);
-    minima_list_.emplace_back(std::make_unique <LocalMinima>(&vert, polytype, is_open));
+    minima_list_.push_back(new (minima_nodes_.Take()) LocalMinima(&vert, polytype, is_open));
   }
 
   bool ClipperBase::IsContributingClosed(const Active& e) const
@@ -2517,7 +2525,7 @@ namespace Clipper2Lib {
     //crucial that intersections only occur between adjacent edges.
 
     //First we do a quicksort so intersections proceed in a bottom up order ...
-    std::sort(intersect_nodes_.begin(), intersect_nodes_.end(), IntersectListSort);
+    std::sort(intersect_nodes_.begin(), intersect_nodes_.end(), IntersectListSorter());
     //Now as we process these intersections, we must sometimes adjust the order
     //to ensure that intersecting edges are always adjacent ...
 
@@ -2983,6 +2991,7 @@ namespace Clipper2Lib {
       return false;
 
     path.resize(0);
+    path.reserve(PointCount(op));
     Point64 lastPt;
     OutPt* op2;
     if (reverse)
@@ -3152,6 +3161,7 @@ namespace Clipper2Lib {
       return false;
 
     path.resize(0);
+    path.reserve(PointCount(op));
     Point64 lastPt;
     OutPt* op2;
     if (reverse)

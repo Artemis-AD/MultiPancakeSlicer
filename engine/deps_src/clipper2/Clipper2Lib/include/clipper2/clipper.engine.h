@@ -176,7 +176,6 @@ namespace Clipper2Lib {
 	};
 
 	struct LocalMinima {
-		CLIPPER2_NODE_ALLOCATOR
 		Vertex* vertex;
 		PathType polytype;
 		bool is_open;
@@ -217,8 +216,7 @@ namespace Clipper2Lib {
 #endif
 
 	typedef std::vector<HorzSegment> HorzSegmentList;
-	typedef std::unique_ptr<LocalMinima> LocalMinima_ptr;
-	typedef std::vector<LocalMinima_ptr> LocalMinimaList;
+	typedef std::vector<LocalMinima*> LocalMinimaList;
 	typedef std::vector<IntersectNode> IntersectNodeList;
 
 	// ReuseableDataContainer64 ------------------------------------------------
@@ -227,6 +225,7 @@ namespace Clipper2Lib {
 	private:
 		friend class ClipperBase;
 		LocalMinimaList minima_list_;
+		NodeArena minima_nodes_{ sizeof(LocalMinima), alignof(LocalMinima) };
 		std::vector<Vertex*> vertex_lists_;
 		void AddLocMin(Vertex& vert, PathType polytype, bool is_open);
 	public:
@@ -248,6 +247,7 @@ namespace Clipper2Lib {
 		Active* actives_ = nullptr;
 		Active *sel_ = nullptr;
 		LocalMinimaList minima_list_;		//pointers in case of memory reallocs
+		NodeArena minima_nodes_{ sizeof(LocalMinima), alignof(LocalMinima) };
 		LocalMinimaList::iterator current_locmin_iter_;
 		std::vector<Vertex*> vertex_lists_;
 		std::vector<int64_t> scanline_list_;
