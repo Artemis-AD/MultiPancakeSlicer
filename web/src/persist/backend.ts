@@ -29,7 +29,7 @@ export interface ProjectStore {
   readonly kind: 'service';
   list(): Promise<ProjectMeta[]>;
   load(id: string, signal?: AbortSignal): Promise<{ meta: ProjectMeta; doc: StoredDocBase } | null>;
-  save(id: string, meta: Omit<ProjectMeta, 'id' | 'thumbnail'>, doc: StoredDocBase, thumbnail?: string | null): Promise<{ revision: number; savedAt: number }>;
+  save(id: string, meta: Omit<ProjectMeta, 'id' | 'thumbnail'>, doc: StoredDocBase, thumbnail?: string | null, retireDraft?: { id: string; sequence: number }): Promise<{ revision: number; savedAt: number; project?: ProjectMeta }>;
   rename(id: string, name: string): Promise<ProjectCommandAck>;
   duplicate(id: string, newId: string, name: string): Promise<ProjectMeta>;
   remove(id: string): Promise<ProjectCommandAck>;

@@ -169,7 +169,7 @@ async function handle(request: Request): Promise<Response> {
     const [, id, action] = path.split('/'), p = s.projects[id];
     if (method === 'GET') return p ? json(p) : missing();
     const input = await body(request);
-    if (method === 'PUT') { const revision = input.expectedRevision + 1; s.projects[id] = { ...input.record, meta: { ...input.record.meta, id, revision } }; version(s, id); save(s); return json({ revision, operationId: input.operationId }); }
+    if (method === 'PUT') { const revision = input.expectedRevision + 1; s.projects[id] = { ...p, ...input.record, meta: { ...p?.meta, ...input.record.meta, id, revision } }; const retire = input.retireDraft; if (retire && s.drafts[retire.id]?.sequence <= retire.sequence) delete s.drafts[retire.id]; version(s, id); save(s); return json({ revision, operationId: input.operationId, project: s.projects[id].meta }); }
     if (!p) return missing();
     if (action === 'duplicate') { const copy = structuredClone(p); copy.meta = { ...copy.meta, id: input.newId, name: input.name, revision: 1, savedAt: Date.now() }; s.projects[input.newId] = copy; version(s, input.newId); save(s); return json(copy.meta); }
     if (action === 'archive' || action === 'restore') p.archived = action === 'archive';

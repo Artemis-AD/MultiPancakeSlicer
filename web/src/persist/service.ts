@@ -62,6 +62,8 @@ export const routeKey = (key: string) => encodeURIComponent(key);
 
 const assets = new Map<string, { sent: Promise<unknown>; at: number }>();
 const assetFresh = 24 * 60 * 60 * 1000;
+const immutableAsset = /^sha256-[0-9a-f]{64}$/;
+export const forgetAssets = (keys: readonly string[]) => keys.forEach((key) => assets.delete(key));
 const assetPath = (key: string) => appUrl(`/api/assets/${routeKey(key)}`);
 async function assetStored(sum: string): Promise<boolean> {
   const answer = await serviceJson<{ missing: string[] }>(appUrl('/api/assets/missing'), jsonWrite('POST', { sha256: [sum] }), false, 'project');
@@ -88,7 +90,7 @@ export function putAsset(key: string, blob: Blob): Promise<unknown> {
 }
 export async function readAsset(key: string, signal?: AbortSignal): Promise<Blob | null> {
   const at = Date.now();
-  const response = await serviceRequest(assetPath(key), { signal }, true);
+  const response = await serviceRequest(assetPath(key), { signal, ...(immutableAsset.test(key) ? { cache: 'default' as const } : {}) }, true);
   if (!response) return null;
   try {
     const blob = await response.blob();

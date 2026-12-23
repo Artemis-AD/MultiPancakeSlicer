@@ -442,6 +442,28 @@ func projectRecord(raw json.RawMessage, id string) (json.RawMessage, error) {
 	record["meta"], _ = json.Marshal(meta)
 	return json.Marshal(record)
 }
+func keepStoredFields(stored, incoming json.RawMessage) json.RawMessage {
+	var old, next, oldMeta, nextMeta map[string]json.RawMessage
+	if json.Unmarshal(stored, &old) != nil || json.Unmarshal(incoming, &next) != nil || json.Unmarshal(next["meta"], &nextMeta) != nil || nextMeta == nil {
+		return incoming
+	}
+	json.Unmarshal(old["meta"], &oldMeta)
+	keep := func(into, from map[string]json.RawMessage, required ...string) {
+		for key, value := range from {
+			if _, sent := into[key]; !sent && !slices.Contains(required, key) {
+				into[key] = value
+			}
+		}
+	}
+	keep(nextMeta, oldMeta, "name", "objects", "savedAt")
+	keep(next, old, "doc")
+	next["meta"], _ = json.Marshal(nextMeta)
+	merged, err := json.Marshal(next)
+	if err != nil {
+		return incoming
+	}
+	return merged
+}
 func (st *workspaceStore) checkAssets(record json.RawMessage) error {
 	var v struct {
 		Doc struct {
@@ -669,8 +691,13 @@ func (st *workspaceStore) projectWrite(w http.ResponseWriter, r *http.Request, a
 		Record           json.RawMessage `json:"record"`
 		Name             string          `json:"name"`
 		NewID            string          `json:"newId"`
+		RetireDraft      *draftRef       `json:"retireDraft,omitempty"`
 	}
 	if !workspaceDecode(w, r, &in) {
+		return
+	}
+	if in.RetireDraft != nil && (action != "save" || !workspaceID(in.RetireDraft.ID)) {
+		workspaceFailure(w, 400, "draft_invalid", "Hmm, that draft ID doesn't look right — hang onto your draft and give it another try.", "keep_draft", 0)
 		return
 	}
 	st.locked(w, func(d *workspaceData) {
@@ -708,7 +735,7 @@ func (st *workspaceStore) projectWrite(w http.ResponseWriter, r *http.Request, a
 		var err error
 		switch action {
 		case "save":
-			next, err = withRecord(p, id, in.Record, revision)
+			next, err = withRecord(p, id, keepStoredFields(p.Record, in.Record), revision)
 			if err == nil {
 				err = st.checkAssets(next.Record)
 			}
@@ -760,6 +787,14 @@ func (st *workspaceStore) projectWrite(w http.ResponseWriter, r *http.Request, a
 		response := any(map[string]any{"revision": next.Revision, "operationId": in.OperationID})
 		if action == "duplicate" {
 			response = json.RawMessage(projectMeta(next))
+		}
+		if action == "save" {
+			response = map[string]any{"revision": next.Revision, "operationId": in.OperationID, "project": projectMeta(next)}
+			if retire := in.RetireDraft; retire != nil {
+				if draft, ok := d.Drafts[retire.ID]; ok && draft.Sequence <= retire.Sequence {
+					delete(d.Drafts, retire.ID)
+				}
+			}
 		}
 		if !st.commit(w, d, in.OperationID, digest, response) {
 			return
@@ -1009,7 +1044,6 @@ func (st *workspaceStore) getAsset(w http.ResponseWriter, r *http.Request) {
 	sum := hex.EncodeToString(h.Sum(nil))
 	w.Header().Set("X-Content-SHA256", sum)
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Cache-Control", privateRevalidate)
 	w.Header().Set("ETag", `"`+sum+`"`)
 	f.Seek(0, io.SeekStart)
 	stat, err := f.Stat()
@@ -1017,6 +1051,11 @@ func (st *workspaceStore) getAsset(w http.ResponseWriter, r *http.Request) {
 		workspaceFailure(w, 503, "asset_unavailable", "Oops! Couldn't read the model asset.", "retry_storage", 0)
 		return
 	}
+	policy := privateRevalidate
+	if r.PathValue("key") == "sha256-"+sum {
+		policy = privateImmutable
+	}
+	w.Header().Set("Cache-Control", policy)
 	if serveAssetGzip(w, r, f, stat.Size(), sum) {
 		return
 	}

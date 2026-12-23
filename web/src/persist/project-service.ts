@@ -5,12 +5,7 @@ import type { NoticeOwner } from '../api/access';
 import { captureProjectWire, prepareOnce, projectJson as serviceJson, projectWrite } from './project-wire';
 interface ProjectRecord { meta: ProjectMeta; doc: StoredDocBase; jobReferences?: unknown }
 const projectPath = (id: string) => appUrl(`/api/projects/${routeKey(id)}`);
-const envelopes = new Map<string, ProjectRecord>();
-function remember(id: string, record: ProjectRecord) {
-  envelopes.delete(id); envelopes.set(id, { ...record, doc: null as never });
-  while (envelopes.size > 8) envelopes.delete(envelopes.keys().next().value!);
-}
-const pendingSaves = new Map<string, Promise<{ request: RequestInit; savedAt: number; record: ProjectRecord }>>();
+const pendingSaves = new Map<string, Promise<{ request: RequestInit; savedAt: number }>>();
 async function required<T>(path: string, init?: RequestInit, owner?: NoticeOwner): Promise<T> {
   const value = await serviceJson<T>(path, init, false, owner);
   if (value === null) throw new Error('Oops! The server didn\'t return any data for this project.');
@@ -93,12 +88,8 @@ async function projectCommand(command: Command) {
 export const serviceStore: ProjectStore = {
   kind: 'service',
   list: () => required<ProjectMeta[]>(appUrl('/api/projects')),
-  async load(id, signal) {
-    const record = await serviceJson<ProjectRecord>(projectPath(id), { signal }, true);
-    if (record) remember(record.meta.id, record);
-    return record;
-  },
-  async save(id, meta, doc, thumbnail) {
+  load: (id, signal) => serviceJson<ProjectRecord>(projectPath(id), { signal }, true),
+  async save(id, meta, doc, thumbnail, retireDraft) {
     const capture = await captureProjectWire({ doc, name: meta.name, objects: meta.objects });
     let revision = meta.revision ?? 0;
     for (const [prior, preparation] of [...pendingSaves]) {
@@ -110,19 +101,15 @@ export const serviceStore: ProjectStore = {
     }
     const key = `${id}/${revision}/${capture.digest}`;
     const preparation = prepareOnce(pendingSaves, key, async () => {
-      const known = envelopes.get(id);
-      const previous = revision > 0 && known?.meta.revision === revision ? known : revision > 0 ? await required<ProjectRecord>(projectPath(id)) : null;
-      if (previous && (previous.meta.revision ?? 0) !== revision) throw Object.assign(new Error('Heads up: this project was updated elsewhere. Reload the latest version or save your current edits.'), { name: 'ProjectConflictError' });
-      const record = { ...previous, meta: { ...previous?.meta, ...meta, revision, id, thumbnail: thumbnail === undefined ? previous?.meta.thumbnail ?? null : thumbnail }, doc: null as never };
-      return { request: projectWrite(await capture.project({ operationId: newKey(), expectedRevision: revision, record })), savedAt: meta.savedAt, record };
+      const record = { meta: { ...meta, revision, id, ...(thumbnail !== undefined || revision === 0 ? { thumbnail: thumbnail ?? null } : {}) }, doc: null };
+      return { request: projectWrite(await capture.project({ operationId: newKey(), expectedRevision: revision, record, ...(retireDraft ? { retireDraft } : {}) })), savedAt: meta.savedAt };
     });
     let pending: Awaited<typeof preparation>;
     try { pending = await preparation; } finally { capture.release(); }
-    const ack = await required<{revision:number}>(projectPath(id), pending.request, 'project');
+    const ack = await required<{ revision: number; project?: ProjectMeta }>(projectPath(id), pending.request, 'project');
     if (ack.revision !== revision + 1) throw new Error('Oops! Couldn\'t verify the saved project version.');
     if (pendingSaves.get(key) === preparation) pendingSaves.delete(key);
-    remember(id, { ...pending.record, meta: { ...pending.record.meta, revision: ack.revision } });
-    return { revision: ack.revision, savedAt: pending.savedAt };
+    return { revision: ack.revision, savedAt: pending.savedAt, ...(ack.project?.id === id ? { project: ack.project } : {}) };
   },
   rename: async (id, name) => await projectCommand({ id, kind: 'rename', name }) as ProjectCommandAck,
   duplicate: async (id, newId, name) => await projectCommand({ id, kind: 'duplicate', newId, name }) as ProjectMeta,

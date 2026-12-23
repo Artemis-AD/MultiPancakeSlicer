@@ -8,7 +8,10 @@ import (
 	"strings"
 )
 
-const privateRevalidate = "private, no-cache"
+const (
+	privateRevalidate = "private, no-cache"
+	privateImmutable  = "private, max-age=31536000, immutable"
+)
 
 func revalidate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

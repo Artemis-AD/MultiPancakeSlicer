@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react';
 import { clearPlate } from '../actions';
 import { clearPlateJobs } from '../plater/plates';
 import { newKey, projectStore, projectStorageError, type ProjectMeta, type ProjectStore } from '../persist/backend';
-import type { ProjectDraftMeta } from '../persist/drafts';
+import type { DraftRef, ProjectDraft, ProjectDraftMeta } from '../persist/drafts';
 import type { DraftCheckpoint, DraftDurability, ProjectFailure } from './project-recovery';
 import { documentGeneration, leaveDocument, newDocument, onLeaveDocument, sameContents, snapshot, subscribeHistory, type Doc } from '../state/history';
 import { getState, setState, subscribeStore, toast } from '../state/store';
@@ -14,6 +14,7 @@ import type { createDraftJournal } from './project-journal';
 import { importing } from './import';
 import { writesDiscarded } from '../api/access';
 import { backoffDelay, whenReachable } from '../api/reconnect';
+import { dropPrefetched, prefetch } from './project-prefetch';
 import { versionShown, versionView, versionWanted } from './version-view';
 import { acquireLease, followProjectLease, leaseRefused, leaseSettled, leaseWritable } from './project-lease';
 
@@ -105,25 +106,30 @@ export function refreshProjectDrafts(): Promise<ProjectDraftInventory> {
   }
   return draftReadNext ??= draftRead.catch(() => {}).then(() => { draftReadNext = null; return refreshProjectDrafts(); });
 }
-function noteProjectDraft(draft: ProjectDraftMeta) {
+function patchDrafts(change: (drafts: readonly ProjectDraftMeta[]) => ProjectDraftMeta[]) {
   if (draftRead || draftInventory.status !== 'ready') { void refreshProjectDrafts(); return; }
-  draftInventory = { ...draftInventory, drafts: [draft, ...draftInventory.drafts.filter((d) => d.id !== draft.id)] };
+  draftInventory = { ...draftInventory, drafts: change(draftInventory.drafts) };
   draftListeners.forEach((listener) => listener());
 }
+const covered = (draft: ProjectDraftMeta, refs: readonly DraftRef[]) => refs.some((ref) => ref.id === draft.id && draft.sequence <= ref.sequence);
+const draftsRetired = (refs: readonly DraftRef[]) => patchDrafts((drafts) => drafts.filter((d) => !covered(d, refs)));
+const draftWritten = (draft: ProjectDraft, replaced: readonly DraftRef[]) => patchDrafts((drafts) =>
+  [draftActivity!.draftMetadata(draft), ...drafts.filter((d) => d.id !== draft.id && !covered(d, replaced))].sort((a, b) => b.updatedAt - a.updatedAt));
 function checkpointProject(document = snapshot(), id = project.get().context.id, revision = project.get().context.revision,
   failure = project.get().context.failure) {
   if (project.get().context.draft.state !== 'failed' && captured?.id === id && captured.revision === revision && captured.failure === failure && sameDoc(captured.document, document)) return captured.receipt;
   if (restoredEdit !== null) { editedAt = restoredEdit; restoredEdit = null; }
   else if (!captured || !sameDoc(captured.document, document)) editedAt = Date.now();
   const adopted = restoredDraft?.projectId === id && restoredDraft.id !== `${session.owner}.${id}` ? restoredDraft : null;
+  const replaced = adopted ? [{ id: adopted.id, sequence: adopted.sequence }] : [];
   const gen = documentGeneration(), version = epoch,
-    receipt = journal.capture(id, revision, document, failure, editedAt, adopted ? [{ id: adopted.id, sequence: adopted.sequence }] : []);
+    receipt = journal.capture(id, revision, document, failure, editedAt, replaced);
   if (adopted) void receipt.durable.then(() => { if (restoredDraft === adopted) restoredDraft = null; }, () => {});
   captured = { id, document, revision, failure, receipt };
   project.send({ type: 'DRAFT', id, durability: { state: 'pending', checkpoint: receipt.checkpoint } });
   void receipt.durable.then((draft) => {
     if (activeWrite(id, gen, version) && project.get().value !== 'saved') project.send({ type: 'DRAFT', id, durability: { state: 'durable', checkpoint: receipt.checkpoint, updatedAt: draft.updatedAt } });
-    if (adopted) void refreshProjectDrafts(); else noteProjectDraft(draftActivity!.draftMetadata(draft));
+    dropPrefetched(); draftWritten(draft, replaced);
   }, (error: unknown) => {
     if (activeWrite(id, gen, version)) project.send({ type: 'DRAFT', id, durability: { state: 'failed', checkpoint: receipt.checkpoint, message: errorText(error) } });
   });
@@ -269,6 +275,17 @@ function refreshList() {
   }).catch((e: unknown) => {if(listAgain)return;listStatus={state:'failed',error:errorText(e)};listeners.forEach(f=>f());})
     .finally(() => { listing = false; if (listAgain) { listAgain = false; refreshList(); } });
 }
+function projectSaved(meta: ProjectMeta | undefined) {
+  if (!meta || !list || listStatus.state !== 'ready') { refreshList(); return; }
+  if ((list.find((p) => p.id === meta.id)?.revision ?? 0) > (meta.revision ?? 0)) return;
+  list = [meta, ...list.filter((p) => p.id !== meta.id)].sort((a, b) => b.savedAt - a.savedAt);
+  listeners.forEach((f) => f());
+}
+export function prefetchProject(id: string) {
+  const storage = store;
+  if (!storage || id === project.get().context.id) return;
+  prefetch(id, () => storage.load(id), async () => (await draftStorage()).listMetadata());
+}
 function adopt(f: () => void) {
   adopting = true;
   try { f(); } finally { adopting = false; leaving = false; }
@@ -280,11 +297,13 @@ export const openingStep = (f: () => void) => project.get().value === 'saved' ? 
 const sender = newKey();
 let channel: BroadcastChannel | null = null;
 function publish(type: 'saved' | 'deleted', id: string) {
+  dropPrefetched();
   const message = { type, id, sender, at: Date.now() };
   channel?.postMessage(message);
 }
 function remote(message: { type?: string; id?: string; sender?: string }) {
   if (!message || typeof message !== 'object' || message.sender === sender || !message.id) return;
+  dropPrefetched();
   refreshList();
   if (message.type === 'saved') removed.delete(message.id);
   if (message.id !== project.get().context.id) return;
@@ -311,6 +330,7 @@ async function route() {
       if (mine !== routeVersion) return;
       if ((project.get().value === 'opening' || project.get().value === 'missing')) project.send({ type: 'BLANK' });
       openingBusy.end(); setState({ tab: 'projects' });
+      if (listStatus.state === 'ready') refreshList();
     }
     else if (r.kind === 'project') {
       await openProject(r.id, { history: false });
@@ -523,7 +543,7 @@ const recoveryRuntime: import('./project-recovery-actions').RecoveryRuntime = {
   invalidateWrites: () => { epoch++; }, isCurrent: (mine) => mine === opening, adopt,
   previous: (id) => { previous = id; }, restored: () => restoredDraft, setRestored: (draft) => { restoredDraft = draft; },
   resetCaptured: () => { captured = null; }, restoreEditedAt: (at: number) => { restoredEdit = at; }, checkpointRecovered: (id, revision, failure) => checkpointProject(snapshot(), id, revision, failure),
-  drafts: draftStorage, refreshDrafts: refreshProjectDrafts, known, session, publish, refreshList, activeWrite,
+  drafts: draftStorage, refreshDrafts: refreshProjectDrafts, known, session, publish, refreshList, projectSaved, draftsRetired, activeWrite,
 };
 export const keepProjectVersion = async () => { if (await leaseForSave()) await (await recoveryActions()).keepProjectVersion(recoveryRuntime); };
 export const reloadProject = async () => (await recoveryActions()).reloadProject(recoveryRuntime);
