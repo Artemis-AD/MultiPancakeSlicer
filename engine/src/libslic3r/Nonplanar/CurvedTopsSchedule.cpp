@@ -23,6 +23,7 @@
 #include <boost/log/trivial.hpp>
 #include <tbb/enumerable_thread_specific.h>
 #include <tbb/parallel_for.h>
+#include <tbb/parallel_sort.h>
 
 #include <algorithm>
 #include <array>
@@ -34,6 +35,7 @@
 #include <functional>
 #include <initializer_list>
 #include <limits>
+#include <numeric>
 #include <set>
 #include <sstream>
 #include <tuple>
@@ -163,6 +165,15 @@ void sample_path(const ExtrusionPath &path, double planar_z, int layer, int slot
         }
         walked += scaled_length;
     }
+}
+
+bool closer(double dx, double dy, double limit)
+{
+    if (!(limit > 0.)) return false;
+    const double d2 = dx * dx + dy * dy, l2 = limit * limit;
+    if (d2 < l2 * (1. - 1e-12)) return true;
+    if (d2 > l2 * (1. + 1e-12)) return false;
+    return std::hypot(dx, dy) < limit;
 }
 
 class Grid {
@@ -470,10 +481,23 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
     if (conformal.empty())
         return result;
 
-    struct Model : NonplanarClearanceModel { std::vector<Ring> ring_list; };
+    struct Model : NonplanarClearanceModel {
+        std::vector<Ring> ring_list, active;
+        std::vector<Box> by_bottom;
+        std::vector<double> box_floors;
+    };
     Model m_model;
     static_cast<NonplanarClearanceModel&>(m_model) = model;
     m_model.ring_list = model.rings();
+    for (const NonplanarClearanceModel::Ring &r : m_model.ring_list)
+        m_model.active.push_back({ r.bottom - model.safety_mm + model.contact_tolerance, r.radius });
+    std::sort(m_model.active.begin(), m_model.active.end(), [](const auto &a, const auto &b) { return a.bottom < b.bottom; });
+    for (size_t i = 1; i < m_model.active.size(); ++ i)
+        m_model.active[i].radius = std::max(m_model.active[i].radius, m_model.active[i - 1].radius);
+    m_model.by_bottom.assign(model.boxes.begin(), model.boxes.end());
+    std::stable_sort(m_model.by_bottom.begin(), m_model.by_bottom.end(), [](const auto &a, const auto &b) { return a.bottom < b.bottom; });
+    for (const NonplanarClearanceModel::Box &b : m_model.by_bottom)
+        m_model.box_floors.push_back(b.bottom - model.safety_mm + model.contact_tolerance);
     double min_bottom = std::numeric_limits<double>::max();
     double ring_reach = 0., box_reach = 0.;
     for (const NonplanarClearanceModel::Ring &r : m_model.ring_list) {
@@ -488,15 +512,19 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
     auto blocks = [&m_model](const Sample &m, const Sample &t, bool tolerant = false) {
         const double dz = m.z - t.z - (tolerant ? m_model.safety_mm + 0.001 : 0.);
         const double grow = m.half_width + m_model.bead_margin + (tolerant ? 0. : m_model.safety_mm + m_model.sample_step);
-        const double d = std::hypot(m.x - t.x, m.y - t.y);
-        for (const NonplanarClearanceModel::Ring &r : m_model.ring_list)
-            if (dz > r.bottom - m_model.safety_mm + m_model.contact_tolerance && d < r.radius + grow)
-                return true;
         const double rx = m.x - t.x, ry = m.y - t.y;
-        for (const NonplanarClearanceModel::Box &b : m_model.boxes)
-            if (dz > b.bottom - m_model.safety_mm + m_model.contact_tolerance &&
-                rx > b.x_min - grow && rx < b.x_max + grow && ry > b.y_min - grow && ry < b.y_max + grow)
+        const NonplanarClearanceModel::Ring *widest = nullptr;
+        for (const NonplanarClearanceModel::Ring &r : m_model.active) {
+            if (!(dz > r.bottom)) break;
+            widest = &r;
+        }
+        if (widest != nullptr && closer(rx, ry, widest->radius + grow))
+            return true;
+        for (size_t i = 0; i < m_model.by_bottom.size() && dz > m_model.box_floors[i]; ++ i) {
+            const NonplanarClearanceModel::Box &b = m_model.by_bottom[i];
+            if (rx > b.x_min - grow && rx < b.x_max + grow && ry > b.y_min - grow && ry < b.y_max + grow)
                 return true;
+        }
         return false;
     };
 
@@ -727,7 +755,7 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
         grid.visit_z(s0.x, s0.y, 2. * s0.half_width, s0.z + 0.1 - 1e-6, s0.z + 0.35 + 1e-6, z_of, [&](int r2) {
             const Sample &s1 = all[size_t(r2)];
             if (r2 != t && wanted(r2) && s1.z - s0.z > 0.1 && s1.z - s0.z < 0.35 &&
-                std::hypot(s1.x - s0.x, s1.y - s0.y) < 0.5 * (s1.half_width + s0.half_width))
+                closer(s1.x - s0.x, s1.y - s0.y, 0.5 * (s1.half_width + s0.half_width)))
                 found(r2);
         });
     };
@@ -739,6 +767,14 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
     std::vector<std::vector<CellGroup>> fine_groups(grid.cell_count());
     std::vector<int> fine_samples;
     CellIndex coarse_index, fine_index;
+    std::vector<int> by_height(all.size());
+    std::vector<uint32_t> height_rank(all.size());
+    std::iota(by_height.begin(), by_height.end(), 0);
+    tbb::parallel_sort(by_height.begin(), by_height.end(), [&all](int a, int b) {
+        return all[size_t(a)].z != all[size_t(b)].z ? all[size_t(a)].z > all[size_t(b)].z : a < b;
+    });
+    for (size_t i = 0; i < by_height.size(); ++ i)
+        height_rank[size_t(by_height[i])] = uint32_t(i);
 
     auto collect_box_dependents = [&](int t, int u, std::vector<int> &out, const std::vector<char> *only, double material_top, std::vector<int> &marker, int call) {
         if (model.boxes.empty())
@@ -870,7 +906,7 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
             visit_group(fine_groups[cell], fine_samples, s0.z + 0.1 - 1e-6, s0.z + 0.35 + 1e-6, [&](int m) {
                 const Sample &s1 = all[size_t(m)];
                 if (m != t && extra(m) && s1.z - s0.z > 0.1 && s1.z - s0.z < 0.35 &&
-                    std::hypot(s1.x - s0.x, s1.y - s0.y) < 0.5 * (s1.half_width + s0.half_width))
+                    closer(s1.x - s0.x, s1.y - s0.y, 0.5 * (s1.half_width + s0.half_width)))
                     found(m);
             });
         });
@@ -1016,10 +1052,6 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                 if (changed[size_t(u)])
                     changed_units.push_back(u);
             auto group_cells = [&](const Grid &index, CellIndex &at, std::vector<std::vector<CellGroup>> &cells, std::vector<int> &samples) {
-                auto less = [&](int a, int b) {
-                    if (unit_of[size_t(a)] != unit_of[size_t(b)]) return unit_of[size_t(a)] < unit_of[size_t(b)];
-                    return all[size_t(a)].z != all[size_t(b)].z ? all[size_t(a)].z > all[size_t(b)].z : a < b;
-                };
                 std::vector<int> touched;
                 if (samples.empty()) {
                     at.cell_of.resize(all.size());
@@ -1047,19 +1079,25 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                     for (int cell : touched) at.touched[size_t(cell)] = 0;
                 }
                 tbb::parallel_for(tbb::blocked_range<size_t>(0, touched.size(), 8), [&](const tbb::blocked_range<size_t> &range) {
+                    std::vector<uint64_t> keys;
                     for (size_t i = range.begin(); i < range.end(); ++ i) {
                         const size_t cell = size_t(touched[i]);
                         std::vector<CellGroup> &groups = cells[cell];
                         const int begin = at.begin[cell], end = at.begin[cell + 1];
-                        std::sort(samples.begin() + begin, samples.begin() + end, less);
+                        keys.clear();
+                        for (int k = begin; k < end; ++ k)
+                            keys.push_back(uint64_t(uint32_t(unit_of[size_t(samples[size_t(k)])])) << 32 | height_rank[size_t(samples[size_t(k)])]);
+                        std::sort(keys.begin(), keys.end());
                         groups.clear();
                         for (int k = begin, unit = -1; k < end; ++ k) {
-                            const int m = samples[size_t(k)];
-                            if (unit_of[size_t(m)] == unit) {
+                            const uint64_t key = keys[size_t(k - begin)];
+                            const int m = by_height[size_t(uint32_t(key))];
+                            samples[size_t(k)] = m;
+                            if (int(key >> 32) == unit) {
                                 groups.back().end = k + 1;
                                 continue;
                             }
-                            unit = unit_of[size_t(m)];
+                            unit = int(key >> 32);
                             groups.push_back({members[size_t(unit)].front(), all[size_t(m)].z, k, k + 1});
                         }
                     }
@@ -1122,7 +1160,7 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                                     if (s1.z >= z_hi) continue;
                                     const bool follows = stacked
                                         ? s1.z - s0.z > 0.1 && s1.z - s0.z < 0.35 &&
-                                          std::hypot(s1.x - s0.x, s1.y - s0.y) < 0.5 * (s1.half_width + s0.half_width)
+                                          closer(s1.x - s0.x, s1.y - s0.y, 0.5 * (s1.half_width + s0.half_width))
                                         : blocks(s1, s0);
                                     if (follows) {
                                         marker[size_t(v)] = u;
@@ -1286,7 +1324,7 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
         if (attempt == 0) {
             auto rests_on = [](const Sample &upper, const Sample &lower) {
                 return upper.z - lower.z > 0.1 && upper.z - lower.z < 0.35 &&
-                    std::hypot(upper.x - lower.x, upper.y - lower.y) < 0.5 * (upper.half_width + lower.half_width);
+                    closer(upper.x - lower.x, upper.y - lower.y, 0.5 * (upper.half_width + lower.half_width));
             };
             const double below_margin = std::min(block_dz_min, 0.1 - 1e-6);
             std::vector<std::atomic<char>> clear(first_conformal);
@@ -1677,6 +1715,19 @@ static double distance_to_segment(const Vec2d &p, const Vec2d &a, const Vec2d &b
     return (a + t * d - p).norm();
 }
 
+static bool past_segment(const Vec2d &p, const Vec2d &a, const Vec2d &b, double reach)
+{
+    const Vec2d  d = b - a, from = p - a;
+    const double l2 = d.squaredNorm(), along = from.dot(d), limit = reach * reach;
+    if (l2 > 0.) {
+        const double cross = from.x() * d.y() - from.y() * d.x();
+        const double d2 = along <= 0. ? from.squaredNorm() : along >= l2 ? (p - b).squaredNorm() : cross * cross / l2;
+        if (d2 < limit * (1. - 1e-9)) return false;
+        if (d2 > limit * (1. + 1e-9)) return true;
+    }
+    return distance_to_segment(p, a, b) > reach;
+}
+
 static std::vector<std::pair<Vec2d, Vec2d>> pieces(const std::vector<Vec2d> &path, double step)
 {
     std::vector<std::pair<Vec2d, Vec2d>> out;
@@ -1710,7 +1761,7 @@ void NonplanarHeightMap::deposit(const Vec2d &a, const Vec2d &b, double z, doubl
                 if (fine >= float(z))
                     continue;
                 const Vec2d c(origin + (ix + 0.5) * m_fine.cell, origin + (iy + 0.5) * m_fine.cell);
-                if (distance_to_segment(c, pa, pb) > reach)
+                if (past_segment(c, pa, pb, reach))
                     continue;
                 fine = float(z);
                 float &mid = m_mid.h[size_t(iy / 5) * size_t(m_mid.n) + size_t(ix / 5)];
