@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
+#include <future>
 #include <iomanip>
 #include <iterator>
 #include <iostream>
@@ -67,9 +68,8 @@ Json print_statistics_json(const Print &print, const GCodeProcessorResult &resul
     return statistics;
 }
 
-std::string file_sha1(const std::string &path)
+std::string file_sha1(const std::string &path, boost::nowide::ifstream in)
 {
-    boost::nowide::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("cannot hash " + path);
     boost::uuids::detail::sha1 hash;
     std::array<char, 65536> buffer;
@@ -84,6 +84,27 @@ std::string file_sha1(const std::string &path)
     for (const auto word : digest)
         out << std::hex << std::setfill('0') << std::setw(int(2 * sizeof(word))) << static_cast<unsigned long>(word);
     return out.str();
+}
+
+std::string file_sha1(const std::string &path) { return file_sha1(path, boost::nowide::ifstream(path, std::ios::binary)); }
+
+std::vector<std::pair<size_t, std::future<std::string>>> pending_mesh_hashes;
+
+void hash_meshes(Json &meshes)
+{
+    for (size_t i = 0; i < meshes.size(); ++i) {
+        const std::string path = meshes[i]["file"].get<std::string>();
+        boost::nowide::ifstream in(path, std::ios::binary);
+        if (!in) throw std::runtime_error("cannot hash " + path);
+        pending_mesh_hashes.emplace_back(i, std::async(std::launch::async, [path, in = std::move(in)]() mutable { return file_sha1(path, std::move(in)); }));
+    }
+}
+
+void settle_mesh_hashes(Json &record)
+{
+    for (auto &[index, hash] : pending_mesh_hashes)
+        record["inputs"]["meshes"][index]["sha1"] = hash.get();
+    pending_mesh_hashes.clear();
 }
 
 std::string first_line(const fs::path &path)
@@ -182,7 +203,7 @@ void slice_json_record(Json &record, const Args &args)
     }
     for (const auto &part : args.parts)
         meshes.push_back({{"file", part.first}, {"sha1", nullptr}, {"extruder", part.second}});
-    for (auto &mesh : meshes) mesh["sha1"] = file_sha1(mesh["file"].get<std::string>());
+    hash_meshes(meshes);
 }
 
 template<class T> std::string base64_values(const std::vector<T> &values)
@@ -480,6 +501,7 @@ void slice_json_results(Json &record, const Args &args, const Print &print, cons
 
 void write_slice_json(const std::string &path, Json &record)
 {
+    settle_mesh_hashes(record);
     record["totals"]["cpu_seconds"] = process_cpu_seconds();
     const fs::path destination(path);
     const fs::path temporary = destination.parent_path() / fs::unique_path(destination.filename().string() + ".%%%%%%.tmp");

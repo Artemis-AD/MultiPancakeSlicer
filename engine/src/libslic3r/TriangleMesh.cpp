@@ -45,6 +45,9 @@
 #include <type_traits>
 
 #include <boost/format.hpp>
+#include <tbb/blocked_range.h>
+#include <tbb/parallel_for.h>
+#include <tbb/parallel_reduce.h>
 #include <tbb/parallel_sort.h>
 #include <boost/log/trivial.hpp>
 #include <boost/nowide/cstdio.hpp>
@@ -483,9 +486,19 @@ static std::vector<EdgeToFace> create_edge_map(
                 }
             }
     throw_on_cancel();
-    std::sort(edges_map.begin(), edges_map.end());
+    if (edges_map.size() < 30000) {
+        std::sort(edges_map.begin(), edges_map.end());
+        return edges_map;
+    }
 
-    return edges_map;
+    std::vector<EdgeToFace> sorted = edges_map;
+    tbb::parallel_sort(sorted.begin(), sorted.end());
+    for (size_t i = 2; i < sorted.size(); ++ i)
+        if (sorted[i] == sorted[i - 2]) {
+            std::sort(edges_map.begin(), edges_map.end());
+            return edges_map;
+        }
+    return sorted;
 }
 
 template<typename FaceFilter, typename ThrowOnCancelCallback>
@@ -1704,8 +1717,80 @@ indexed_triangle_set its_make_snap(double r, double h, float space_proportion, f
     return mesh;
 }
 
-indexed_triangle_set its_convex_hull(const std::vector<Vec3f> &pts)
+static std::vector<Vec3f> hull_candidates(const std::vector<Vec3f> &pts)
 {
+    constexpr int directions = 128;
+    std::array<Vec3f, directions> dirs;
+    for (int i = 0; i < directions; ++ i) {
+        const float z = 1.f - (2.f * i + 1.f) / directions, r = std::sqrt(std::max(0.f, 1.f - z * z)), a = float(i) * 2.39996323f;
+        dirs[i] = Vec3f(r * std::cos(a), r * std::sin(a), z);
+    }
+    using Extremes = std::array<std::pair<float, size_t>, directions>;
+    Extremes none;
+    none.fill({ - std::numeric_limits<float>::infinity(), size_t(0) });
+    const auto better = [](const std::pair<float, size_t> &a, const std::pair<float, size_t> &b) { return a.first > b.first || (a.first == b.first && a.second < b.second); };
+    const Extremes extremes = tbb::parallel_reduce(tbb::blocked_range<size_t>(0, pts.size(), 4096), none,
+        [&](const tbb::blocked_range<size_t> &range, Extremes best) {
+            for (size_t i = range.begin(); i < range.end(); ++ i)
+                for (int d = 0; d < directions; ++ d)
+                    if (const std::pair<float, size_t> found{ dirs[d].dot(pts[i]), i }; better(found, best[d]))
+                        best[d] = found;
+            return best;
+        },
+        [&](Extremes a, const Extremes &b) {
+            for (int d = 0; d < directions; ++ d)
+                if (better(b[d], a[d]))
+                    a[d] = b[d];
+            return a;
+        });
+    std::vector<size_t> ids;
+    for (const auto &[value, id] : extremes)
+        ids.push_back(id);
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    std::vector<Vec3f> seeds;
+    for (size_t id : ids)
+        seeds.push_back(pts[id]);
+    const indexed_triangle_set core = its_convex_hull(seeds);
+    if (core.indices.size() < 4)
+        return pts;
+
+    BoundingBoxf3 box;
+    Vec3d         inside = Vec3d::Zero();
+    for (const Vec3f &v : core.vertices) {
+        box.merge(v.cast<double>());
+        inside += v.cast<double>() / double(core.vertices.size());
+    }
+    const double margin = 1e-4 * box.size().maxCoeff();
+    std::vector<std::pair<Vec3d, double>> planes;
+    for (const Vec3i32 &face : core.indices) {
+        const Vec3d a = core.vertices[face(0)].cast<double>();
+        Vec3d       n = (core.vertices[face(1)].cast<double>() - a).cross(core.vertices[face(2)].cast<double>() - a);
+        if (n.norm() < 1e-12)
+            continue;
+        n.normalize();
+        if (n.dot(inside - a) > 0.)
+            n = - n;
+        planes.emplace_back(n, n.dot(a) - margin);
+    }
+    std::vector<char> keep(pts.size());
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, pts.size(), 4096), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t i = range.begin(); i < range.end(); ++ i) {
+            const Vec3d p = pts[i].cast<double>();
+            keep[i] = std::any_of(planes.begin(), planes.end(), [&p](const std::pair<Vec3d, double> &plane) { return plane.first.dot(p) >= plane.second; });
+        }
+    });
+    std::vector<Vec3f> out;
+    for (size_t i = 0; i < pts.size(); ++ i)
+        if (keep[i])
+            out.push_back(pts[i]);
+    return out;
+}
+
+indexed_triangle_set its_convex_hull(const std::vector<Vec3f> &all_pts)
+{
+    const std::vector<Vec3f>  candidates = all_pts.size() > 8192 ? hull_candidates(all_pts) : std::vector<Vec3f>();
+    const std::vector<Vec3f> &pts        = all_pts.size() > 8192 ? candidates : all_pts;
     std::vector<Vec3f>  dst_vertices;
     std::vector<Vec3i32>  dst_facets;
 
@@ -1953,10 +2038,11 @@ std::vector<Vec3i32> its_face_neighbors_par(const indexed_triangle_set &its)
 
 std::vector<Vec3f> its_face_normals(const indexed_triangle_set &its) 
 {
-    std::vector<Vec3f> normals;
-    normals.reserve(its.indices.size());
-    for (stl_triangle_vertex_indices face : its.indices)
-        normals.push_back(its_face_normal(its, face));
+    std::vector<Vec3f> normals(its.indices.size());
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, normals.size(), 8192), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t i = range.begin(); i < range.end(); ++ i)
+            normals[i] = its_face_normal(its, its.indices[i]);
+    });
     return normals;
 }
 
