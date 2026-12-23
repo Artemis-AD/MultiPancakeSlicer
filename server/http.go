@@ -115,9 +115,7 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 		health["workspace_schema"] = schemas.Workspace
 		health["server_revision"] = buildAbout(c).Revision
 		health["max_concurrency"], health["max_queue"] = jobs.cfg.MaxJobs, jobs.cfg.MaxQueue
-		if jobResultStats != nil {
-			health["result_cache"] = jobResultStats(jobs)
-		}
+		health["result_cache"] = jobResultStats(jobs)
 		writeJSON(w, 200, health)
 	})
 	mux.HandleFunc("GET /api/source", s.source)
