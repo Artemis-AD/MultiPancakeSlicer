@@ -1416,6 +1416,7 @@ bool ClearanceRepair::curved_tops_step(GCodeProcessorResult &result)
             }
         std::set<SurfaceKey> ordered_now;
         std::set<SurfaceKey> roads_now;
+        std::set<PrintObject *> reshaped;
         for (const PrintObject *object : m_print.objects()) {
             std::vector<size_t> &ends = m_curved_disc_passes[object];
             const size_t         discs = object->m_nonplanar_repair ? object->m_nonplanar_repair->planar.size() : 0;
@@ -1452,6 +1453,7 @@ bool ClearanceRepair::curved_tops_step(GCodeProcessorResult &result)
                     return;
                 }
             }
+            reshaped.insert(owner);
             if (pass < disc_passes) {
                 int disc_pass = pass;
                 if (curved_tops_mode(owner->config().nonplanar_mode.value)) {
@@ -1528,8 +1530,11 @@ bool ClearanceRepair::curved_tops_step(GCodeProcessorResult &result)
                 }
             }
             hints.refill_tops = true;
+            reshaped.insert(owner);
             if (std::find(m_repick.begin(), m_repick.end(), owner) == m_repick.end()) m_repick.push_back(owner);
         }
+        for (PrintObject *object : m_repick)
+            if (reshaped.count(object) == 0) m_reordered.insert(object);
         m_curved_roads_last = roads_now;
         m_curved_hits_last  = std::move(surface_hits);
         if (m_repick.empty())
@@ -1571,6 +1576,7 @@ bool ClearanceRepair::restore_planar_remainders()
             changed |= object->m_curved_planar_surfaces.insert(surface.stable_id).second;
         if (changed) {
             restored = true;
+            m_reordered.erase(object);
             if (std::find(m_repick.begin(), m_repick.end(), object) == m_repick.end())
                 m_repick.push_back(object);
             const std::string warning = object->model_object()->name +
@@ -1586,7 +1592,9 @@ bool ClearanceRepair::apply()
 {
     if (!m_repick.empty()) {
         for (PrintObject *object : m_repick) {
-            if (curved_tops_mode(object->config().nonplanar_mode.value)) {
+            if (m_reordered.count(object) != 0)
+                m_print.invalidate_step(psGCodeExport);
+            else if (curved_tops_mode(object->config().nonplanar_mode.value)) {
                 auto &surfaces = object->m_nonplanar_surfaces;
                 surfaces.erase(std::remove_if(surfaces.begin(), surfaces.end(), [object](const NonplanarSurface &surface) {
                     return object->m_curved_planar_surfaces.count(surface.stable_id) != 0; }), surfaces.end());
@@ -1608,6 +1616,7 @@ bool ClearanceRepair::apply()
                 object->invalidate_step(posSlice);
         }
         m_repick.clear();
+        m_reordered.clear();
         return true;
     }
     if (m_planned.empty())
