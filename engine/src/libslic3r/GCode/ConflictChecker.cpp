@@ -16,7 +16,6 @@
 #include <cstddef>
 #include <algorithm>
 #include <tbb/parallel_for.h>
-#include <tbb/concurrent_vector.h>
 
 #include <boost/functional/hash.hpp>
 #include <iterator>
@@ -318,23 +317,22 @@ ConflictResultOpt ConflictChecker::find_inter_of_lines_in_diff_objs(PrintObjectP
         bottomZs.push_back(curBottomZ);
     }
 
-    bool                                                          find = false;
-    tbb::concurrent_vector<std::pair<ConflictComputeResult, float>> conflict;
+    std::vector<ConflictComputeOpt> conflicts(layersSlices.size());
+    std::atomic<size_t>             first{ layersSlices.size() };
     tbb::parallel_for(tbb::blocked_range<size_t>(0, layersSlices.size()), [&](tbb::blocked_range<size_t> range) {
-        for (size_t i = range.begin(); i < range.end(); i++) {
-            auto interRes = find_inter_of_lines(lines_near_other_objects(layersSlices[i]));
-            if (interRes.has_value()) {
-                find = true;
-                conflict.emplace_back(interRes.value(), bottomZs[i]);
+        for (size_t i = range.begin(); i < range.end() && i < first; i++) {
+            conflicts[i] = find_inter_of_lines(lines_near_other_objects(layersSlices[i]));
+            if (conflicts[i].has_value()) {
+                for (size_t lowest = first; i < lowest && !first.compare_exchange_weak(lowest, i);) {}
                 break;
             }
         }
     });
 
-    if (find) {
-        const void *ptr1           = conflict[0].first._obj1;
-        const void *ptr2           = conflict[0].first._obj2;
-        float       conflictPrintZ = conflict[0].second;
+    if (first < layersSlices.size()) {
+        const void *ptr1           = conflicts[first]->_obj1;
+        const void *ptr2           = conflicts[first]->_obj2;
+        float       conflictPrintZ = bottomZs[first];
         if (wtdptr.has_value()) {
             const FakeWipeTower *wtdp = wtdptr.value();
             if (ptr1 == wtdp || ptr2 == wtdp) {
