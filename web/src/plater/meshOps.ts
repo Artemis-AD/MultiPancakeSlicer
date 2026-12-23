@@ -49,7 +49,7 @@ const run = async (o: PlateObject, operation: 'repair' | 'simplify', fields: Rec
 
 function replace(before: PlateObject, file: File, geometry: THREE.BufferGeometry, name: string) {
   const o = getState().objects.find((x) => x.id === before.id);
-  if (!o || o.geometry !== before.geometry) throw new Error('Heads up—the model changed while we were working on it. Give it another try!');
+  if (!o || o.geometry !== before.geometry) throw new Error('The model changed while processing. Try again.');
   const c = new THREE.Vector3(...(geometry.userData.sourceCentre as [number, number, number] ?? [0, 0, 0]));
   geometry.computeBoundingBox();
   const next = { ...o, geometry, source: file, simplification: undefined, paint: undefined };

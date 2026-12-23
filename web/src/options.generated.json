@@ -20034,7 +20034,7 @@
     "type": "Int",
     "label": "Duct graze limit",
     "full_label": "",
-    "tooltip": "How many times the cooling duct can lightly brush printed plastic (up to 1 mm past tolerance) before a curved slice calls it a collision. Below that, you just get a warning—anything deeper always stops as a collision. Default: 200.",
+    "tooltip": "How many light duct brushes (up to 1 mm past tolerance) count as a warning instead of a collision; deeper hits always stop the slice. Default: 200.",
     "category": "Quality",
     "sidetext": "",
     "enum_values": [],

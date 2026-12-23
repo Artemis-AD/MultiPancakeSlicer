@@ -157,8 +157,8 @@ function applyProjectProfiles(project: import('../profiles/library-io').ProjectS
   const report: string[] = [];
   if (project.settings && project.printer.library && project.printer.library !== getState().printer) {
     try { selectPrinter(project.printer.library); } catch (e) { report.push(e instanceof Error ? e.message : String(e)); }
-  } else if (project.settings && !project.printer.library) report.push(`You don't have a ${project.printer.variant ?? project.printer.name} in your library yet—add it to pull in this project's printer settings.`);
-  if (project.settings && !project.print.library) report.push(`You don't have a ${project.print.product ?? project.print.name} print profile yet, so we applied its settings to ${getState().process ? 'your current one' : 'no print profile'}.`);
+  } else if (project.settings && !project.printer.library) report.push(`No ${project.printer.variant ?? project.printer.name} in your library — add it to use this project's printer settings.`);
+  if (project.settings && !project.print.library) report.push(`No ${project.print.product ?? project.print.name} print profile — applied to ${getState().process ? 'your current one' : 'no profile'}.`);
   const onPrinter = !!project.printer.library && getState().printer === project.printer.library;
   undoable('Import project settings', () => setState((s) => ({ process: project.print.library || s.process,
     dirty: { machine: onPrinter ? { ...s.dirty.machine, ...project.machine } : s.dirty.machine, process: { ...s.dirty.process, ...project.process } },

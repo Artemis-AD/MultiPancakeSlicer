@@ -108,15 +108,15 @@ func ValidProfileName(name string) error {
 
 func scopeProblem(name string, printers []string) error {
 	if len(printers) > 256 {
-		return fmt.Errorf("Whoa, %s has too many printers! You can only pick up to 256.", name)
+		return fmt.Errorf("%s lists more than 256 printers.", name)
 	}
 	seen := map[string]bool{}
 	for _, id := range printers {
 		if !strings.HasPrefix(id, "profile:") {
-			return fmt.Errorf("Oops! %s lists a printer we don't recognize: %q.", name, id)
+			return fmt.Errorf("%s lists unknown printer %q.", name, id)
 		}
 		if seen[id] {
-			return fmt.Errorf("Oops! %s lists the same printer twice: %s.", name, id)
+			return fmt.Errorf("%s lists printer %s twice.", name, id)
 		}
 		seen[id] = true
 	}

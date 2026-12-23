@@ -78,22 +78,22 @@ type bambuControlRequest struct {
 
 func (c *BambuControls) command(in bambuControlRequest) (map[string]any, error) {
 	if c == nil || in.Value == nil {
-		return nil, errors.New("Oops! Pick a valid printer control and a whole-number value.")
+		return nil, errors.New("Pick a valid control and a whole-number value.")
 	}
 	value := *in.Value
 	switch in.Control {
 	case "chamber":
 		if c.Chamber == nil || value < c.Chamber.Min || value > c.Chamber.Max {
 			if c.Chamber != nil {
-				return nil, fmt.Errorf("Whoa, %d °C is outside your printer's chamber range (%d–%d °C).", value, c.Chamber.Min, c.Chamber.Max)
+				return nil, fmt.Errorf("%d °C is outside the chamber range (%d–%d °C).", value, c.Chamber.Min, c.Chamber.Max)
 			}
-			return nil, errors.New("Hmm, this printer doesn't seem to have a chamber heater we can control.")
+			return nil, errors.New("No controllable chamber heater on this printer.")
 		}
 		return map[string]any{"command": "set_ctt", "ctt_val": value}, nil
 	case "fan":
 		fan, ok := c.Fans[in.Fan]
 		if !ok || value < fan.Min || value > fan.Max || value < 0 || value > 100 {
-			return nil, errors.New("Oops, that fan speed isn't allowed in the current air-duct mode.")
+			return nil, errors.New("That fan speed isn't allowed in the current air-duct mode.")
 		}
 		if fan.Modern {
 			return map[string]any{"command": "set_fan", "fan_index": fan.Index, "speed": value}, nil
@@ -102,7 +102,7 @@ func (c *BambuControls) command(in bambuControlRequest) (map[string]any, error) 
 		gear := (3*step + 1) / 2
 		return map[string]any{"command": "gcode_line", "param": fmt.Sprintf("M106 P%d S%d\n", fan.Index, gear*17)}, nil
 	}
-	return nil, errors.New("Oops, we don't know that printer control!")
+	return nil, errors.New("Unknown printer control.")
 }
 
 func (s *Server) deviceControl(w http.ResponseWriter, r *http.Request) {
@@ -141,7 +141,7 @@ func (s *Server) deviceControl(w http.ResponseWriter, r *http.Request) {
 			} else if value >= 0 && value <= maxTemp {
 				command, err = map[string]any{"command": "gcode_line", "param": fmt.Sprintf("%s S%d\n", gcode, value)}, nil
 			} else {
-				err = fmt.Errorf("Whoa, %d °C is outside your printer's supported range (0–%d °C).", value, maxTemp)
+				err = fmt.Errorf("%d °C is outside the supported range (0–%d °C).", value, maxTemp)
 			}
 		case "speed":
 			if value >= 1 && value <= 4 {

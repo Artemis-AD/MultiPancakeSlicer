@@ -30,7 +30,7 @@ export function reportedUnits(trays: readonly Tray[], nozzles: number, maxUnits:
 export async function pickSlotFilament(printer: string, tray: string, filament: string, units?: FeedUnit[], spool?: boolean) {
   await editSetup(printer, (setup) => {
     const laid = layoutSetup(setup, units, true);
-    if (!laid.slots.some((slot) => slot.tray === tray)) throw new Error('Heads up: this tray isn\'t one of the printer\'s filament slots (AMS HT trays aren\'t supported yet), so a filament can\'t be picked for it.');
+    if (!laid.slots.some((slot) => slot.tray === tray)) throw new Error('This tray isn\'t a supported filament slot (AMS HT isn\'t supported yet).');
     return { ...laid, slots: laid.slots.map((slot) => slot.tray === tray ? { ...slot, filament } : slot) };
   }, units);
   if (spool) await rememberSpool(printer, tray, filament || null);

@@ -1341,10 +1341,13 @@ bool compute_deform_slice(const PrintObject &object, DeformSlice &out, std::stri
                 link_pieces(shell, last);
                 continue;
             }
-            ExPolygons area = sliced.layers()[shell_layer[key][si]]->lslices;
+            const Layer *layer = sliced.layers()[shell_layer[key][si]];
+            ExPolygons   area  = layer->lslices;
             translate(area, sliced.center_offset());
             link_pieces(shell, last, false, &area);
-            link_roads(shell.entities, &area, field->whole_levels() ? 0. : fill_anchor);
+            link_roads(shell.entities, &area, field->whole_levels() ? 0. : fill_anchor, [&, &patch = patch](const Vec2d &xy) {
+                return std::clamp(field->z_at(xy, layer->print_z) + raft, patch.z_min, patch.z_max);
+            });
         }
         patch.kind         = PatchKind::Volume;
         patch.band         = b;

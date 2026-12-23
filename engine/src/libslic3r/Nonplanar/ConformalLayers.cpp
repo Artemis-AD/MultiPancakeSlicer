@@ -984,9 +984,10 @@ size_t layer_order_head_conflicts(const std::vector<FieldRoad> &roads, size_t la
     return conflicts;
 }
 
-void link_roads(ExtrusionEntitiesPtr &roads, const ExPolygons *area, double fill_reach)
+void link_roads(ExtrusionEntitiesPtr &roads, const ExPolygons *area, double fill_reach,
+                const std::function<double(const Vec2d &)> &surface)
 {
-    constexpr double LinkMax = 1.5, LinkWalls = 3.5, LinkRise = 0.3;
+    constexpr double LinkMax = 1.5, LinkWalls = 3.5, LinkRise = 0.3, LinkStep = 0.6, LinkBow = 0.05;
     for (size_t i = 1; i < roads.size(); ++i) {
         auto *prev = static_cast<ExtrusionPathConformal *>(roads[i - 1]);
         auto *next = static_cast<ExtrusionPathConformal *>(roads[i]);
@@ -1007,13 +1008,29 @@ void link_roads(ExtrusionEntitiesPtr &roads, const ExPolygons *area, double fill
             if (!over)
                 continue;
         }
-        next->polyline.points.insert(next->polyline.points.begin(), a);
-        if (!next->bead_height.empty())
-            next->bead_height.insert(next->bead_height.begin(), next->bead_height.front());
-        if (!next->tool_axis.empty())
-            next->tool_axis.insert(next->tool_axis.begin(), next->tool_axis.front());
-        if (!next->bead_width.empty())
-            next->bead_width.insert(next->bead_width.begin(), next->bead_width.front());
+        Points3 link{ a };
+        if (surface) {
+            const int n   = int(std::ceil(d.head<2>().norm() / LinkStep));
+            double    bow = 0.;
+            for (int k = 1; k < n; ++k) {
+                const Vec3d  p = unscale(a) + d * (double(k) / n);
+                const double z = surface(p.head<2>());
+                bow            = std::max(bow, std::abs(z - p.z()));
+                link.push_back(Point3::new_scale(p.x(), p.y(), z));
+            }
+            if (bow < LinkBow)
+                link.resize(1);
+        }
+        next->polyline.points.insert(next->polyline.points.begin(), link.begin(), link.end());
+        const auto extend = [&link](auto &values) {
+            if (!values.empty()) {
+                const auto front = values.front();
+                values.insert(values.begin(), link.size(), front);
+            }
+        };
+        extend(next->bead_height);
+        extend(next->tool_axis);
+        extend(next->bead_width);
     }
 }
 

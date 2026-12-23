@@ -575,7 +575,7 @@ func (c *crealityWS) awaitStart(oldCode int) error {
 }
 
 func crealityStartRefused(code int) error {
-	return &connError{"refused", fmt.Sprintf("Oops! The printer wouldn't start the print (code %d).", code)}
+	return &connError{"refused", fmt.Sprintf("The printer refused to start (code %d).", code)}
 }
 
 func pollCreality(ctx context.Context, p *PrinterConfig, publish func(PrinterStatus), poke chan struct{}, noCFS *bool) error {

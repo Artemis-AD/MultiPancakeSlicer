@@ -41,7 +41,7 @@ export async function syncCrealityFilaments(printer: string) {
   if (!response.ok) throw await responseError(response);
   const { slots } = await response.json() as { slots: CFSSlot[] };
   if (!current()) return;
-  if (!slots.length) return messageDialog('Sync from CFS', 'Nothing loaded in the CFS right now—pop a spool in and try again!');
+  if (!slots.length) return messageDialog('Sync from CFS', 'No spools loaded in the CFS.');
 
   const { id: variant } = variantOf(getState(), printer);
   const { entries } = await catalogList('filaments');
@@ -50,10 +50,10 @@ export async function syncCrealityFilaments(printer: string) {
   const usable = plan.flatMap(({ slot, product }) => product ? [{ slot, product }] : []);
   const summary = plan.map(({ slot, product }) => {
     const material = [slot.name || slot.type || 'Unknown material', slot.colour].filter(Boolean).join(' · ');
-    return `${label(slot)} → Slot ${indexOf(slot) + 1} · ${material}\n${product ?? 'Skipped — no matching preset found for this printer'}`;
+    return `${label(slot)} → Slot ${indexOf(slot) + 1} · ${material}\n${product ?? 'Skipped — no matching preset'}`;
   }).join('\n\n');
   if (!usable.length) return messageDialog('Sync from CFS', summary);
-  const approved = await confirmDialog('Sync from CFS', `${summary}\n\nHeads up: importing will swap in the filament and colour for each slot listed above.`, ['Import filaments', 'Cancel']);
+  const approved = await confirmDialog('Sync from CFS', `${summary}\n\nUpdates the filament and colour for each slot above.`, ['Import filaments', 'Cancel']);
   if (!approved || !current()) return;
 
   const state = getState();

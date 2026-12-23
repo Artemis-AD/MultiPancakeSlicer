@@ -77,7 +77,7 @@ func (c crealityCFS) loadedSlots() []crealityCFSSlot {
 func readCrealityCFS(ctx context.Context, p *PrinterConfig) ([]crealityCFSSlot, error) {
 	failed := func(err error) ([]crealityCFSSlot, error) {
 		if ctx.Err() != nil || os.IsTimeout(err) {
-			return nil, errors.New("Hmm, the printer didn't send its CFS slots in time. Make sure it's on and the CFS is plugged in, then give it another shot!")
+			return nil, errors.New("Timed out waiting for CFS slots.")
 		}
 		return nil, netError(err, "the printer")
 	}

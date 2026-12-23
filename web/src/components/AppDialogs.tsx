@@ -109,7 +109,7 @@ function Preferences() {
         {!desktop && (
           <>
             <h3 className="modal-group">CLI &amp; MCP</h3>
-            <div className="form-row"><span>MCP client config<InfoTip label="MCP client config">{`Hooks up pancakeslicer mcp to ${serverUrl}.\nYou'll find pancakeslicer inside the desktop app and Docker image (docker exec -i CONTAINER pancakeslicer mcp).`}</InfoTip></span>
+            <div className="form-row"><span>MCP client config<InfoTip label="MCP client config">{`Connects to ${serverUrl}. In the desktop app or Docker: docker exec -i CONTAINER pancakeslicer mcp`}</InfoTip></span>
               <span><button type="button" className="btn" onClick={() => void copyMcpConfig()}>{copied ? 'Copied' : 'Copy JSON'}</button></span></div>
           </>
         )}

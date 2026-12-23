@@ -1068,10 +1068,9 @@ std::unique_ptr<LayerField> build_smooth_morph(const PrintObject &object, std::s
     }
     if (limit != nullptr && cap < P.cap - 1e-9) {
         std::ostringstream why;
-        why << std::fixed << std::setprecision(1) << "Smooth morph followed tops up to " << Geometry::rad2deg(std::atan(cap))
-            << " deg (your Max curved top angle is " << object.config().nonplanar_curved_max_angle.value << " deg). With "
-            << (object.has_support() ? "support" : "other objects or copies on the plate")
-            << ", it prints in height bands so the head clears the next band—steeper tops stay flat there.";
+        why << std::fixed << std::setprecision(1) << "Smooth morph capped tops at " << Geometry::rad2deg(std::atan(cap))
+            << " deg (Max curved top angle: " << object.config().nonplanar_curved_max_angle.value << " deg) to clear "
+            << (object.has_support() ? "support" : "other objects or copies") << " between bands.";
         *limit = why.str();
     }
     return morph_field(object, mesh, grid, P, head, inflation, cap);
