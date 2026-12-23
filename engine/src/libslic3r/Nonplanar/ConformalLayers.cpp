@@ -941,9 +941,10 @@ std::string contour_solid_angles(const LayerField &field, const std::vector<ExPo
     std::array<double, 18> votes {};
     constexpr double Step = 2., Eps = 0.25, MinSlope = 0.035;
     std::ostringstream out;
-    for (size_t k = 0; k < domains.size() && k < levels.size(); ++k) {
-        double sxx = 0., sxy = 0., syy = 0., slope = 0.;
-        size_t n = 0;
+    struct Slopes { double sxx = 0., sxy = 0., syy = 0., slope = 0.; size_t n = 0; };
+    std::vector<Slopes> sums(std::min(domains.size(), levels.size()));
+    tbb::parallel_for(size_t(0), sums.size(), [&](size_t k) {
+        auto &[sxx, sxy, syy, slope, n] = sums[k];
         const BoundingBox bb = get_extents(domains[k]);
         if (bb.defined)
             for (double x = unscale<double>(bb.min.x()) + 0.5 * Step; x < unscale<double>(bb.max.x()); x += Step)
@@ -955,6 +956,9 @@ std::string contour_solid_angles(const LayerField &field, const std::vector<ExPo
                     const double gy = (field.z_at(Vec2d(x, y + Eps), levels[k]) - field.z_at(Vec2d(x, y - Eps), levels[k])) / (2. * Eps);
                     sxx += gx * gx, sxy += gx * gy, syy += gy * gy, slope += std::hypot(gx, gy), ++n;
                 }
+    });
+    for (size_t k = 0; k < sums.size(); ++k) {
+        const auto &[sxx, sxy, syy, slope, n] = sums[k];
         double angle = flat_angle + 90. * double(k % 2);
         if (n > 0 && slope / double(n) > MinSlope) {
             const double steepest = 0.5 * std::atan2(2. * sxy, sxx - syy) * 180. / M_PI;
