@@ -439,10 +439,12 @@ public:
     }
     struct PreparedBox { Nonplanar::HeadBox box; bool ring; };
     struct FloorNode { Vec3d min, max; uint32_t first, last, right, lowest; };
+    static constexpr double ReachStep = 0.05;
     struct Reach { double from; Vec2d min, max; };
     struct PreparedHead
     {
         std::vector<Reach>       reach;
+        double                   lowest = Inf;
         std::vector<PreparedBox> boxes;
         std::vector<FloorNode>   nodes;
         std::vector<uint32_t>    order, loose;
@@ -496,11 +498,16 @@ public:
             out.reach[i].min = out.reach[i].min.cwiseMin(out.reach[i - 1].min);
             out.reach[i].max = out.reach[i].max.cwiseMax(out.reach[i - 1].max);
         }
-        for (size_t i = out.reach.size(); i-- > 1;)
-            if (out.reach[i].from == out.reach[i - 1].from) {
-                out.reach[i - 1] = out.reach[i];
-                out.reach.erase(out.reach.begin() + std::ptrdiff_t(i));
+        if (!out.reach.empty()) {
+            out.lowest = out.reach.front().from;
+            const size_t       steps = std::min<size_t>(4096, size_t((out.reach.back().from - out.lowest) / ReachStep) + 2);
+            std::vector<Reach> table;
+            for (size_t k = 0, i = 0; k < steps; ++k) {
+                while (i + 1 < out.reach.size() && (k + 1 == steps || out.reach[i + 1].from <= out.lowest + double(k + 1) * ReachStep + 1e-9)) ++i;
+                table.push_back(out.reach[i]);
             }
+            out.reach = std::move(table);
+        }
         if (!out.order.empty()) build(build, 0, uint32_t(out.order.size()));
         return out;
     }
@@ -508,7 +515,7 @@ public:
     {
         Vec3d               a, b;
         const PreparedHead *head = nullptr;
-        size_t              run = 0, limit = 0;
+        size_t              run = 0, limit = 0, run_start = 0;
         unsigned int        layer = 0;
         bool                extruding = false;
     };
@@ -562,7 +569,8 @@ public:
         return std::get<2>(best) == uint32_t(-1) ? uint32_t(-1) : m_upright[std::get<2>(best)].move;
     }
 private:
-    static constexpr size_t LeafBeads = 4;
+    static constexpr size_t LeafBeads = 4, PatchBeads = 32;
+    static constexpr double Near = 0.5;
     struct Cell { uint32_t begin, end; double top; };
     struct Place { uint32_t cell, at; };
     struct Node { Vec3d min, max, cell_min, cell_max; uint32_t first, last, oldest; };
@@ -643,11 +651,11 @@ private:
         }
         return gap;
     }
-    template<class Near, class Fn> void visit_beads(size_t limit, Near near, Fn fn) const
+    template<class Test, class Fn> void visit_beads(size_t limit, Test near, Fn fn, uint32_t top = 0) const
     {
         std::array<uint32_t, 64> stack;
         size_t depth = 0;
-        if (!m_nodes.empty()) stack[depth++] = 0;
+        if (!m_nodes.empty()) stack[depth++] = top;
         while (depth > 0) {
             const uint32_t at   = stack[--depth];
             const Node    &node = m_nodes[at];
@@ -694,22 +702,60 @@ private:
     }
     size_t laid_before(const Query &q) const
     {
-        if (!q.head->all_nozzle || !q.extruding || q.limit == 0 || m_upright[q.limit - 1].run != q.run) return q.limit;
-        return size_t(std::partition_point(m_upright.begin(), m_upright.begin() + std::ptrdiff_t(q.limit),
-                                           [&](const UprightBead &bead) { return bead.run < q.run; }) - m_upright.begin());
+        return q.head->all_nozzle && q.extruding ? q.run_start : q.limit;
     }
     static bool beyond(const PreparedHead &head, const Vec3d &ab_lo, const Vec3d &ab_hi, const Vec3d &bl, const Vec3d &bh, double best, bool ties,
                        double lift = 0.)
     {
-        const double height = bh.z() - ab_lo.z() - lift + best + 1e-9;
-        const auto   end = std::partition_point(head.reach.begin(), head.reach.end(), [height](const Reach &r) { return r.from < height; });
-        if (end == head.reach.begin()) return true;
-        const Reach &reach = *std::prev(end);
+        const double height = bh.z() - ab_lo.z() - lift + best + 1e-9 - head.lowest;
+        if (!(height > 0.)) return true;
+        const double step  = height / ReachStep;
+        const Reach &reach = step < double(head.reach.size()) ? head.reach[size_t(step)] : head.reach.back();
         const double gap = std::max({ ab_lo.x() + reach.min.x() - bh.x(), bl.x() - (ab_hi.x() + reach.max.x()),
                                       ab_lo.y() + reach.min.y() - bh.y(), bl.y() - (ab_hi.y() + reach.max.y()) });
         return gap > best || (gap == best && !ties);
     }
+    struct Patch { uint64_t serial = 0; const PreparedHead *head = nullptr; Vec3d lo, hi; std::vector<uint32_t> nodes; };
+    const std::vector<uint32_t> &patch_around(const PreparedHead &head, const Vec3d &ab_lo, const Vec3d &ab_hi) const
+    {
+        thread_local std::array<Patch, 4> recent;
+        thread_local size_t               turn = 0;
+        Patch *patch = nullptr;
+        for (Patch &p : recent)
+            if (p.serial == m_serial && p.head == &head) patch = &p;
+        if (patch != nullptr && (ab_lo.array() >= patch->lo.array()).all() && (ab_hi.array() <= patch->hi.array()).all()) return patch->nodes;
+        if (patch == nullptr) patch = &recent[turn++ % recent.size()];
+        const Vec3d margin(1.5, 1.5, 0.25);
+        patch->serial = m_serial; patch->head = &head;
+        patch->lo = ab_lo - margin; patch->hi = ab_hi + margin;
+        patch->nodes.clear();
+        std::array<uint32_t, 64> stack;
+        size_t depth = 0;
+        if (!m_nodes.empty()) stack[depth++] = 0;
+        while (depth > 0) {
+            const uint32_t at   = stack[--depth];
+            const Node    &node = m_nodes[at];
+            if (beyond(head, patch->lo, patch->hi, node.min, node.max, Near, true)) continue;
+            if (node.last - node.first > PatchBeads) {
+                stack[depth++] = uint32_t(right_of(at, node));
+                stack[depth++] = at + 1;
+            } else
+                patch->nodes.push_back(at);
+        }
+        const Vec2d middle = 0.5 * (ab_lo + ab_hi).head<2>();
+        const auto  away   = [&](uint32_t at) { return (0.5 * (m_nodes[at].min + m_nodes[at].max).head<2>() - middle).squaredNorm(); };
+        std::sort(patch->nodes.begin(), patch->nodes.end(), [&](uint32_t x, uint32_t y) { return away(x) < away(y); });
+        return patch->nodes;
+    }
     double nearest(const Query &q, double bound, size_t &best_box, bool &tolerated) const
+    {
+        if (bound > Near && !q.head->infinite) {
+            const size_t none = best_box;
+            if (const double gap = search(q, Near, best_box, tolerated); best_box != none) return gap;
+        }
+        return search(q, bound, best_box, tolerated);
+    }
+    double search(const Query &q, double bound, size_t &best_box, bool &tolerated) const
     {
         const PreparedHead &head = *q.head;
         const Vec3d ab_lo = q.a.cwiseMin(q.b), ab_hi = q.a.cwiseMax(q.b);
@@ -737,9 +783,11 @@ private:
             return (node.min.head<2>() - middle).cwiseMax(middle - node.max.head<2>()).cwiseMax(Vec2d::Zero()).squaredNorm();
         };
         const Vec3d all_lo = ab_lo + head.nodes.front().min, all_hi = ab_hi + head.nodes.front().max;
+        static const std::vector<uint32_t> whole { 0 };
         std::array<uint32_t, 64> stack, parts;
+        for (const uint32_t top : bound <= Near ? patch_around(head, ab_lo, ab_hi) : whole) {
         size_t depth = 0;
-        stack[depth++] = 0;
+        stack[depth++] = top;
         while (depth > 0) {
             const uint32_t at   = stack[--depth];
             const Node    &node = m_nodes[at];
@@ -776,6 +824,7 @@ private:
                     }
                 }
             }
+        }
         }
         return best;
     }
@@ -881,8 +930,15 @@ private:
                     bl.y() < ab_hi.y() + box.max.y() && ab_lo.z() + box.min.z() + lift < bh.z()) return true;
             return !beyond(head, ab_lo, ab_hi, bl, bh, 0., false, lift);
         };
-        visit_beads(laid_before(q), [&](const Node &node) { return meets(node.min, node.max); },
-                    [&](uint32_t id) { if (meets(m_bounds[id].first, m_bounds[id].second)) out.push_back(id); });
+        const size_t limit = laid_before(q);
+        const auto   from  = [&](uint32_t top) {
+            visit_beads(limit, [&](const Node &node) { return meets(node.min, node.max); },
+                        [&](uint32_t id) { if (meets(m_bounds[id].first, m_bounds[id].second)) out.push_back(id); }, top);
+        };
+        if (head.loose.empty())
+            for (const uint32_t top : patch_around(head, ab_lo, ab_hi)) from(top);
+        else
+            from(0);
     }
     void gather_cells(const std::array<int, 3> &lo, const std::array<int, 3> &hi, std::vector<uint32_t> &out) const
     {
@@ -1802,7 +1858,7 @@ ClearanceReport verify_clearance(const GCodeProcessorResult &result, const Clear
         if (const auto &mv = result.moves[i]; !mv.timing_only && mv.type == EMoveType::Extrude && mv.extrusion_role != erCustom && mv.extrusion_role != erNone)
             first_print = std::min(first_print, i), last_print = i;
 
-    struct Checked { uint32_t move, last, beads; uint32_t run : 31, extruding : 1; };
+    struct Checked { uint32_t move, last, beads, run_start; uint32_t run : 31, extruding : 1; };
     std::vector<Checked> checked;
     checked.reserve(result.moves.size());
     bool unknown_pose = false;
@@ -1820,7 +1876,7 @@ ClearanceReport verify_clearance(const GCodeProcessorResult &result, const Clear
             if (!move.clearance_from_unknown && !extruding && move.type != EMoveType::Retract && move.type != EMoveType::Unretract &&
                 (move_tip(result, i, rotary) - move_tip(result, from, rotary)).squaredNorm() == 0. && result.joint(i).rot == result.joint(from).rot) continue;
             if (!extruding) ++run;
-            checked.push_back({ uint32_t(i), uint32_t(from), 0, uint32_t(run), extruding });
+            checked.push_back({ uint32_t(i), uint32_t(from), 0, 0, uint32_t(run), extruding });
         }
     }
 
@@ -2000,7 +2056,7 @@ ClearanceReport verify_clearance(const GCodeProcessorResult &result, const Clear
                     record(machine_gap, component, pose.tip, ClearanceHitClass::Body);
                 } else {
                     const auto sweep_of = [&](const BeadGrid::PreparedHead &prisms) {
-                        return BeadGrid::Query { p0, p1, &prisms, c.run, bead_limit, move.layer_id, extruding };
+                        return BeadGrid::Query { p0, p1, &prisms, c.run, bead_limit, c.run_start, move.layer_id, extruding };
                     };
                     int index = -1;
                     const double body_gap = sweep.columns.swept_clearance(p0, p1, body_boxes, best, &index, sweep.body_hint);
@@ -2157,7 +2213,9 @@ ClearanceReport verify_clearance(const GCodeProcessorResult &result, const Clear
                     step(own, beads, k, &hits[r], &scratch);
         });
     } else {
-        const size_t target = std::max<size_t>(512, checked.size() / size_t(2 * tbb::this_task_arena::max_concurrency()));
+        const size_t threads = size_t(tbb::this_task_arena::max_concurrency());
+        const size_t coarse  = checked.size() / (2 * threads);
+        const size_t target  = coarse > 4096 ? coarse : std::max<size_t>(128, coarse / 4);
         std::vector<size_t> starts { 0 };
         for (size_t k = 1; k < checked.size(); ++k)
             if (!checked[k].extruding && k >= starts.back() + target) starts.push_back(k);
@@ -2210,6 +2268,7 @@ ClearanceReport verify_clearance(const GCodeProcessorResult &result, const Clear
             const uint32_t offset = uint32_t(beads.size());
             for (size_t k = starts[r]; k < starts[r + 1]; ++k) {
                 checked[k].beads += offset;
+                checked[k].run_start = k > 0 && checked[k - 1].run == checked[k].run ? checked[k - 1].run_start : checked[k].beads;
                 const int pieces = bead_pieces(k);
                 for (int piece = 0; piece < pieces; ++piece)
                     beads.deposit_upright(checked[k].move, checked[k].last, checked[k].run, piece, pieces);
@@ -2225,7 +2284,7 @@ ClearanceReport verify_clearance(const GCodeProcessorResult &result, const Clear
                     step(own, beads, k, &hits[r]);
                 }
             }
-        });
+        }, tbb::simple_partitioner());
     }
 
     size_t duct_hits = 0;
