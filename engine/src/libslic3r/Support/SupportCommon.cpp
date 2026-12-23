@@ -96,12 +96,29 @@ Polygons SupportNeighborFootprints::polygons(const PrintObject &object, coordf_t
             continue;
         auto first = std::upper_bound(neighbor.layers.begin(), neighbor.layers.end(), bottom_z + EPSILON,
             [](coordf_t z, const LayerFootprint &layer) { return z < layer.top_z; });
-        Polygons outlines;
-        for (auto layer = first; layer != neighbor.layers.end() && layer->bottom_z < top_z - EPSILON; ++layer)
-            append(outlines, to_polygons(layer->slices));
+        auto last = first;
+        while (last != neighbor.layers.end() && last->bottom_z < top_z - EPSILON)
+            ++last;
+        std::shared_ptr<Outline> outline;
+        if (m_objects.size() > 2) {
+            std::lock_guard<std::mutex> lock(m_outlines_mutex);
+            std::shared_ptr<Outline> &shared = m_outlines[{size_t(&neighbor - m_objects.data()), size_t(first - neighbor.layers.begin()),
+                                                           size_t(last - neighbor.layers.begin()), gap_xy}];
+            if (!shared)
+                shared = std::make_shared<Outline>();
+            outline = shared;
+        } else
+            outline = std::make_shared<Outline>();
+        std::call_once(outline->once, [&]() {
+            Polygons merged;
+            for (auto layer = first; layer != last; ++layer)
+                append(merged, to_polygons(layer->slices));
+            if (!merged.empty())
+                outline->polygons = gap_xy > 0 ? offset(union_ex(merged), gap_xy, jtRound) : union_(merged);
+        });
+        const Polygons &outlines = outline->polygons;
         if (outlines.empty())
             continue;
-        outlines = gap_xy > 0 ? offset(union_ex(outlines), gap_xy, jtRound) : union_(outlines);
         // Copies sharing a support toolpath need clearance at each of its placements.
         for (const Point &shift : owner->shifts)
             for (const Point &other_shift : neighbor.shifts) {
