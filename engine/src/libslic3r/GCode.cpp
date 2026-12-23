@@ -2639,7 +2639,7 @@ static void set_mass_locator(GCodeProcessor &processor, const Print &print)
         size_t object{ 0 }, instance{ 0 }, layer{ 0 }, island{ 0 };
     };
     auto locate = [objects = std::move(objects), footprints = std::move(boxes),
-                   last = std::optional<Hit>()](const Vec3d &point, bool support) mutable -> GCodeProcessor::MassLocation {
+                   last = std::optional<Hit>(), rows = IslandRows()](const Vec3d &point, bool support) mutable -> GCodeProcessor::MassLocation {
         if (support) {
             const Point p(scaled(point.x()), scaled(point.y()));
             int         found  = -1;
@@ -2672,7 +2672,7 @@ static void set_mass_locator(GCodeProcessor &processor, const Print &print)
             const Object &o = objects[last->object];
             if (point.z() <= o.print_zs[last->layer] + z_tolerance &&
                 (last->layer == 0 || point.z() > o.print_zs[last->layer - 1] + z_tolerance) &&
-                o.islands[last->layer].holds(last->island, local(last->object, last->instance), o.crowded[last->instance]))
+                o.islands[last->layer].holds(last->island, local(last->object, last->instance), o.crowded[last->instance], &rows))
                 return location(*last);
         }
         std::optional<Hit> nearest;
@@ -5986,7 +5986,10 @@ std::string GCode::generate_timelapse_gcode(const Print &print, coordf_t print_z
     if (m_config.print_sequence == PrintSequence::ByObject && printed_objects)
         ctx.printed_objects = *printed_objects;
 
-    auto timelapse_pos = skip_pos_pick ? DefaultTimelapsePos : m_timelapse_pos_picker.pick_pos(ctx);
+    const std::string &timelapse_template = print.config().time_lapse_gcode.value;
+    const bool         reads_pos          = timelapse_template.find("timelapse_pos") != std::string::npos ||
+                                            timelapse_template.find("timelapse_safe_pos") != std::string::npos;
+    auto timelapse_pos = skip_pos_pick || !reads_pos ? DefaultTimelapsePos : m_timelapse_pos_picker.pick_pos(ctx);
 
     std::string timelapse_gcode;
     if (!print.config().time_lapse_gcode.value.empty()) {
