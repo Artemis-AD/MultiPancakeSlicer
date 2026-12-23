@@ -180,8 +180,10 @@ public:
                 for (int idx : m_cells[slot(ix, iy)]) f(idx);
     }
     template<typename Z> void sort_cells(Z &&z_of) {
-        for (std::vector<int> &cell : m_cells)
-            std::stable_sort(cell.begin(), cell.end(), [&z_of](int a, int b) { return z_of(a) < z_of(b); });
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, m_cells.size(), 8), [&](const tbb::blocked_range<size_t> &range) {
+            for (size_t i = range.begin(); i < range.end(); ++i)
+                std::stable_sort(m_cells[i].begin(), m_cells[i].end(), [&z_of](int a, int b) { return z_of(a) < z_of(b); });
+        });
     }
     template<typename Z, typename F> void visit_z(double x, double y, double radius, double z_lo, double z_hi, Z &&z_of, F &&f) const {
         const int ix0 = std::max(index(x - radius), m_x0), ix1 = std::min(index(x + radius), m_x0 + m_nx - 1);
@@ -1150,32 +1152,37 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
             for (int v : out) collected_for[size_t(v)] = u;
             const int call = calls++;
             std::vector<int> affected;
-            if (only_changed && !verify_dependents && members[size_t(u)].size() >= 256) {
+            if (only_changed && !verify_dependents) {
+                const BoundingBoxf3 &reached = bound_unit(u);
                 auto query = [&](const Vec2d &lo, const Vec2d &hi, double top) {
-                    if (top < unit_zmin[size_t(u)]) return;
+                    if (top < unit_zmin[size_t(u)] || reached.max.x() < lo.x() - 1e-6 || reached.min.x() > hi.x() + 1e-6 ||
+                        reached.max.y() < lo.y() - 1e-6 || reached.min.y() > hi.y() + 1e-6)
+                        return;
+                    auto affects = [&](int t) {
+                        const Sample &q = all[size_t(t)];
+                        if (affected_by[size_t(t)] != call && q.z < top + 1e-6 && q.x >= lo.x() - 1e-6 && q.x <= hi.x() + 1e-6 &&
+                            q.y >= lo.y() - 1e-6 && q.y <= hi.y() + 1e-6) {
+                            affected_by[size_t(t)] = call;
+                            affected.push_back(t);
+                        }
+                    };
+                    if (members[size_t(u)].size() < 256) {
+                        for (int t : members[size_t(u)]) affects(t);
+                        return;
+                    }
                     grid.visit_cells_in(lo.x() - 1e-6, lo.y() - 1e-6, hi.x() + 1e-6, hi.y() + 1e-6, [&](size_t cell) {
                         const std::vector<CellGroup> &groups = fine_groups[cell];
                         const auto g = std::lower_bound(groups.begin(), groups.end(), u, [](const CellGroup &a, int unit) { return a.unit < unit; });
                         if (g == groups.end() || g->unit != u) return;
-                        for (int k = g->end; k-- > g->begin;) {
-                            const int t = fine_samples[size_t(k)];
-                            const Sample &q = all[size_t(t)];
-                            if (q.z >= top + 1e-6) break;
-                            if (affected_by[size_t(t)] != call && q.x >= lo.x() - 1e-6 && q.x <= hi.x() + 1e-6 &&
-                                q.y >= lo.y() - 1e-6 && q.y <= hi.y() + 1e-6) {
-                                affected_by[size_t(t)] = call;
-                                affected.push_back(t);
-                            }
-                        }
+                        for (int k = g->end; k-- > g->begin && all[size_t(fine_samples[size_t(k)])].z < top + 1e-6;)
+                            affects(fine_samples[size_t(k)]);
                     });
                 };
                 const double grow = max_half_width + model.bead_margin + model.safety_mm + model.sample_step;
                 for (const int picked_unit : picked) {
                     const size_t v = size_t(picked_unit);
                     if (collected_for[v] == u) continue;
-                    BoundingBoxf3 &box = unit_bounds[v];
-                    if (!box.defined)
-                        for (int m : members[v]) box.merge(Vec3d(all[size_t(m)].x, all[size_t(m)].y, all[size_t(m)].z));
+                    const BoundingBoxf3 &box = bound_unit(picked_unit);
                     for (const auto &ring : m_model.ring_list) {
                         const Vec2d pad = Vec2d::Constant(ring.radius + grow);
                         query(box.min.head<2>() - pad, box.max.head<2>() + pad, box.max.z() - ring.bottom + model.safety_mm);
@@ -1188,8 +1195,7 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                 }
                 std::sort(affected.begin(), affected.end());
             }
-            const std::vector<int> &samples = only_changed && !verify_dependents && members[size_t(u)].size() >= 256
-                ? affected : members[size_t(u)];
+            const std::vector<int> &samples = only_changed && !verify_dependents ? affected : members[size_t(u)];
             if (samples.size() < 256 || verify_dependents) {
                 collect_samples(u, &eligible, material_top, samples.data(), samples.data() + samples.size(), out, collected_for, call);
                 return;
