@@ -9,7 +9,7 @@
 #include "Geometry.hpp"
 #include "Line.hpp"
 #include "PerimeterGenerator.hpp"
-#include "Nonplanar/OneShotField.hpp"
+#include "Nonplanar/OneShotState.hpp"
 #include "GCode/ClearanceRepair.hpp"
 #include "Point.hpp"
 #include "Polygon.hpp"

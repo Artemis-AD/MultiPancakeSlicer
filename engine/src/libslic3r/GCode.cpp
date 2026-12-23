@@ -59,7 +59,7 @@
 #include "IMEXHelpers.hpp"
 #include "GCode.hpp"
 #include "Feature/FuzzySkin/FuzzySkin.hpp"
-#include "Nonplanar/OneShotField.hpp"
+#include "Nonplanar/OneShotState.hpp"
 #include <cstdio>
 #include "Exception.hpp"
 #include "LifecycleEvents.hpp"

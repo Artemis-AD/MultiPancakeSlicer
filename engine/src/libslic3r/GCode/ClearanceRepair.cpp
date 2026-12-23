@@ -24,7 +24,11 @@
 #include "libslic3r/Nonplanar/HeadBoxLabel.hpp"
 #include "libslic3r/Nonplanar/HeadEnvelope.hpp"
 #include "libslic3r/Nonplanar/MultiplanarConfirm.hpp"
+#ifdef PANCAKE_ENABLE_RESEARCH_OPTIMIZERS
 #include "libslic3r/Nonplanar/OneShotField.hpp"
+#else
+#include "libslic3r/Nonplanar/OneShotState.hpp"
+#endif
 #include "libslic3r/Nonplanar/Rests.hpp"
 #include "libslic3r/Nonplanar/Wave.hpp"
 #include "libslic3r/Print.hpp"
@@ -744,6 +748,7 @@ bool ClearanceRepair::plan_upright(const GCodeProcessorResult &result, const Cle
     return discs > 0;
 }
 
+#ifdef PANCAKE_ENABLE_RESEARCH_OPTIMIZERS
 bool ClearanceRepair::oneshot_step(GCodeProcessorResult &result)
 {
     for (const PrintObject *object : m_print.m_objects)
@@ -874,6 +879,9 @@ bool ClearanceRepair::oneshot_step(GCodeProcessorResult &result)
     result.clearance        = result.clearance_report.per_move;
     return true;
 }
+#else
+bool ClearanceRepair::oneshot_step(GCodeProcessorResult &) { return false; }
+#endif
 
 namespace {
 std::mutex       morph_refused_mutex;
