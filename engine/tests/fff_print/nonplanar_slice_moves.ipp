@@ -7,6 +7,7 @@
 #include <boost/nowide/fstream.hpp>
 #include <boost/system/error_code.hpp>
 #include <nlohmann/json.hpp>
+#include <oneapi/tbb/parallel_for.h>
 #include <algorithm>
 #include <cstddef>
 #include <cmath>
@@ -43,7 +44,17 @@ private:
     std::vector<char> m_data;
 };
 
-template<class T> void move_le(MoveSink &out, T value)
+struct MoveCursor
+{
+    char *at;
+    void write(const char *bytes, size_t size)
+    {
+        std::memcpy(at, bytes, size);
+        at += size;
+    }
+};
+
+template<class Out, class T> void move_le(Out &out, T value)
 {
     static_assert(std::is_integral_v<T>);
     using U = std::make_unsigned_t<T>;
@@ -52,7 +63,7 @@ template<class T> void move_le(MoveSink &out, T value)
     for (size_t i = 0; i < sizeof(T); ++i) bytes[i] = char(bits >> (8 * i));
     out.write(bytes, sizeof(bytes));
 }
-void move_float(MoveSink &out, float value)
+template<class Out> void move_float(Out &out, float value)
 {
     static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
     uint32_t bits;
@@ -107,7 +118,8 @@ void write_moves(const std::string &path, const GCodeProcessorResult &result, co
         boost::nowide::ofstream file(temporary.string(), std::ios::binary | std::ios::trunc);
         MoveSink out(file);
         out.write("ORCAMV01", 8);
-        for (uint32_t value : {64u, 52u + (extended ? 8u : 0u) + (road_ids ? 4u : 0u), 32u, 16u, 1u, (extended ? 1u : 0u) | (road_ids ? 2u : 0u)}) move_le(out, value);
+        const uint32_t record_size = 52u + (extended ? 8u : 0u) + (road_ids ? 4u : 0u);
+        for (uint32_t value : {64u, record_size, 32u, 16u, 1u, (extended ? 1u : 0u) | (road_ids ? 2u : 0u)}) move_le(out, value);
         move_le(out, uint64_t(result.moves.size()));
         move_le(out, uint32_t(result.move_states.size()));
         move_le(out, uint32_t(layers.size()));
@@ -121,27 +133,36 @@ void write_moves(const std::string &path, const GCodeProcessorResult &result, co
             move_le(out, int8_t(state.nonplanar_band));
             move_le(out, int16_t(state.nonplanar_patch));
         }
-        size_t move_index = 0;
-        for (const auto &move : result.moves) {
-            move_le(out, uint32_t(move.gcode_id));
-            move_le(out, uint8_t(uint8_t(move.type) | (move.internal_only ? 0x80 : 0)));
-            move_le(out, uint8_t(move.extrusion_role));
-            move_le(out, uint8_t(move.extruder_id));
-            move_le(out, uint8_t(move.cp_color_id));
-            for (float value : {move.position.x(), move.position.y(), move.position.z(), move.delta_extruder,
-                    move.feedrate, move.width, move.height, move.mm3_per_mm,
-                    move.time[size_t(PrintEstimatedStatistics::ETimeMode::Normal)]}) move_float(out, value);
-            move_le(out, uint32_t(move.layer_id));
-            move_le(out, uint32_t(move.state));
-            if (extended) {
-                move_float(out, move.actual_feedrate);
-                const auto &clearance = result.clearance_report.per_move;
-                move_float(out, move_index < clearance.size() && std::isfinite(clearance[move_index]) ?
-                    clearance[move_index] : std::numeric_limits<float>::quiet_NaN());
-            }
-            if (road_ids)
-                move_le(out, result.state(move).native_road_id);
-            ++move_index;
+        out.flush();
+        constexpr size_t batch = size_t(1) << 18;
+        std::vector<char> records(std::min(batch, result.moves.size()) * record_size);
+        for (size_t first = 0; first < result.moves.size(); first += batch) {
+            const size_t last = std::min(first + batch, result.moves.size());
+            tbb::parallel_for(tbb::blocked_range<size_t>(first, last, 4096), [&](const tbb::blocked_range<size_t> &range) {
+                MoveCursor cursor{ records.data() + (range.begin() - first) * record_size };
+                for (size_t move_index = range.begin(); move_index < range.end(); ++move_index) {
+                    const auto &move = result.moves[move_index];
+                    move_le(cursor, uint32_t(move.gcode_id));
+                    move_le(cursor, uint8_t(uint8_t(move.type) | (move.internal_only ? 0x80 : 0)));
+                    move_le(cursor, uint8_t(move.extrusion_role));
+                    move_le(cursor, uint8_t(move.extruder_id));
+                    move_le(cursor, uint8_t(move.cp_color_id));
+                    for (float value : {move.position.x(), move.position.y(), move.position.z(), move.delta_extruder,
+                            move.feedrate, move.width, move.height, move.mm3_per_mm,
+                            move.time[size_t(PrintEstimatedStatistics::ETimeMode::Normal)]}) move_float(cursor, value);
+                    move_le(cursor, uint32_t(move.layer_id));
+                    move_le(cursor, uint32_t(move.state));
+                    if (extended) {
+                        move_float(cursor, move.actual_feedrate);
+                        const auto &clearance = result.clearance_report.per_move;
+                        move_float(cursor, move_index < clearance.size() && std::isfinite(clearance[move_index]) ?
+                            clearance[move_index] : std::numeric_limits<float>::quiet_NaN());
+                    }
+                    if (road_ids)
+                        move_le(cursor, result.state(move).native_road_id);
+                }
+            });
+            file.write(records.data(), std::streamsize((last - first) * record_size));
         }
         for (const Layer &layer : layers) {
             move_le(out, layer.id); move_le(out, layer.first); move_float(out, layer.z);

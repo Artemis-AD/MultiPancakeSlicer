@@ -22,6 +22,8 @@
 #include <boost/uuid/detail/sha1.hpp>
 #include <boost/system/error_code.hpp>
 #include <nlohmann/json.hpp>
+#include <oneapi/tbb/parallel_for.h>
+#include <oneapi/tbb/parallel_invoke.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -29,6 +31,7 @@
 #include <cstdint>
 #include <ctime>
 #include <future>
+#include <optional>
 #include <iomanip>
 #include <iterator>
 #include <iostream>
@@ -401,11 +404,35 @@ void slice_json_results(Json &record, const Args &args, const Print &print, cons
                         if (printed.model_instance->id() == instance->id()) index = uint16_t(i);
                 face_owner.insert(face_owner.end(), object->raw_indexed_triangle_set().indices.size(), index);
             }
-    SliceGrid grid(plate_mesh(model), face_owner);
-    grid.deposit(result);
+    std::optional<SliceGrid> plate_grid;
+    Json surface_grid, quality;
+    std::vector<Json> object_quality(print.objects().size() == 1 ? 0 : print.objects().size());
+    tbb::parallel_invoke(
+        [&]() {
+            plate_grid.emplace(plate_mesh(model), face_owner);
+            plate_grid->deposit(result);
+            if (args.surface_grid)
+                surface_grid = plate_grid->coarse(args.surface_grid_max_cells);
+            quality = plate_grid->measure([](const Vec2d &) { return true; });
+        },
+        [&]() {
+            tbb::parallel_for(size_t(0), object_quality.size(), [&](size_t i) {
+                const PrintObject *object = print.objects()[i];
+                const indexed_triangle_set its = object->model_object()->raw_indexed_triangle_set();
+                indexed_triangle_set object_mesh;
+                for (const auto &instance : object->instances()) {
+                    indexed_triangle_set copy = its;
+                    its_transform(copy, instance.model_instance->get_matrix(), true);
+                    its_merge(object_mesh, copy);
+                }
+                SliceGrid object_grid(object_mesh);
+                object_grid.deposit(result);
+                object_quality[i] = object_grid.measure([](const Vec2d &) { return true; });
+            });
+        });
+    const SliceGrid &grid = *plate_grid;
     if (args.surface_grid)
-        record["surface_grid"] = grid.coarse(args.surface_grid_max_cells);
-    const Json quality = grid.measure([](const Vec2d &) { return true; });
+        record["surface_grid"] = std::move(surface_grid);
     totals["whole_top_rms_mm"] = quality["rms_vs_mesh_mm"];
     totals["coverage"] = quality["coverage"];
     totals["gap_cells"] = quality["gap_cells"];
@@ -480,20 +507,7 @@ void slice_json_results(Json &record, const Args &args, const Print &print, cons
         tool["nonplanar_top_patches"] = top;
         tool["nonplanar_bands"] = bands;
         tool["nonplanar_top_footprint_mm2"] = text_number(footprint);
-        if (print.objects().size() == 1) {
-            entry["totals"] = quality;
-        } else {
-            const indexed_triangle_set its = object->model_object()->raw_indexed_triangle_set();
-            indexed_triangle_set object_mesh;
-            for (const auto &instance : object->instances()) {
-                indexed_triangle_set copy = its;
-                its_transform(copy, instance.model_instance->get_matrix(), true);
-                its_merge(object_mesh, copy);
-            }
-            SliceGrid object_grid(object_mesh);
-            object_grid.deposit(result);
-            entry["totals"] = object_grid.measure([](const Vec2d &) { return true; });
-        }
+        entry["totals"] = object_quality.empty() ? quality : std::move(object_quality[object_id]);
         record["objects"].push_back(std::move(entry));
         ++object_id;
     }
