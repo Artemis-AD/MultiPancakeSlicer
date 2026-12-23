@@ -18,6 +18,9 @@
 #include <algorithm>
 #include <numeric>
 #include <cmath>
+#if defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 #ifdef USINGZ
 namespace Clipper2Lib_Z {
@@ -276,6 +279,16 @@ namespace Clipper2Lib {
   static const PointD InvalidPointD = PointD(
     (std::numeric_limits<double>::max)(),
     (std::numeric_limits<double>::max)());
+
+  template<typename T = int64_t>
+  inline T RoundNearest(double value)
+  {
+#if defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)
+    return static_cast<T>(_mm_cvtsd_si64(_mm_set_sd(value)));
+#else
+    return static_cast<T>(std::nearbyint(value));
+#endif
+  }
 
   template<typename T>
   static inline Point<T> MidPoint(const Point<T>& p1, const Point<T>& p2)
@@ -927,8 +940,8 @@ namespace Clipper2Lib {
       double hitx = ((ln1dx * ln1c) - (ln2dx * ln0c)) / det;
       double hity = ((ln2dy * ln0c) - (ln1dy * ln1c)) / det;
 
-      ip.x = originx + (T)nearbyint(hitx);
-      ip.y = originy + (T)nearbyint(hity);
+      ip.x = originx + RoundNearest<T>(hitx);
+      ip.y = originy + RoundNearest<T>(hity);
     }
     else
     {
@@ -1063,8 +1076,8 @@ namespace Clipper2Lib {
     if (q < 0) q = 0; else if (q > 1) q = 1;
     if constexpr (std::is_integral_v<T>)
       return Point<T>(
-        seg1.x + static_cast<T>(nearbyint(q * dx)),
-        seg1.y + static_cast<T>(nearbyint(q * dy)));
+        seg1.x + RoundNearest<T>(q * dx),
+        seg1.y + RoundNearest<T>(q * dy));
     else
       return Point<T>(
         seg1.x + static_cast<T>(q * dx),
