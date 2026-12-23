@@ -786,45 +786,45 @@ private:
         static const std::vector<uint32_t> whole { 0 };
         std::array<uint32_t, 64> stack, parts;
         for (const uint32_t top : bound <= Near ? patch_around(head, ab_lo, ab_hi) : whole) {
-        size_t depth = 0;
-        stack[depth++] = top;
-        while (depth > 0) {
-            const uint32_t at   = stack[--depth];
-            const Node    &node = m_nodes[at];
-            if (node.oldest >= limit) continue;
-            if (const double gap = gap_to(all_lo, all_hi, node); gap == Inf || worse(gap, 0)) continue;
-            if (beyond(head, ab_lo, ab_hi, node.min, node.max, best, found)) continue;
-            if (node.last - node.first > LeafBeads) {
-                const uint32_t left = at + 1, right = uint32_t(right_of(at, node));
-                const double   dl = away(m_nodes[left]), dr = away(m_nodes[right]);
-                const bool     left_first = dl < dr || (dl == dr && m_nodes[left].max.z() >= m_nodes[right].max.z());
-                stack[depth++] = left_first ? right : left;
-                stack[depth++] = left_first ? left : right;
-                continue;
-            }
-            for (uint32_t i = node.first; i < node.last; ++i) {
-                const uint32_t id = m_order[i];
-                if (id >= limit || beyond(head, ab_lo, ab_hi, m_bounds[id].first, m_bounds[id].second, best, found)) continue;
-                const Node bead = bounds_of(id);
-                size_t     open = 0;
-                parts[open++] = 0;
-                while (open > 0) {
-                    const uint32_t   index = parts[--open];
-                    const FloorNode &part  = head.nodes[index];
-                    if (const double gap = gap_to(ab_lo + part.min, ab_hi + part.max, bead); gap == Inf || worse(gap, part.lowest)) continue;
-                    if (part.last - part.first > 4) {
-                        parts[open++] = part.right;
-                        parts[open++] = index + 1;
-                        continue;
-                    }
-                    for (uint32_t n = part.first; n < part.last; ++n) {
-                        const uint32_t            index_of = head.order[n];
-                        const Nonplanar::HeadBox &box      = head.boxes[index_of].box;
-                        if (const double gap = gap_to(ab_lo + box.min, ab_hi + box.max, bead); gap < Inf && !worse(gap, index_of)) offer(index_of, id);
+            size_t depth = 0;
+            stack[depth++] = top;
+            while (depth > 0) {
+                const uint32_t at   = stack[--depth];
+                const Node    &node = m_nodes[at];
+                if (node.oldest >= limit) continue;
+                if (const double gap = gap_to(all_lo, all_hi, node); gap == Inf || worse(gap, 0)) continue;
+                if (beyond(head, ab_lo, ab_hi, node.min, node.max, best, found)) continue;
+                if (node.last - node.first > LeafBeads) {
+                    const uint32_t left = at + 1, right = uint32_t(right_of(at, node));
+                    const double   dl = away(m_nodes[left]), dr = away(m_nodes[right]);
+                    const bool     left_first = dl < dr || (dl == dr && m_nodes[left].max.z() >= m_nodes[right].max.z());
+                    stack[depth++] = left_first ? right : left;
+                    stack[depth++] = left_first ? left : right;
+                    continue;
+                }
+                for (uint32_t i = node.first; i < node.last; ++i) {
+                    const uint32_t id = m_order[i];
+                    if (id >= limit || beyond(head, ab_lo, ab_hi, m_bounds[id].first, m_bounds[id].second, best, found)) continue;
+                    const Node bead = bounds_of(id);
+                    size_t     open = 0;
+                    parts[open++] = 0;
+                    while (open > 0) {
+                        const uint32_t   index = parts[--open];
+                        const FloorNode &part  = head.nodes[index];
+                        if (const double gap = gap_to(ab_lo + part.min, ab_hi + part.max, bead); gap == Inf || worse(gap, part.lowest)) continue;
+                        if (part.last - part.first > 4) {
+                            parts[open++] = part.right;
+                            parts[open++] = index + 1;
+                            continue;
+                        }
+                        for (uint32_t n = part.first; n < part.last; ++n) {
+                            const uint32_t            index_of = head.order[n];
+                            const Nonplanar::HeadBox &box      = head.boxes[index_of].box;
+                            if (const double gap = gap_to(ab_lo + box.min, ab_hi + box.max, bead); gap < Inf && !worse(gap, index_of)) offer(index_of, id);
+                        }
                     }
                 }
             }
-        }
         }
         return best;
     }

@@ -1,4 +1,5 @@
 #include "Layer.hpp"
+#include "Nonplanar/ClipMemo.hpp"
 #include "ClipperUtils.hpp"
 #include "Polygon.hpp"
 #include "Point.hpp"
@@ -444,7 +445,12 @@ LayerRegion::remove_nonplanar_slices(SurfaceCollection topNonplanar) {
         (s.is_nonplanar() ? kept_nonplanar : planar).push_back(s);
 
     this->slices.clear();
-    this->slices.append(diff_ex(union_ex(planar), to_polygons(topNonplanar.surfaces), ApplySafetyOffset::No), stInternal);
+    ClipKey key;
+    key.add(planar);
+    key.add(topNonplanar.surfaces);
+    this->slices.append(remembered_clip(key, [&] {
+        return diff_ex(union_ex(planar), to_polygons(topNonplanar.surfaces), ApplySafetyOffset::No);
+    }), stInternal);
     this->slices.append(std::move(kept_nonplanar));
 }
 

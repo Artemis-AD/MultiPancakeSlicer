@@ -1261,64 +1261,64 @@ FieldOrder band_order_roads(std::vector<FieldRoad> &roads, size_t layers, double
         parts.push_back({ key.second, &entities });
     }
     tbb::parallel_for(tbb::blocked_range<size_t>(0, parts.size(), 1), [&](const tbb::blocked_range<size_t> &range) {
-    for (size_t g = range.begin(); g < range.end(); ++g) {
-        std::array<ExtrusionEntitiesPtr, 4> &sets = parts[g].sets;
-        for (ExtrusionEntity *e : *parts[g].entities)
-            sets[e->role() == erExternalPerimeter ? 0 : is_perimeter(e->role()) ? 1 : is_solid_infill(e->role()) ? 2 : 3].push_back(e);
-        for (const ExtrusionEntitiesPtr &set : sets)
-            for (const ExtrusionEntity *e : set)
-                parts[g].z.push_back(mean_z(e));
-        if (std::count_if(sets.begin(), sets.end(), [](const ExtrusionEntitiesPtr &p) { return !p.empty(); }) > 1) {
-            constexpr double Reach = 0.55, Rise = 0.03;
-            const auto key = [](double x, double y) { return (int64_t(std::floor(x / Reach)) << 32) ^ (int64_t(std::floor(y / Reach)) & 0xffffffff); };
-            std::array<std::unordered_map<int64_t, std::vector<Vec3d>>, 4> pts;
-            for (size_t si = 0; si < 4; ++si)
-                for (const ExtrusionEntity *e : sets[si]) {
-                    const auto &pl = static_cast<const ExtrusionPathConformal *>(e)->polyline.points;
-                    for (size_t i = 1; i < pl.size(); ++i) {
-                        const Vec3d a = unscale(pl[i - 1]), b = unscale(pl[i]);
-                        const int   m = std::max(1, int(std::ceil((b - a).head<2>().norm() / 0.25)));
-                        for (int j = 0; j <= m; ++j) {
-                            const Vec3d q = a + (b - a) * (double(j) / m);
-                            pts[si][key(q.x(), q.y())].push_back(q);
+        for (size_t g = range.begin(); g < range.end(); ++g) {
+            std::array<ExtrusionEntitiesPtr, 4> &sets = parts[g].sets;
+            for (ExtrusionEntity *e : *parts[g].entities)
+                sets[e->role() == erExternalPerimeter ? 0 : is_perimeter(e->role()) ? 1 : is_solid_infill(e->role()) ? 2 : 3].push_back(e);
+            for (const ExtrusionEntitiesPtr &set : sets)
+                for (const ExtrusionEntity *e : set)
+                    parts[g].z.push_back(mean_z(e));
+            if (std::count_if(sets.begin(), sets.end(), [](const ExtrusionEntitiesPtr &p) { return !p.empty(); }) > 1) {
+                constexpr double Reach = 0.55, Rise = 0.03;
+                const auto key = [](double x, double y) { return (int64_t(std::floor(x / Reach)) << 32) ^ (int64_t(std::floor(y / Reach)) & 0xffffffff); };
+                std::array<std::unordered_map<int64_t, std::vector<Vec3d>>, 4> pts;
+                for (size_t si = 0; si < 4; ++si)
+                    for (const ExtrusionEntity *e : sets[si]) {
+                        const auto &pl = static_cast<const ExtrusionPathConformal *>(e)->polyline.points;
+                        for (size_t i = 1; i < pl.size(); ++i) {
+                            const Vec3d a = unscale(pl[i - 1]), b = unscale(pl[i]);
+                            const int   m = std::max(1, int(std::ceil((b - a).head<2>().norm() / 0.25)));
+                            for (int j = 0; j <= m; ++j) {
+                                const Vec3d q = a + (b - a) * (double(j) / m);
+                                pts[si][key(q.x(), q.y())].push_back(q);
+                            }
                         }
                     }
-                }
-            const auto conflicts = [&](size_t a, size_t b) {
-                size_t n = 0;
-                for (const auto &[k, list] : pts[b])
-                    for (const Vec3d &q : list) {
-                        bool hit = false;
-                        for (int dx = -1; dx <= 1 && !hit; ++dx)
-                            for (int dy = -1; dy <= 1 && !hit; ++dy)
-                                if (auto it = pts[a].find(key(q.x() + dx * Reach, q.y() + dy * Reach)); it != pts[a].end())
-                                    for (const Vec3d &p : it->second)
-                                        if ((p - q).head<2>().squaredNorm() < Reach * Reach && p.z() > q.z() + Rise) {
-                                            hit = true;
-                                            break;
-                                        }
-                        n += hit;
-                    }
-                return n;
-            };
-            std::array<std::array<size_t, 4>, 4> c {};
-            for (size_t x = 0; x < 4; ++x)
-                for (size_t y = 0; y < 4; ++y)
-                    if (x != y && !sets[x].empty() && !sets[y].empty())
-                        c[x][y] = conflicts(x, y);
-            std::array<size_t, 4> perm { 0, 1, 2, 3 }, best_perm = perm;
-            size_t best = std::numeric_limits<size_t>::max();
-            do {
-                size_t n = 0;
+                const auto conflicts = [&](size_t a, size_t b) {
+                    size_t n = 0;
+                    for (const auto &[k, list] : pts[b])
+                        for (const Vec3d &q : list) {
+                            bool hit = false;
+                            for (int dx = -1; dx <= 1 && !hit; ++dx)
+                                for (int dy = -1; dy <= 1 && !hit; ++dy)
+                                    if (auto it = pts[a].find(key(q.x() + dx * Reach, q.y() + dy * Reach)); it != pts[a].end())
+                                        for (const Vec3d &p : it->second)
+                                            if ((p - q).head<2>().squaredNorm() < Reach * Reach && p.z() > q.z() + Rise) {
+                                                hit = true;
+                                                break;
+                                            }
+                            n += hit;
+                        }
+                    return n;
+                };
+                std::array<std::array<size_t, 4>, 4> c {};
                 for (size_t x = 0; x < 4; ++x)
-                    for (size_t y = x + 1; y < 4; ++y)
-                        n += c[perm[x]][perm[y]];
-                if (n < best)
-                    best = n, best_perm = perm;
-            } while (std::next_permutation(perm.begin(), perm.end()));
-            parts[g].chosen = best_perm;
+                    for (size_t y = 0; y < 4; ++y)
+                        if (x != y && !sets[x].empty() && !sets[y].empty())
+                            c[x][y] = conflicts(x, y);
+                std::array<size_t, 4> perm { 0, 1, 2, 3 }, best_perm = perm;
+                size_t best = std::numeric_limits<size_t>::max();
+                do {
+                    size_t n = 0;
+                    for (size_t x = 0; x < 4; ++x)
+                        for (size_t y = x + 1; y < 4; ++y)
+                            n += c[perm[x]][perm[y]];
+                    if (n < best)
+                        best = n, best_perm = perm;
+                } while (std::next_permutation(perm.begin(), perm.end()));
+                parts[g].chosen = best_perm;
+            }
         }
-    }
     });
     out.groups.resize(parts.size());
     for (size_t g = 0; g < parts.size(); ++g) {
@@ -1372,27 +1372,27 @@ FieldOrder band_order_roads(std::vector<FieldRoad> &roads, size_t layers, double
         }
     }
     tbb::parallel_for(tbb::blocked_range<size_t>(0, parts.size(), 1), [&](const tbb::blocked_range<size_t> &range) {
-    for (size_t g = range.begin(); g < range.end(); ++g) {
-        ExtrusionEntityCollection &group = out.groups[g];
-        for (const auto &[h, s] : before) {
-            auto &v = group.entities;
-            const auto road_is = [&](size_t r) { return [&road_of, r](const ExtrusionEntity *e) { auto it = road_of.find(e); return it != road_of.end() && it->second == r; }; };
-            const auto first_s = std::find_if(v.begin(), v.end(), road_is(s));
-            if (first_s == v.end())
-                continue;
-            ExtrusionEntitiesPtr moved;
-            std::copy_if(first_s, v.end(), std::back_inserter(moved), road_is(h));
-            if (moved.empty())
-                continue;
-            v.erase(std::remove_if(first_s, v.end(), road_is(h)), v.end());
-            v.insert(std::find_if(v.begin(), v.end(), road_is(s)), moved.begin(), moved.end());
+        for (size_t g = range.begin(); g < range.end(); ++g) {
+            ExtrusionEntityCollection &group = out.groups[g];
+            for (const auto &[h, s] : before) {
+                auto &v = group.entities;
+                const auto road_is = [&](size_t r) { return [&road_of, r](const ExtrusionEntity *e) { auto it = road_of.find(e); return it != road_of.end() && it->second == r; }; };
+                const auto first_s = std::find_if(v.begin(), v.end(), road_is(s));
+                if (first_s == v.end())
+                    continue;
+                ExtrusionEntitiesPtr moved;
+                std::copy_if(first_s, v.end(), std::back_inserter(moved), road_is(h));
+                if (moved.empty())
+                    continue;
+                v.erase(std::remove_if(first_s, v.end(), road_is(h)), v.end());
+                v.insert(std::find_if(v.begin(), v.end(), road_is(s)), moved.begin(), moved.end());
+            }
+            constexpr double SimplifyTolerance = 0.01;
+            for (ExtrusionEntity *e : group.entities)
+                static_cast<ExtrusionPathConformal *>(e)->simplify(SimplifyTolerance);
+            const size_t layer = parts[g].layer;
+            link_roads(group.entities, domains != nullptr && layer < domains->size() ? &(*domains)[layer] : nullptr);
         }
-        constexpr double SimplifyTolerance = 0.01;
-        for (ExtrusionEntity *e : group.entities)
-            static_cast<ExtrusionPathConformal *>(e)->simplify(SimplifyTolerance);
-        const size_t layer = parts[g].layer;
-        link_roads(group.entities, domains != nullptr && layer < domains->size() ? &(*domains)[layer] : nullptr);
-    }
     });
     if (stats) {
         stats->band      = band;
