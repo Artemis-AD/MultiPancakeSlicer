@@ -1,6 +1,5 @@
 export const MAGIC = 'ORCAMV01';
 export const TRANSFER_MAGIC = 'ORCAMT02';
-export const PLANES_MAGIC = 'ORCAMT01';
 export const TRANSFER_FORM = 'mt2';
 
 export const CHUNK = 16384;
@@ -66,7 +65,7 @@ export interface Header {
   layerStride: number;
   metaBytes: number;
   block: number;
-  transfer: 0 | 1 | 2;
+  transfer: boolean;
   extended: boolean;
   oriented?: boolean;
   tableRotary?: boolean;
@@ -118,7 +117,7 @@ export interface LayerRec {
 export function readHeader(dv: DataView): Header {
   let magic = '';
   for (let i = 0; i < 8; ++i) magic += String.fromCharCode(dv.getUint8(i));
-  if (magic !== MAGIC && magic !== TRANSFER_MAGIC && magic !== PLANES_MAGIC) throw new Error(`invalid toolpath stream header (${JSON.stringify(magic)})`);
+  if (magic !== MAGIC && magic !== TRANSFER_MAGIC) throw new Error(`invalid toolpath stream header (${JSON.stringify(magic)})`);
   if (dv.getUint32(24, true) !== 1) throw new Error(`unrecognized measurement units (${dv.getUint32(24, true)})`);
   const u64 = (o: number) => {
     const v = dv.getBigUint64(o, true);
@@ -135,7 +134,7 @@ export function readHeader(dv: DataView): Header {
     layerCount: dv.getUint32(44, true),
     metaBytes: u64(48),
     block: magic === MAGIC ? 0 : u64(56),
-    transfer: magic === TRANSFER_MAGIC ? 2 : magic === PLANES_MAGIC ? 1 : 0,
+    transfer: magic === TRANSFER_MAGIC,
     extended: (dv.getUint32(28, true) & 1) !== 0,
     oriented: (dv.getUint32(28, true) & 0x10000) !== 0,
     tableRotary: (dv.getUint32(28, true) & 0x20000) !== 0,
