@@ -3377,11 +3377,17 @@ void PrintObject::apply_wave_overhang_floor_layer_authority()
                         covered = union_(covered);
 
                     const Polygons &shadow = layer->wave_overhang_shadow_polygons;
+                    BoundingBox shadow_box = get_extents(shadow);
+                    shadow_box.offset(SCALED_EPSILON + ClipperSafetyOffset * 4);
                     LayerRegion *layerm = layer->m_regions[region_id];
                     Surfaces &surfs = layerm->fill_surfaces.surfaces;
                     Surfaces new_surfaces;
                     new_surfaces.reserve(surfs.size() + 6);
                     for (Surface &s : surfs) {
+                        if (! get_extents(s.expolygon).overlap(shadow_box)) {
+                            new_surfaces.push_back(std::move(s));
+                            continue;
+                        }
                         Polygons   p       = to_polygons(s);
                         ExPolygons inside  = intersection_ex(p, shadow, ApplySafetyOffset::Yes);
                         if (inside.empty()) {

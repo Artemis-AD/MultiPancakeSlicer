@@ -182,11 +182,39 @@ struct NarrowSplitCandidate {
     Polygon slit;
 };
 
-ClosestBoundaryPair find_closest_boundary_pair(const ExPolygon &a, const ExPolygon &b, const ExPolygon &container)
+double box_distance_sq(const Point &p, const Point &min, const Point &max)
+{
+    const double dx = double(std::max<coord_t>({ coord_t(0), min.x() - 2 - p.x(), p.x() - max.x() - 2 }));
+    const double dy = double(std::max<coord_t>({ coord_t(0), min.y() - 2 - p.y(), p.y() - max.y() - 2 }));
+    return dx * dx + dy * dy;
+}
+
+bool any_segment_within(const Points &ring, const Point &p, double limit_sq)
+{
+    if (ring.empty())
+        return false;
+    const Point *prev = &ring.back();
+    for (const Point &pt : ring) {
+        if (box_distance_sq(p, prev->cwiseMin(pt), prev->cwiseMax(pt)) <= limit_sq)
+            return true;
+        prev = &pt;
+    }
+    return false;
+}
+
+ClosestBoundaryPair find_closest_boundary_pair(const ExPolygon &a, const ExPolygon &b, const ExPolygon &container, double max_distance_sq)
 {
     ClosestBoundaryPair best;
+    const BoundingBox box_a = get_extents(a), box_b = get_extents(b);
 
     auto try_pair = [&](const Point &src, const ExPolygon &other, bool src_is_a) {
+        const BoundingBox &box = src_is_a ? box_b : box_a;
+        const double limit_sq = std::min(best.distance_sq, max_distance_sq);
+        if (box_distance_sq(src, box.min, box.max) > limit_sq ||
+            (! any_segment_within(other.contour.points, src, limit_sq) &&
+             std::none_of(other.holes.begin(), other.holes.end(), [&](const Polygon &hole) { return any_segment_within(hole.points, src, limit_sq); })))
+            return;
+
         Point projected = other.point_projection(src);
         const double distance_sq = (projected - src).cast<double>().squaredNorm();
         if (distance_sq >= best.distance_sq)
@@ -310,7 +338,7 @@ Polygons generate_narrow_split_slits(const ExPolygon &wave_cover, coord_t wave_s
         if (component_count_changed) {
             for (size_t i = 0; i < inset_components.size(); ++i) {
                 for (size_t j = i + 1; j < inset_components.size(); ++j) {
-                    ClosestBoundaryPair pair = find_closest_boundary_pair(inset_components[i], inset_components[j], wave_cover);
+                    ClosestBoundaryPair pair = find_closest_boundary_pair(inset_components[i], inset_components[j], wave_cover, max_gap_sq);
                     append_candidate(pair);
                 }
             }
@@ -323,12 +351,12 @@ Polygons generate_narrow_split_slits(const ExPolygon &wave_cover, coord_t wave_s
             for (size_t hole_idx = 0; hole_idx < wave_cover.holes.size(); ++hole_idx) {
                 ExPolygon hole_boundary;
                 hole_boundary.contour = wave_cover.holes[hole_idx];
-                append_candidate(find_closest_boundary_pair(outer_boundary, hole_boundary, wave_cover));
+                append_candidate(find_closest_boundary_pair(outer_boundary, hole_boundary, wave_cover, max_gap_sq));
 
                 for (size_t other_hole_idx = hole_idx + 1; other_hole_idx < wave_cover.holes.size(); ++other_hole_idx) {
                     ExPolygon other_hole_boundary;
                     other_hole_boundary.contour = wave_cover.holes[other_hole_idx];
-                    append_candidate(find_closest_boundary_pair(hole_boundary, other_hole_boundary, wave_cover));
+                    append_candidate(find_closest_boundary_pair(hole_boundary, other_hole_boundary, wave_cover, max_gap_sq));
                 }
             }
         }
