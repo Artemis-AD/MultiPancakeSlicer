@@ -22,7 +22,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
-#include <deque>
 #include <limits>
 #include <array>
 #include <list>
@@ -191,16 +190,17 @@ void nearest_source(const std::vector<char> &source, size_t nx, size_t ny, doubl
     };
     nearest.assign(nx * ny, size_t(-1));
     dist.assign(nx * ny, std::numeric_limits<double>::infinity());
-    std::deque<size_t> queue;
+    std::vector<uint32_t> queue;
+    queue.reserve(nx * ny);
     for (size_t k = 0; k < nx * ny; ++k)
         if (source[k])
-            nearest[k] = k, dist[k] = 0., queue.push_back(k);
-    while (!queue.empty()) {
-        const size_t k = queue.front();
-        queue.pop_front();
-        const long i = long(k / ny), j = long(k % ny);
+            nearest[k] = k, dist[k] = 0., queue.push_back(uint32_t(k));
+    const uint32_t row = uint32_t(ny);
+    for (size_t next = 0; next < queue.size(); ++next) {
+        const uint32_t k = queue[next];
+        const long i = long(k / row), j = long(k % row);
         const size_t s = nearest[k];
-        const long   si = long(s / ny), sj = long(s % ny);
+        const long   si = long(uint32_t(s) / row), sj = long(uint32_t(s) % row);
         for (long di = -1; di <= 1; ++di)
             for (long dj = -1; dj <= 1; ++dj) {
                 const long ii = i + di, jj = j + dj;
@@ -210,7 +210,7 @@ void nearest_source(const std::vector<char> &source, size_t nx, size_t ny, doubl
                 const double dd = g * steps(ii - si, jj - sj);
                 if (dd + 1e-9 < dist[q]) {
                     dist[q] = dd, nearest[q] = s;
-                    queue.push_back(q);
+                    queue.push_back(uint32_t(q));
                 }
             }
     }
@@ -636,18 +636,19 @@ std::shared_ptr<const ConformalLayerField> build_conformal_layer_field(const ind
                     sum[k] = own ? F->m_cols[k].*field : 0., wsum[k] = own ? 1. : 0.;
                 }
             for (int axis = 0; axis < 2; ++axis) {
-                for (long i = i0; i <= i1; ++i)
-                    for (long j = j0; j <= j1; ++j) {
-                        double a = 0., b = 0.;
-                        for (long d = -r; d <= r; ++d) {
-                            const long ii = i + (axis == 0 ? d : 0), jj = j + (axis == 1 ? d : 0);
-                            if (ii < i0 || jj < j0 || ii > i1 || jj > j1)
-                                continue;
-                            const size_t q = size_t(ii) * ny + size_t(jj);
-                            a += w[size_t(d + r)] * sum[q], b += w[size_t(d + r)] * wsum[q];
+                tbb::parallel_for(tbb::blocked_range<long>(i0, i1 + 1, 8), [&](const tbb::blocked_range<long> &range) {
+                    for (long i = range.begin(); i < range.end(); ++i)
+                        for (long j = j0; j <= j1; ++j) {
+                            const long at = axis == 0 ? i : j, from = std::max(-r, (axis == 0 ? i0 : j0) - at), to = std::min(r, (axis == 0 ? i1 : j1) - at);
+                            const size_t k = size_t(i) * ny + size_t(j), stride = axis == 0 ? ny : 1;
+                            double a = 0., b = 0.;
+                            for (long d = from; d <= to; ++d) {
+                                const size_t q = k + size_t(d * long(stride));
+                                a += w[size_t(d + r)] * sum[q], b += w[size_t(d + r)] * wsum[q];
+                            }
+                            tmp[k] = a, wtmp[k] = b;
                         }
-                        tmp[size_t(i) * ny + size_t(j)] = a, wtmp[size_t(i) * ny + size_t(j)] = b;
-                    }
+                });
                 for (long i = i0; i <= i1; ++i)
                     for (long j = j0; j <= j1; ++j) {
                         const size_t k = size_t(i) * ny + size_t(j);
@@ -733,23 +734,32 @@ std::shared_ptr<const ConformalLayerField> build_conformal_layer_field(const ind
         for (size_t k = 0; k < N; ++k)
             if (!core[k] && F->m_cols[k].omega > 0.)
                 free.push_back(k);
-        for (int it = 0; it < 80 && !free.empty(); ++it)
-            for (size_t k : free) {
-                const long i = long(k / ny), j = long(k % ny);
-                ConformalLayerField::Column sum;
-                sum.T = sum.c = sum.L = sum.zb = sum.d = sum.tf = 0.;
-                int n = 0;
+        struct Links { std::array<uint32_t, 8> to; int n = 0; };
+        std::vector<Links> links(free.size());
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, free.size(), 256), [&](const tbb::blocked_range<size_t> &range) {
+            for (size_t f = range.begin(); f < range.end(); ++f) {
+                const long i = long(free[f] / ny), j = long(free[f] % ny);
                 for (long di = -1; di <= 1; ++di)
                     for (long dj = -1; dj <= 1; ++dj) {
                         const long ii = i + di, jj = j + dj;
                         if ((di == 0 && dj == 0) || ii < 0 || jj < 0 || ii >= long(nx) || jj >= long(ny))
                             continue;
                         const size_t q = size_t(ii) * ny + size_t(jj);
-                        if (nearest[q] == size_t(-1) || !joins(k, q))
-                            continue;
-                        const ConformalLayerField::Column &o = F->m_cols[q];
-                        sum.T += o.T, sum.c += o.c, sum.L += o.L, sum.zb += o.zb, sum.d += o.d, sum.tf += o.tf, ++n;
+                        if (nearest[q] != size_t(-1) && joins(free[f], q))
+                            links[f].to[size_t(links[f].n++)] = uint32_t(q);
                     }
+            }
+        });
+        for (int it = 0; it < 80 && !free.empty(); ++it)
+            for (size_t f = 0; f < free.size(); ++f) {
+                const size_t k = free[f];
+                const int    n = links[f].n;
+                ConformalLayerField::Column sum;
+                sum.T = sum.c = sum.L = sum.zb = sum.d = sum.tf = 0.;
+                for (int l = 0; l < n; ++l) {
+                    const ConformalLayerField::Column &o = F->m_cols[links[f].to[size_t(l)]];
+                    sum.T += o.T, sum.c += o.c, sum.L += o.L, sum.zb += o.zb, sum.d += o.d, sum.tf += o.tf;
+                }
                 if (n == 0)
                     continue;
                 ConformalLayerField::Column &col = F->m_cols[k];

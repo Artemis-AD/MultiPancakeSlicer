@@ -18,6 +18,8 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -103,6 +105,22 @@ indexed_triangle_set refine(indexed_triangle_set its, double max_len)
 }
 
 namespace {
+
+std::shared_ptr<const indexed_triangle_set> refined(const indexed_triangle_set &mesh, double max_len)
+{
+    struct Last { indexed_triangle_set mesh; double max_len = 0.; std::shared_ptr<const indexed_triangle_set> out; };
+    static std::mutex mutex;
+    static Last       last;
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (last.out && last.max_len == max_len && last.mesh.vertices == mesh.vertices && last.mesh.indices == mesh.indices)
+            return last.out;
+    }
+    auto out = std::make_shared<const indexed_triangle_set>(refine(mesh, max_len));
+    const std::lock_guard<std::mutex> lock(mutex);
+    last = { mesh, max_len, out };
+    return out;
+}
 
 Vec3d edge_crossing(const LayerField &field, double level, Vec3d a, Vec3d b, double fa, double fb, double eps)
 {
@@ -210,7 +228,8 @@ std::pair<Vec3d, Vec3d> frame(const Vec3d &n)
 std::vector<Layer> extract_layers(const indexed_triangle_set &mesh, const LayerField &field, const std::vector<double> &levels,
                                   const Params &params)
 {
-    const indexed_triangle_set its = refine(mesh, params.mesh_edge_max);
+    const std::shared_ptr<const indexed_triangle_set> fine = refined(mesh, params.mesh_edge_max);
+    const indexed_triangle_set &its = *fine;
     std::vector<double>        phi(its.vertices.size());
     tbb::parallel_for(tbb::blocked_range<size_t>(0, phi.size()), [&](const tbb::blocked_range<size_t> &r) {
         for (size_t i = r.begin(); i < r.end(); ++i)
