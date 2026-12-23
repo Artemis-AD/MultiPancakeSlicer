@@ -42,6 +42,7 @@ public:
                            int hint = -1) const;
     double tilted_clearance(const Vec3d &tip, const Matrix3d &frame, const Nonplanar::HeadEnvelope &head) const;
     void merge(const MaterialColumns &other);
+    static std::vector<MaterialColumns> laid_before(const std::vector<const MaterialColumns *> &runs);
     double tile_bound(const BoundingBoxf &rect) const;
 private:
     void cells(const BoundingBoxf &rect, int &x0, int &y0, int &x1, int &y1) const;
@@ -114,10 +115,13 @@ public:
 private:
     using MoveKey = std::array<uint32_t, 9>;
     static void fingerprint(const GCodeProcessorResult &result, std::vector<MoveKey> &moves, std::vector<std::array<uint64_t, 5>> &joints);
-    bool                                 m_valid = false;
-    ClearanceParams                      m_params;
-    std::type_index                      m_kinematics = typeid(void);
-    ClearanceReport                      m_report;
+    struct Checked
+    {
+        ClearanceParams params;
+        std::type_index kinematics;
+        ClearanceReport report;
+    };
+    std::vector<Checked>                 m_checked;
     std::vector<MoveKey>                 m_moves, m_scratch_moves;
     std::vector<std::array<uint64_t, 5>> m_joints, m_scratch_joints;
     std::vector<unsigned char>           m_states, m_scratch_states;

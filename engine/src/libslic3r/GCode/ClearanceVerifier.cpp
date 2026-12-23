@@ -63,6 +63,7 @@ constexpr double SameLayerTolerance = 0.02, TipRingHeight = 0.25;
 constexpr double LandContactMax = 0.10, LandContactShare = 0.5, StrictLandContact = 0.02;
 constexpr double ExactNozzleSlack = 0.01;
 constexpr double DuctGrazeDepth = 1.0;
+constexpr double ClearStep = 1e-4;
 
 bool tip_ring(const Nonplanar::HeadBox &raw, const Nonplanar::HeadEnvelope &head, bool nozzle, bool infinite)
 {
@@ -328,18 +329,16 @@ struct BeadSweep
     bool start(const Corners &bead, const BeadAxes &axes, const Vec3d &a, const Vec3d &b, const Nonplanar::HeadBox &box, double lift)
     {
         const Vec3d centre = 0.5 * (box.min + box.max), half = 0.5 * (box.max - box.min), sweep = b - a;
-        std::array<Vec3d, 8> rel;
+        std::array<Eigen::Array<double, 8, 1>, 3> rel;
         for (size_t i = 0; i < bead.size(); ++i)
-            rel[i] = bead[i] - a - centre;
+            for (int k = 0; k < 3; ++k)
+                rel[size_t(k)][Eigen::Index(i)] = bead[i][k] - a[k] - centre[k];
         double enter = 0., leave = 1.;
         count = 0;
         for (const Vec3d &axis : axes) {
             if (axis.isZero(0.)) continue;
-            double lo = Inf, hi = -Inf;
-            for (const Vec3d &r : rel) {
-                const double p = axis.dot(r);
-                lo = std::min(lo, p); hi = std::max(hi, p);
-            }
+            const Eigen::Array<double, 8, 1> p = axis.x() * rel[0] + (axis.y() * rel[1] + axis.z() * rel[2]);
+            const double lo = p.minCoeff(), hi = p.maxCoeff();
             slabs[count] = { lo + ContactTolerance, hi - ContactTolerance, axis.cwiseAbs().dot(half), axis.dot(sweep), axis.z() };
             if (!clip(slabs[count++], lift, enter, leave)) return false;
         }
@@ -355,7 +354,7 @@ struct BeadSweep
     double clear(double lo, double hi) const
     {
         if (contact(hi)) return hi;
-        while (hi - lo > 1e-4) {
+        while (hi - lo > ClearStep) {
             const double mid = 0.5 * (lo + hi);
             (contact(mid) ? lo : hi) = mid;
         }
@@ -366,7 +365,11 @@ struct UprightBead { uint32_t move, last, run; uint16_t piece, pieces; };
 class BeadGrid
 {
 public:
-    BeadGrid(const GCodeProcessorResult &result, bool rotary) : m_result(result), m_rotary(rotary) {}
+    BeadGrid(const GCodeProcessorResult &result, bool rotary) : m_result(result), m_rotary(rotary)
+    {
+        static std::atomic<uint64_t> serial { 0 };
+        m_serial = ++serial;
+    }
     size_t size() const { return m_upright.size(); }
     void reserve(size_t beads) { m_upright.reserve(beads); }
     void deposit_upright(size_t move, size_t last, size_t run, int piece = 0, int pieces = 1)
@@ -397,7 +400,7 @@ public:
         tbb::parallel_for(tbb::blocked_range<size_t>(0, size(), 1024), [&](const tbb::blocked_range<size_t> &range) {
             for (size_t id = range.begin(); id < range.end(); ++id) {
                 size_t at = m_first_place[id];
-                visit(m_bounds[id].first, m_bounds[id].second, [&](uint64_t key) { laid[at++] = { key, uint32_t(id) }; });
+                visit(cell_of(m_bounds[id].first), cell_of(m_bounds[id].second), [&](uint64_t key) { laid[at++] = { key, uint32_t(id) }; });
             }
         });
         tbb::parallel_sort(laid.begin(), laid.end());
@@ -420,7 +423,7 @@ public:
                 cell.top = m_bounds[m_ids[cell.begin]].second.z();
                 for (uint32_t i = cell.begin; i < cell.end; ++i) {
                     size_t at = m_first_place[m_ids[i]];
-                    visit(m_bounds[m_ids[i]].first, m_bounds[m_ids[i]].second, [&](uint64_t k) {
+                    visit(cell_of(m_bounds[m_ids[i]].first), cell_of(m_bounds[m_ids[i]].second), [&](uint64_t k) {
                         if (k == key) m_places[at] = { uint32_t(c), i };
                         ++at;
                     });
@@ -436,8 +439,10 @@ public:
     }
     struct PreparedBox { Nonplanar::HeadBox box; bool ring; };
     struct FloorNode { Vec3d min, max; uint32_t first, last, right, lowest; };
+    struct Reach { double from; Vec2d min, max; };
     struct PreparedHead
     {
+        std::vector<Reach>       reach;
         std::vector<PreparedBox> boxes;
         std::vector<FloorNode>   nodes;
         std::vector<uint32_t>    order, loose;
@@ -482,6 +487,20 @@ public:
             out.nodes[node].right = uint32_t(out.nodes.size());
             self(self, mid, last);
         };
+        for (const uint32_t i : out.order) {
+            const Nonplanar::HeadBox &box = out.boxes[i].box;
+            out.reach.push_back({ box.min.z(), box.min.head<2>(), box.max.head<2>() });
+        }
+        std::sort(out.reach.begin(), out.reach.end(), [](const Reach &x, const Reach &y) { return x.from < y.from; });
+        for (size_t i = 1; i < out.reach.size(); ++i) {
+            out.reach[i].min = out.reach[i].min.cwiseMin(out.reach[i - 1].min);
+            out.reach[i].max = out.reach[i].max.cwiseMax(out.reach[i - 1].max);
+        }
+        for (size_t i = out.reach.size(); i-- > 1;)
+            if (out.reach[i].from == out.reach[i - 1].from) {
+                out.reach[i - 1] = out.reach[i];
+                out.reach.erase(out.reach.begin() + std::ptrdiff_t(i));
+            }
         if (!out.order.empty()) build(build, 0, uint32_t(out.order.size()));
         return out;
     }
@@ -517,8 +536,7 @@ public:
         std::vector<uint32_t> tied;
         const auto add = [&](uint32_t id) {
             bool tolerated = false;
-            Shape shape;
-            if (const double gap = measure(q, prepared, id, shape, tolerated); !tolerated && gap == contact.gap) tied.push_back(id);
+            if (const double gap = measure(q, prepared, id, tolerated); !tolerated && gap == contact.gap) tied.push_back(id);
         };
         const bool infinite = box.infinite_x || box.infinite_y;
         const auto near = [&](const Node &node) { return gap_to(ab_lo + box.min, ab_hi + box.max, node) <= contact.gap; };
@@ -534,7 +552,7 @@ public:
         Vec3d       hi = whole ? Vec3d(ab_hi + q.head->nodes.front().max) : Vec3d(ab_hi + box.max);
         if (whole) hi.z() = std::min(hi.z(), m_top);
         std::vector<uint32_t> cells;
-        gather_cells(lo, hi, cells);
+        gather_cells(cell_of(lo), cell_of(hi), cells);
         if (whole) sort_cells(cells);
         std::tuple<size_t, uint32_t, uint32_t> best { size_t(-1), uint32_t(-1), uint32_t(-1) };
         for (const uint32_t id : tied)
@@ -548,7 +566,20 @@ private:
     struct Cell { uint32_t begin, end; double top; };
     struct Place { uint32_t cell, at; };
     struct Node { Vec3d min, max, cell_min, cell_max; uint32_t first, last, oldest; };
-    struct Shape { uint32_t id = uint32_t(-1); Corners corners; BeadAxes axes; };
+    struct Shape { uint64_t serial = 0; uint32_t id = 0; Corners corners; BeadAxes axes; };
+
+    const Shape &shape_of(uint32_t id) const
+    {
+        thread_local std::array<Shape, 64> recent;
+        Shape &shape = recent[id % recent.size()];
+        if (shape.serial != m_serial || shape.id != id) {
+            shape.serial  = m_serial;
+            shape.id      = id;
+            shape.corners = corners(id);
+            shape.axes    = bead_axes(shape.corners);
+        }
+        return shape;
+    }
 
     Node bounds_of(uint32_t id) const
     {
@@ -630,7 +661,7 @@ private:
                 if (m_order[i] < limit) fn(m_order[i]);
         }
     }
-    double measure(const Query &q, const PreparedBox &prepared, uint32_t id, Shape &shape, bool &tolerated, double best = Inf, bool ties = true) const
+    double measure(const Query &q, const PreparedBox &prepared, uint32_t id, bool &tolerated, double best = Inf, bool ties = true) const
     {
         const Nonplanar::HeadBox &box = prepared.box;
         if (box.nozzle && q.extruding && m_upright[id].run == q.run) return Inf;
@@ -644,13 +675,13 @@ private:
         const bool ring = prepared.ring && gap < -ContactTolerance && m_result.moves[m_upright[id].move].layer_id == q.layer;
         if ((gap > best || (gap == best && !ties)) && !(ring && gap >= -SameLayerTolerance)) return Inf;
         if (gap < -ContactTolerance && !box.infinite_x && !box.infinite_y) {
-            if (shape.id != id) {
-                shape.id      = id;
-                shape.corners = corners(id);
-                shape.axes    = bead_axes(shape.corners);
-            }
-            BeadSweep sweep;
-            if (!sweep.start(shape.corners, shape.axes, q.a, q.b, box, 0.))
+            const Shape &shape = shape_of(id);
+            BeadSweep    sweep;
+            const double lift = ring ? 0. : std::max(0., -best - 2. * ClearStep);
+            if (!sweep.start(shape.corners, shape.axes, q.a, q.b, box, lift)) {
+                if (lift > 0.) return Inf;
+                gap = 0.;
+            } else if (lift > 0. && !sweep.contact(0.))
                 gap = 0.;
             else if (!sweep.contact(-gap))
                 gap = std::max(gap, -sweep.clear(0., std::max(0., bh.z() - lo.z())));
@@ -667,16 +698,28 @@ private:
         return size_t(std::partition_point(m_upright.begin(), m_upright.begin() + std::ptrdiff_t(q.limit),
                                            [&](const UprightBead &bead) { return bead.run < q.run; }) - m_upright.begin());
     }
+    static bool beyond(const PreparedHead &head, const Vec3d &ab_lo, const Vec3d &ab_hi, const Vec3d &bl, const Vec3d &bh, double best, bool ties,
+                       double lift = 0.)
+    {
+        const double height = bh.z() - ab_lo.z() - lift + best + 1e-9;
+        const auto   end = std::partition_point(head.reach.begin(), head.reach.end(), [height](const Reach &r) { return r.from < height; });
+        if (end == head.reach.begin()) return true;
+        const Reach &reach = *std::prev(end);
+        const double gap = std::max({ ab_lo.x() + reach.min.x() - bh.x(), bl.x() - (ab_hi.x() + reach.max.x()),
+                                      ab_lo.y() + reach.min.y() - bh.y(), bl.y() - (ab_hi.y() + reach.max.y()) });
+        return gap > best || (gap == best && !ties);
+    }
     double nearest(const Query &q, double bound, size_t &best_box, bool &tolerated) const
     {
         const PreparedHead &head = *q.head;
         const Vec3d ab_lo = q.a.cwiseMin(q.b), ab_hi = q.a.cwiseMax(q.b);
         const size_t limit = laid_before(q);
-        double best = bound;
-        Shape  shape;
+        double best  = bound;
+        bool   found = false;
+        const auto worse = [&](double gap, size_t box) { return gap > best || (gap == best && (!found || box >= best_box)); };
         const auto offer = [&](uint32_t box, uint32_t id) {
-            const double gap = measure(q, head.boxes[box], id, shape, tolerated, best, box < best_box || head.boxes[box].ring);
-            if (gap < best || (gap == best && gap < Inf && box < best_box)) { best = gap; best_box = box; }
+            const double gap = measure(q, head.boxes[box], id, tolerated, best, found && box < best_box);
+            if (!worse(gap, box)) { best = gap; best_box = box; found = true; }
         };
         for (const uint32_t box : head.loose) {
             const Nonplanar::HeadBox &shell = head.boxes[box].box;
@@ -685,50 +728,52 @@ private:
                 continue;
             }
             const Vec3d lo = ab_lo + shell.min, hi = ab_hi + shell.max;
-            visit_beads(limit, [&](const Node &node) { const double gap = gap_to(lo, hi, node); return gap < Inf && (gap <= best || gap < -ContactTolerance); },
-                        [&](uint32_t id) { if (gap_to(lo, hi, bounds_of(id)) < Inf) offer(box, id); });
+            const auto near = [&](const Node &node) { const double gap = gap_to(lo, hi, node); return gap < Inf && (gap <= best || gap < -ContactTolerance); };
+            visit_beads(limit, near, [&](uint32_t id) { if (near(bounds_of(id))) offer(box, id); });
         }
         if (head.nodes.empty() || m_nodes.empty()) return best;
-        struct Pair { double gap; uint32_t head, beads; };
-        thread_local std::vector<Pair> stack;
-        stack.clear();
-        const auto push = [&](uint32_t h, uint32_t n) {
-            const Node      &node = m_nodes[n];
-            const FloorNode &part = head.nodes[h];
-            if (node.oldest >= limit) return;
-            const double gap = gap_to(ab_lo + part.min, ab_hi + part.max, node);
-            if (gap < best || (gap == best && gap < Inf && part.lowest < best_box)) stack.push_back({ gap, h, n });
+        const Vec2d middle = 0.5 * (ab_lo + ab_hi).head<2>();
+        const auto  away = [&](const Node &node) {
+            return (node.min.head<2>() - middle).cwiseMax(middle - node.max.head<2>()).cwiseMax(Vec2d::Zero()).squaredNorm();
         };
-        const auto split = [&](uint32_t h0, uint32_t n0, uint32_t h1, uint32_t n1) {
-            push(h0, n0);
-            const size_t at = stack.size();
-            push(h1, n1);
-            if (at > 0 && stack.size() > at && stack[at - 1].head == h0 && stack[at - 1].beads == n0 && stack[at].gap > stack[at - 1].gap)
-                std::swap(stack[at], stack[at - 1]);
-        };
-        push(0, 0);
-        while (!stack.empty()) {
-            const Pair pair = stack.back();
-            stack.pop_back();
-            const FloorNode &part = head.nodes[pair.head];
-            if (pair.gap > best || (pair.gap == best && part.lowest >= best_box)) continue;
-            const Node &node = m_nodes[pair.beads];
-            const bool  many = node.last - node.first > LeafBeads, wide = part.last - part.first > 4;
-            if (many && (!wide || (node.max - node.min).maxCoeff() > (part.max - part.min).maxCoeff())) {
-                split(pair.head, pair.beads + 1, pair.head, uint32_t(right_of(pair.beads, node)));
-                continue;
-            }
-            if (wide) {
-                split(pair.head + 1, pair.beads, part.right, pair.beads);
+        const Vec3d all_lo = ab_lo + head.nodes.front().min, all_hi = ab_hi + head.nodes.front().max;
+        std::array<uint32_t, 64> stack, parts;
+        size_t depth = 0;
+        stack[depth++] = 0;
+        while (depth > 0) {
+            const uint32_t at   = stack[--depth];
+            const Node    &node = m_nodes[at];
+            if (node.oldest >= limit) continue;
+            if (const double gap = gap_to(all_lo, all_hi, node); gap == Inf || worse(gap, 0)) continue;
+            if (beyond(head, ab_lo, ab_hi, node.min, node.max, best, found)) continue;
+            if (node.last - node.first > LeafBeads) {
+                const uint32_t left = at + 1, right = uint32_t(right_of(at, node));
+                const double   dl = away(m_nodes[left]), dr = away(m_nodes[right]);
+                const bool     left_first = dl < dr || (dl == dr && m_nodes[left].max.z() >= m_nodes[right].max.z());
+                stack[depth++] = left_first ? right : left;
+                stack[depth++] = left_first ? left : right;
                 continue;
             }
             for (uint32_t i = node.first; i < node.last; ++i) {
                 const uint32_t id = m_order[i];
-                if (id >= limit) continue;
+                if (id >= limit || beyond(head, ab_lo, ab_hi, m_bounds[id].first, m_bounds[id].second, best, found)) continue;
                 const Node bead = bounds_of(id);
-                for (uint32_t n = part.first; n < part.last; ++n) {
-                    const Nonplanar::HeadBox &box = head.boxes[head.order[n]].box;
-                    if (const double gap = gap_to(ab_lo + box.min, ab_hi + box.max, bead); gap < Inf && gap <= best) offer(head.order[n], id);
+                size_t     open = 0;
+                parts[open++] = 0;
+                while (open > 0) {
+                    const uint32_t   index = parts[--open];
+                    const FloorNode &part  = head.nodes[index];
+                    if (const double gap = gap_to(ab_lo + part.min, ab_hi + part.max, bead); gap == Inf || worse(gap, part.lowest)) continue;
+                    if (part.last - part.first > 4) {
+                        parts[open++] = part.right;
+                        parts[open++] = index + 1;
+                        continue;
+                    }
+                    for (uint32_t n = part.first; n < part.last; ++n) {
+                        const uint32_t            index_of = head.order[n];
+                        const Nonplanar::HeadBox &box      = head.boxes[index_of].box;
+                        if (const double gap = gap_to(ab_lo + box.min, ab_hi + box.max, bead); gap < Inf && !worse(gap, index_of)) offer(index_of, id);
+                    }
                 }
             }
         }
@@ -742,9 +787,6 @@ private:
         auto raise = [&](uint32_t id) {
             const auto &[bl, bh] = m_bounds[id];
             const bool own_run = q.extruding && m_upright[id].run == q.run, same_layer = m_result.moves[m_upright[id].move].layer_id == q.layer;
-            bool       ready = false;
-            Corners    bead;
-            BeadAxes   axes;
             auto pass = [&](const PreparedBox &prepared) {
                 const Nonplanar::HeadBox &box = prepared.box;
                 if (box.nozzle && own_run) return false;
@@ -758,15 +800,13 @@ private:
                 if (!(gap < -ContactTolerance)) return false;
                 double clear = bh.z() - lo.z();
                 if (!box.infinite_x && !box.infinite_y) {
-                    if (!ready) {
-                        bead = corners(id); axes = bead_axes(bead); ready = true;
-                    }
-                    BeadSweep sweep;
-                    if (!sweep.start(bead, axes, q.a, q.b, box, lift)) return false;
+                    const Shape &shape = shape_of(id);
+                    BeadSweep    sweep;
+                    if (!sweep.start(shape.corners, shape.axes, q.a, q.b, box, lift)) return false;
                     clear = sweep.clear(lift, std::max(lift, clear));
                 }
                 if (prepared.ring && same_layer && std::max(gap, lift - clear) >= -SameLayerTolerance) return false;
-                lift = std::max(clear, lift + 1e-4);
+                lift = std::max(clear, lift + ClearStep);
                 return raised = true;
             };
             for (bool moved = true; moved;) {
@@ -791,7 +831,9 @@ private:
                 }
             }
         };
-        thread_local std::vector<uint32_t> cells, rank, struck;
+        struct Around { uint64_t serial = 0; std::array<int, 3> lo, hi; std::vector<uint32_t> cells; };
+        thread_local Around around;
+        thread_local std::vector<uint32_t> rank, struck;
         thread_local std::vector<std::pair<uint32_t, uint32_t>> order;
         while (raised) {
             raised = false;
@@ -802,9 +844,19 @@ private:
             struck.clear();
             reachable(q, lift, struck);
             if (struck.empty()) continue;
-            cells.clear();
-            gather_cells(ab_lo + head.min + lift * Vec3d::UnitZ(), Vec3d(ab_hi.x() + head.max.x(), ab_hi.y() + head.max.y(), std::min(ab_hi.z() + head.max.z() + lift, m_top)), cells);
-            sort_cells(cells);
+            if (struck.size() == 1) {
+                raise(struck.front());
+                continue;
+            }
+            const std::array<int, 3> from = cell_of(ab_lo + head.min + lift * Vec3d::UnitZ()),
+                to = cell_of(Vec3d(ab_hi.x() + head.max.x(), ab_hi.y() + head.max.y(), std::min(ab_hi.z() + head.max.z() + lift, m_top)));
+            std::vector<uint32_t> &cells = around.cells;
+            if (around.serial != m_serial || around.lo != from || around.hi != to) {
+                around.serial = m_serial; around.lo = from; around.hi = to;
+                cells.clear();
+                gather_cells(from, to, cells);
+                sort_cells(cells);
+            }
             rank.resize(m_cells.size(), uint32_t(-1));
             for (size_t i = 0; i < cells.size(); ++i) rank[cells[i]] = uint32_t(i);
             order.clear();
@@ -822,36 +874,17 @@ private:
     {
         const PreparedHead &head = *q.head;
         const Vec3d ab_lo = q.a.cwiseMin(q.b), ab_hi = q.a.cwiseMax(q.b);
-        const auto under = [&](const Vec3d &min, const Vec3d &max, const Vec3d &bl, const Vec3d &bh) {
-            return ab_lo.x() + min.x() < bh.x() && ab_lo.y() + min.y() < bh.y() && bl.x() < ab_hi.x() + max.x() &&
-                   bl.y() < ab_hi.y() + max.y() && ab_lo.z() + min.z() + lift < bh.z();
-        };
-        const auto meets = [&](const Vec3d &bl, const Vec3d &bh, bool exact) {
+        const auto meets = [&](const Vec3d &bl, const Vec3d &bh) {
             for (const uint32_t i : head.loose)
-                if (const Nonplanar::HeadBox &box = head.boxes[i].box; !box.infinite_x && !box.infinite_y && under(box.min, box.max, bl, bh)) return true;
-            std::array<uint32_t, 64> stack;
-            size_t depth = 0;
-            if (!head.nodes.empty()) stack[depth++] = 0;
-            while (depth > 0) {
-                const uint32_t   index = stack[--depth];
-                const FloorNode &part  = head.nodes[index];
-                if (!under(part.min, part.max, bl, bh)) continue;
-                if (!exact) return true;
-                if (part.last - part.first > 4) {
-                    stack[depth++] = part.right;
-                    stack[depth++] = index + 1;
-                    continue;
-                }
-                for (uint32_t n = part.first; n < part.last; ++n)
-                    if (const Nonplanar::HeadBox &box = head.boxes[head.order[n]].box; under(box.min, box.max, bl, bh)) return true;
-            }
-            return false;
+                if (const Nonplanar::HeadBox &box = head.boxes[i].box; !box.infinite_x && !box.infinite_y &&
+                    ab_lo.x() + box.min.x() < bh.x() && ab_lo.y() + box.min.y() < bh.y() && bl.x() < ab_hi.x() + box.max.x() &&
+                    bl.y() < ab_hi.y() + box.max.y() && ab_lo.z() + box.min.z() + lift < bh.z()) return true;
+            return !beyond(head, ab_lo, ab_hi, bl, bh, 0., false, lift);
         };
-        visit_beads(laid_before(q), [&](const Node &node) { return meets(node.min, node.max, node.last - node.first <= 64); }, [&](uint32_t id) {
-            if (meets(m_bounds[id].first, m_bounds[id].second, true)) out.push_back(id);
-        });
+        visit_beads(laid_before(q), [&](const Node &node) { return meets(node.min, node.max); },
+                    [&](uint32_t id) { if (meets(m_bounds[id].first, m_bounds[id].second)) out.push_back(id); });
     }
-    void gather_cells(const Vec3d &lo, const Vec3d &hi, std::vector<uint32_t> &out) const
+    void gather_cells(const std::array<int, 3> &lo, const std::array<int, 3> &hi, std::vector<uint32_t> &out) const
     {
         visit(lo, hi, [&](uint64_t key) { if (const auto it = m_cell_of.find(key); it != m_cell_of.end()) out.push_back(it->second); });
     }
@@ -871,15 +904,15 @@ private:
     {
         return { int(std::floor(p.x() / 4.)), int(std::floor(p.y() / 4.)), int(std::floor(p.z() / 4.)) };
     }
-    template<class Fn> static void visit(const Vec3d &lo, const Vec3d &hi, Fn fn)
+    template<class Fn> static void visit(const std::array<int, 3> &a, const std::array<int, 3> &b, Fn fn)
     {
-        const std::array<int, 3> a = cell_of(lo), b = cell_of(hi);
         for (int z = a[2]; z <= b[2]; ++z)
             for (int y = a[1]; y <= b[1]; ++y)
                 for (int x = a[0]; x <= b[0]; ++x)
                     fn((uint64_t(uint32_t(x) & 0x1FFFFF) << 42) | (uint64_t(uint32_t(y) & 0x1FFFFF) << 21) | (uint32_t(z) & 0x1FFFFF));
     }
     const GCodeProcessorResult           &m_result;
+    uint64_t                              m_serial = 0;
     bool                                  m_rotary;
     std::vector<UprightBead>              m_upright;
     std::vector<std::pair<Vec3d, Vec3d>>  m_bounds;
@@ -1430,6 +1463,32 @@ void MaterialColumns::merge(const MaterialColumns &other)
     m_ceiling = std::max(m_ceiling, other.m_ceiling);
 }
 
+std::vector<MaterialColumns> MaterialColumns::laid_before(const std::vector<const MaterialColumns *> &runs)
+{
+    std::vector<MaterialColumns> out;
+    if (runs.empty()) return out;
+    out.reserve(runs.size());
+    for (size_t r = 0; r < runs.size(); ++r) {
+        out.emplace_back(runs[r]->m_bbox, runs[r]->m_pitch);
+        if (r > 0) out[r].m_ceiling = std::max(out[r - 1].m_ceiling, runs[r - 1]->m_ceiling);
+    }
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, out.front().m_blocks.size(), 8), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t t = range.begin(); t < range.end(); ++t)
+            for (size_t r = 1; r < out.size(); ++r) {
+                const auto &before = out[r - 1].m_blocks[t], &laid = runs[r - 1]->m_blocks[t];
+                auto       &block  = out[r].m_blocks[t];
+                if (!before || !laid || before == laid)
+                    block = laid ? laid : before;
+                else {
+                    block = std::make_shared<std::vector<double>>(*before);
+                    for (size_t i = 0; i < block->size(); ++i) (*block)[i] = std::max((*block)[i], (*laid)[i]);
+                }
+                out[r].m_tiles[t] = std::max(out[r - 1].m_tiles[t], runs[r - 1]->m_tiles[t]);
+            }
+    });
+    return out;
+}
+
 double MaterialColumns::tile_bound(const BoundingBoxf &rect) const
 {
     int x0, y0, x1, y1;
@@ -1503,8 +1562,14 @@ double MaterialColumns::swept_clearance(const Vec3d &a, const Vec3d &b, const Pr
     const std::vector<PreparedBox> &boxes = head.boxes;
     const double z  = std::min(a.z(), b.z());
     const Vec2d  ab_lo = a.head<2>().cwiseMin(b.head<2>()), ab_hi = a.head<2>().cwiseMax(b.head<2>());
-    const double local = head.finite_min.x() <= head.finite_max.x() ?
-        tile_bound(BoundingBoxf(ab_lo + head.finite_min, ab_hi + head.finite_max)) : -Inf;
+    double local = -Inf;
+    if (head.finite_min.x() <= head.finite_max.x()) {
+        constexpr double Compact = 6.;
+        const BoundingBoxf rect(ab_lo + head.finite_min, ab_hi + head.finite_max);
+        local = tile_bound(rect);
+        if (z + boxes.front().min.z() - local <= bound && (rect.max - rect.min).maxCoeff() < Compact)
+            local = top_above(rect, -Inf);
+    }
     auto gap = [&](size_t i, double limit, double &g) {
         const PreparedBox &box   = boxes[i];
         const double       floor = z + box.min.z();
@@ -1523,6 +1588,8 @@ double MaterialColumns::swept_clearance(const Vec3d &a, const Vec3d &b, const Pr
     if (double g; hint >= 0 && size_t(hint) < boxes.size() && gap(size_t(hint), best, g) && g < best) { best = g; found = hint; }
     for (size_t i = 0; i < boxes.size(); ++i) {
         if (z + boxes[i].min.z() - m_ceiling > best) break;
+        if (found >= 0 && !boxes[i].infinite_x && !boxes[i].infinite_y && boxes[i].index > boxes[size_t(found)].index &&
+            z + boxes[i].min.z() - local >= best) continue;
         if (double g; int(i) != found && gap(i, best, g) &&
             (g < best || (found >= 0 && g == best && boxes[i].index < boxes[size_t(found)].index))) { best = g; found = int(i); }
     }
@@ -1581,16 +1648,32 @@ double MaterialColumns::tilted_clearance(const Vec3d &tip, const Matrix3d &frame
 
 double safe_travel_z(const MaterialColumns &columns, const Nonplanar::HeadEnvelope &head, const Vec2d &a, const Vec2d &b, double hop, bool nozzle_only)
 {
-    auto travel_head = head;
-    for (auto &box : travel_head.boxes) box.nozzle = is_nozzle(box, head);
-    if (nozzle_only) {
-        travel_head.boxes.erase(std::remove_if(travel_head.boxes.begin(), travel_head.boxes.end(),
-            [](const Nonplanar::HeadBox &box) { return !box.nozzle; }), travel_head.boxes.end());
-        if (travel_head.boxes.empty())
-            travel_head = Nonplanar::nozzle_land(head);
+    struct Ready
+    {
+        bool                          set = false, nozzle_only = false;
+        Nonplanar::HeadEnvelope       head;
+        MaterialColumns::PreparedHead boxes;
+    };
+    thread_local std::array<Ready, 2> recent;
+    thread_local size_t               turn = 0;
+    const auto asked = std::find_if(recent.begin(), recent.end(), [&](const Ready &r) { return r.set && r.nozzle_only == nozzle_only && r.head == head; });
+    Ready &ready = asked != recent.end() ? *asked : recent[turn++ % recent.size()];
+    if (asked == recent.end()) {
+        ready.head        = head;
+        ready.nozzle_only = nozzle_only;
+        ready.set         = true;
+        auto travel_head  = head;
+        for (auto &box : travel_head.boxes) box.nozzle = is_nozzle(box, head);
+        if (nozzle_only) {
+            travel_head.boxes.erase(std::remove_if(travel_head.boxes.begin(), travel_head.boxes.end(),
+                [](const Nonplanar::HeadBox &box) { return !box.nozzle; }), travel_head.boxes.end());
+            if (travel_head.boxes.empty())
+                travel_head = Nonplanar::nozzle_land(head);
+        }
+        travel_head.tip_allowance = {};
+        ready.boxes = MaterialColumns::prepare(travel_head);
     }
-    travel_head.tip_allowance = {};
-    const double gap = columns.swept_clearance(Vec3d(a.x(), a.y(), 0.), Vec3d(b.x(), b.y(), 0.), travel_head);
+    const double gap = columns.swept_clearance(Vec3d(a.x(), a.y(), 0.), Vec3d(b.x(), b.y(), 0.), ready.boxes, Inf);
     return -gap + std::max(0., hop);
 }
 
@@ -1766,11 +1849,6 @@ ClearanceReport verify_clearance(const GCodeProcessorResult &result, const Clear
         {
             for (const auto &p : pending) previous.deposit(p.a, p.b, p.width);
             pending.clear();
-        }
-        void merge(const Sweep &delta)
-        {
-            columns.merge(delta.columns);
-            previous.merge(delta.previous);
         }
     };
     auto empty_sweep = [&]() { return Sweep { MaterialColumns(bounds, params.pitch), MaterialColumns(bounds, params.pitch) }; };
@@ -2129,11 +2207,15 @@ ClearanceReport verify_clearance(const GCodeProcessorResult &result, const Clear
         });
         std::vector<Sweep> copies;
         copies.reserve(runs);
-        copies.push_back(empty_sweep());
-        for (size_t r = 1; r < runs; ++r) {
-            copies.push_back(copies.back());
-            copies.back().merge(deltas[r - 1]);
-            deltas[r - 1] = empty_sweep();
+        {
+            std::vector<const MaterialColumns *> columns, previous;
+            for (const Sweep &delta : deltas) {
+                columns.push_back(&delta.columns);
+                previous.push_back(&delta.previous);
+            }
+            std::vector<MaterialColumns> columns_before = MaterialColumns::laid_before(columns), previous_before = MaterialColumns::laid_before(previous);
+            for (size_t r = 0; r < runs; ++r)
+                copies.push_back({ std::move(columns_before[r]), std::move(previous_before[r]) });
         }
         deltas.clear();
         size_t laid = 0;
@@ -2245,18 +2327,20 @@ ClearanceReport ClearanceMemo::verify(const GCodeProcessorResult &result, const 
     const auto *states = reinterpret_cast<const unsigned char *>(result.move_states.data());
     m_scratch_states.assign(states, states + result.move_states.size() * sizeof(result.move_states.front()));
     const std::type_index kind = typeid(kinematics);
-    if (m_valid && kind == m_kinematics && m_scratch_states == m_states && m_scratch_joints == m_joints && m_scratch_moves == m_moves &&
-        same_params(params, m_params))
-        return m_report;
-    m_valid      = false;
-    m_report     = verify_clearance(result, params, kinematics, throw_if_canceled);
-    m_params     = params;
-    m_kinematics = kind;
-    m_moves.swap(m_scratch_moves);
-    m_joints.swap(m_scratch_joints);
-    m_states.swap(m_scratch_states);
-    m_valid = true;
-    return m_report;
+    if (m_scratch_states != m_states || m_scratch_joints != m_joints || m_scratch_moves != m_moves) {
+        m_checked.clear();
+        m_moves.swap(m_scratch_moves);
+        m_joints.swap(m_scratch_joints);
+        m_states.swap(m_scratch_states);
+    }
+    for (const Checked &done : m_checked)
+        if (done.kinematics == kind && same_params(params, done.params))
+            return done.report;
+    ClearanceReport report = verify_clearance(result, params, kinematics, throw_if_canceled);
+    if (m_checked.size() == 2)
+        m_checked.erase(m_checked.begin());
+    m_checked.push_back({ params, kind, report });
+    return report;
 }
 
 void mark_clearance_override(const Print &print, GCodeProcessorResult &result)
