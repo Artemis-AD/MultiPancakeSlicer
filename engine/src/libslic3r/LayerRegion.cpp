@@ -58,7 +58,6 @@ public:
         int                   facet_id;
         const NonplanarFacet *facet;
         bool operator<(const Ref &rhs) const { return si < rhs.si || (si == rhs.si && facet_id < rhs.facet_id); }
-        bool operator==(const Ref &rhs) const { return si == rhs.si && facet_id == rhs.facet_id; }
     };
     explicit NonplanarProjectionIndex(const NonplanarSurfaces &surfaces)
     {
@@ -75,18 +74,17 @@ public:
             }
     }
 
-    std::vector<Ref> query(double xmin, double ymin, double xmax, double ymax) const
+    template<class Fn> void visit_near(double xmin, double ymin, double xmax, double ymax, Fn &&fn) const
     {
-        std::vector<Ref> refs;
         for (int ix = cell(xmin); ix <= cell(xmax); ++ix)
-            for (int iy = cell(ymin); iy <= cell(ymax); ++iy) {
-                const auto it = m_cells.find(key(ix, iy));
-                if (it != m_cells.end())
-                    refs.insert(refs.end(), it->second.begin(), it->second.end());
-            }
-        std::sort(refs.begin(), refs.end());
-        refs.erase(std::unique(refs.begin(), refs.end()), refs.end());
-        return refs;
+            for (int iy = cell(ymin); iy <= cell(ymax); ++iy)
+                if (const auto it = m_cells.find(key(ix, iy)); it != m_cells.end())
+                    for (const Ref &ref : it->second) {
+                        const auto &v = ref.facet->vertex;
+                        if (std::min({ v[0].x, v[1].x, v[2].x }) <= xmax && std::max({ v[0].x, v[1].x, v[2].x }) >= xmin &&
+                            std::min({ v[0].y, v[1].y, v[2].y }) <= ymax && std::max({ v[0].y, v[1].y, v[2].y }) >= ymin)
+                            fn(ref);
+                    }
     }
 
 private:
@@ -1326,20 +1324,22 @@ std::vector<ExtrusionPath> LayerRegion::project_nonplanar_path(const ExtrusionPa
         owner = -1;
         facet_id = -1;
         facet = nullptr;
-        for (const NonplanarProjectionIndex::Ref &candidate : index.query(x - margin, y - margin, x + margin, y + margin)) {
-            if (m_nonplanar_surfaces[candidate.si].stable_id != source.source_surface_id)
-                continue;
+        NonplanarProjectionIndex::Ref chosen {};
+        index.visit_near(x - margin - EPSILON, y - margin - EPSILON, x + margin + EPSILON, y + margin + EPSILON,
+            [&](const NonplanarProjectionIndex::Ref &candidate) {
+            if (m_nonplanar_surfaces[candidate.si].stable_id != source.source_surface_id || (best == 0. && !(candidate < chosen)))
+                return;
             double z = 0.0, d2 = 0.0;
-            if (!nonplanar_triangle_height(*candidate.facet, x, y, margin, z, d2)) continue;
-            if (d2 < best) {
+            if (!nonplanar_triangle_height(*candidate.facet, x, y, margin, z, d2)) return;
+            if (d2 < best || (d2 == best && candidate < chosen)) {
                 best = d2;
+                chosen = candidate;
                 owner = int(candidate.si);
                 facet_id = candidate.facet_id;
                 facet = candidate.facet;
                 height = z - offset;
-                if (d2 == 0.) break;
             }
-        }
+        });
     };
     auto sample_facet = [&](double x, double y, const NonplanarFacet *facet, double &height) {
         if (facet == nullptr)
@@ -1397,10 +1397,9 @@ std::vector<ExtrusionPath> LayerRegion::project_nonplanar_path(const ExtrusionPa
         if (a == b) continue;
         const double ax = unscale<double>(a.x()), ay = unscale<double>(a.y());
         const double dx = unscale<double>(b.x()-a.x()), dy = unscale<double>(b.y()-a.y());
-        const auto nearby = index.query(std::min(ax, ax + dx) - margin, std::min(ay, ay + dy) - margin,
-                                        std::max(ax, ax + dx) + margin, std::max(ay, ay + dy) + margin);
         std::vector<double> ts{0.0, 1.0};
-        for (const NonplanarProjectionIndex::Ref &ref : nearby) {
+        index.visit_near(std::min(ax, ax + dx) - margin, std::min(ay, ay + dy) - margin,
+                         std::max(ax, ax + dx) + margin, std::max(ay, ay + dy) + margin, [&](const NonplanarProjectionIndex::Ref &ref) {
                 const NonplanarFacet &f = *ref.facet;
                 for (int e = 0; e < 3; ++e) {
                     const auto &v = f.vertex[e], &w = f.vertex[(e+1)%3];
@@ -1413,7 +1412,7 @@ std::vector<ExtrusionPath> LayerRegion::project_nonplanar_path(const ExtrusionPa
                     if (t > 1e-8 && t < 1.0-1e-8 && u >= -1e-8 && u <= 1.0+1e-8)
                         ts.push_back(t);
                 }
-        }
+        });
         std::sort(ts.begin(), ts.end());
         ts.erase(std::unique(ts.begin(), ts.end(), [](double u, double v) { return std::abs(u-v) < 1e-7; }), ts.end());
         for (size_t j = 1; j < ts.size(); ++j) {
