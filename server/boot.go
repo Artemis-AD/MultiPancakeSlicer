@@ -22,6 +22,7 @@ type bootShape struct {
 	Picker    *bootPicker `json:"picker,omitempty"`
 	Projects  int         `json:"projects"`
 	Folders   []string    `json:"folders,omitempty"`
+	Library   *string     `json:"library,omitempty"`
 }
 
 type bootPicker struct {
@@ -114,6 +115,7 @@ func (s *Server) bootShape(project string) *bootShape {
 	if err != nil {
 		return out
 	}
+	out.Library = s.libraryEpoch()
 	printer := prefs.Printer
 	if doc, recovered := openedDocument(d, project); doc != nil {
 		printer, out.Project, out.Recovered = documentPrinter(doc, prefs.Printer), project, recovered

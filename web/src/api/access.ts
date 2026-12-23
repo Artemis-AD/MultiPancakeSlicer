@@ -1,6 +1,7 @@
 import { appUrl } from '../app-url';
 import { noticeText } from '../notice-codes';
 import { sessionId } from './session';
+import { forgetLibraryAnswer } from '../persist/library-cache';
 export type AccessNotice = { status: number; message: string };
 let notice: AccessNotice | null = null;
 const listeners = new Set<() => void>();
@@ -10,6 +11,7 @@ export const subscribeAccess = (listener: () => void) => {
   return () => { listeners.delete(listener); };
 };
 export function accessNotice(value: AccessNotice | null) {
+  if (value?.status === 401) forgetLibraryAnswer();
   notice = value;
   listeners.forEach((listener) => listener());
 }
@@ -18,6 +20,7 @@ export async function saveAccessToken(value: string) {
   if (!response.ok) throw await responseError(response);
 }
 export async function forgetAccessToken() {
+  forgetLibraryAnswer();
   const response = await fetch(appUrl('/api/access'), { method: 'DELETE' });
   if (!response.ok) throw await responseError(response);
 }
@@ -126,6 +129,7 @@ export async function mutation(path: string, init: RequestInit, retry = false, s
     response = await send();
   }
   if (response.status === 401) {
+    forgetLibraryAnswer();
     const message = noticeText('access_token_needed', undefined);
     if (notice?.status !== 401) (owner ? showNotice : accessNotice)({ status: 401, message });
     throw Object.assign(new Error(message), { status: 401, code: 'access_token_needed' });
@@ -163,6 +167,7 @@ export const ACCESS_FAILURES = new Set(['access_token_needed', 'server_storage_f
 export const failureCode = (error: unknown) => (error as ApiError)?.code ?? (error instanceof TypeError ? 'connection_lost' : 'slice_failed');
 
 export async function responseError(response: Response): Promise<ApiError> {
+  if (response.status === 401) forgetLibraryAnswer();
   const text = await response.text();
   let message = [502, 503, 504].includes(response.status) ? 'Oops, we can\'t reach the service right now.'
     : text.trim() ? `${response.status} ${response.statusText}: ${text.slice(0, 300)}` : `${response.status} ${response.statusText}`;

@@ -38,6 +38,7 @@ import { pickFiles } from './file-picker';
 
 export async function init() {
   app.send({ type: 'BOOT' });
+  void import('./profiles/catalog-startup').then((m) => m.paintCachedLibrary()).catch(() => {});
   const api = await connectService();
   setState({ api }); startupBusy.relabel('Loading presets');
   if (!api.mock) {

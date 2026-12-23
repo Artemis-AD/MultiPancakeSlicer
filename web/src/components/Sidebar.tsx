@@ -20,7 +20,7 @@ import { effectiveMode, getState, printerPreset, setState, toast, useStore, type
 import { profileInfo, recordOf, selectionValues } from '../profiles/view';
 import type { PrinterRecord } from '../profiles/records';
 import { valueAt } from '../multinozzle/config';
-import { printerShortName } from '../profiles/Pickers';
+import { libraryCached, printerShortName } from '../profiles/Pickers';
 import { filamentSlots as capacity } from '../profiles/machines';
 import { addFilament, FilamentMenu, PlateTypeField, removeSlot } from '../profiles/SetupRows';
 import { PresetCombo, requestPreset } from './PresetCombo';
@@ -234,11 +234,12 @@ function SliceSummary() {
 export function Sidebar() {
   const ready = useStore(hasPrinter), process = useStore(s => s.process), processName = useStore(s => presetName('process', s.process));
   const loading = useStore(s => !s.api || s.profileLibraryLoad.state === 'loading');
+  const cached = useStore(libraryCached);
   const opening = useMachine(project, (p) => p.value === 'blank' || p.value === 'opening') && !!urlProject();
   const aside = useRef<HTMLElement>(null);
   useEffect(() => {
     const el = aside.current;
-    if (!el) return;
+    if (!el || cached) return;
     let timer = 0;
     const save = () => { clearTimeout(timer); timer = window.setTimeout(() => { if (el.querySelectorAll(':scope > section.rail-section').length > 1) rememberRailLayout(el, railWidthNow()); }, 500); };
     const sizes = new ResizeObserver(save);
@@ -246,16 +247,16 @@ export function Sidebar() {
     const sections = new MutationObserver(watch);
     sections.observe(el, { childList: true }); watch();
     return () => { clearTimeout(timer); sizes.disconnect(); sections.disconnect(); };
-  }, [ready, loading, opening]);
+  }, [ready, loading, opening, cached]);
   if ((!ready && loading) || opening) return <SidebarSkeleton/>;
-  return <aside ref={aside} className="sidebar scroll-fade">
+  return <aside ref={aside} className="sidebar scroll-fade" inert={cached} aria-busy={cached || undefined} data-library={cached ? 'cached' : undefined}>
     <ProfileLibraryNotice/>
     <PrinterSection/>
     {ready && <>
       <RailSection title="Print settings" summary={processName} className="process-section" meta={<ChangesMark type="process"/>} actions={<><ViewChoices/><RailAction glyph="settings" label="Edit print settings" disabled={!process} onClick={() => edit('process', process)}/><PresetActions type="process"/></>}>
         <div className="rail-row rail-row-wide"><PresetCombo type="process"/></div>
         <AutoInputs/>
-        <div className="process-panel"><Suspense fallback={<SettingsSkeleton/>}><SettingsTab type="process" compact hidePreset/></Suspense></div>
+        <div className="process-panel">{cached ? <SettingsSkeleton/> : <Suspense fallback={<SettingsSkeleton/>}><SettingsTab type="process" compact hidePreset/></Suspense>}</div>
       </RailSection>
       <SliceSummary/>
     </>}

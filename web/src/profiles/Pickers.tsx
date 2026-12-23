@@ -1,7 +1,7 @@
 import { modelLabel, nozzleField, printerCover, printerTrigger, rowDetail, vendorField, vendorLabel } from './metadata';
 import { openLibrary } from '../navigation';
 import type { PresetType } from '../api/types';
-import { getState, resolvePreset, useStore } from '../state/store';
+import { getState, resolvePreset, useStore, type State } from '../state/store';
 import { Picker, type PickerAction, type PickerGroup, type PickerItem } from '../components/picker/Picker';
 import { requestPreset } from '../components/PresetCombo';
 import { filamentColor } from '../plater/filamentColor';
@@ -37,8 +37,10 @@ export function currentEntry(type: PresetType, key: string | undefined, entries:
 export const UNAVAILABLE = 'Unavailable';
 export const hiddenMeta = (type: PresetType, key: string) => shownForPrinter(getState(), type, key) ? UNAVAILABLE : 'Other printer';
 
+export const libraryCached = (s: State) => s.profileLibraryLoad.state === 'loading' && !!s.profileLibraryLoad.cached;
 export function usePickerPending(resolved: boolean): boolean {
-  const load = useStore((s) => s.profileLibraryLoad.state), api = useStore((s) => !!s.api);
+  const load = useStore((s) => s.profileLibraryLoad.state), cached = useStore(libraryCached), api = useStore((s) => !!s.api);
+  if (cached && resolved) return false;
   return !api || load === 'loading' || load === 'failed' && !resolved;
 }
 export const PickerSkeleton = () => <><span className="pk-name" aria-label="Loading"><span className="skel-line pk-skel-name"/></span><span className="pk-sub"><span className="skel-line pk-skel-sub"/></span></>;

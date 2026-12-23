@@ -201,7 +201,7 @@ export interface State {
   slant: SlantEdit | null;
   loading: string | null;
   records: LibraryRecords;
-  profileLibraryLoad: {state: 'loading'} | {state: 'ready'} | {state: 'failed'; error: string};
+  profileLibraryLoad: {state: 'loading'; cached?: true} | {state: 'ready'} | {state: 'failed'; error: string};
   libraryHealth: import('../persist/profile-library').LibraryHealth;
   resolved: import('../flow/resolved').ResolvedView;
   resolveAsks: import('../flow/resolved').ProfileAsk[];

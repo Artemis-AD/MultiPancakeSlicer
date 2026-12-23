@@ -36,6 +36,7 @@ type libraryStore struct {
 	parsed     *resolve.Library
 	parsedSize int64
 	parsedTime time.Time
+	parsedEpoch string
 	watch   sync.Mutex
 	changed chan struct{}
 }
@@ -134,9 +135,19 @@ func (s *Server) libraryDocument() (*resolve.Library, error) {
 	}
 	lib, err := l.catalog.ReadLibrary(e.Document)
 	if err == nil && statErr == nil {
-		l.parsed, l.parsedSize, l.parsedTime = lib, st.Size(), st.ModTime()
+		l.parsed, l.parsedSize, l.parsedTime, l.parsedEpoch = lib, st.Size(), st.ModTime(), stringValue(e.Document["epoch"])
 	}
 	return lib, err
+}
+
+func (s *Server) libraryEpoch() *string {
+	s.library.mu.Lock()
+	defer s.library.mu.Unlock()
+	if s.library.parsed == nil {
+		return nil
+	}
+	epoch := s.library.parsedEpoch
+	return &epoch
 }
 
 func newID(prefix string) string {
