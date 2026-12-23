@@ -3,7 +3,7 @@ import { preloadable } from '../preloadable';
 import { Glyph } from './Glyph';
 import { Popover } from 'radix-ui';
 import * as THREE from 'three';
-import { isSelected, setState, updateInstance, updateObject, useStore, markStale, type PlateObject, type Instance, type Selected } from '../state/store';
+import { isSelected, setState, updateInstance, updateObject, useStore, type PlateObject, type Instance, type Selected } from '../state/store';
 import { instanceBox } from '../plater/geometry';
 import { undoable } from '../state/history';
 import { Num, type NumIssue } from './Num';
@@ -26,7 +26,6 @@ function setRotation(objectId: number, instanceId: number, rot: [number, number,
     objects: s.objects.map((o) => (o.id !== objectId ? o : {
       ...o, rotX: rot[0], rotY: rot[1], instances: o.instances.map((i) => (i.id === instanceId ? { ...i, rotZ: rot[2] } : i)),
     })),
-    job: markStale(s.job),
   })));
 }
 
@@ -69,7 +68,6 @@ function scalePicked(items: Picked[], factor: number) {
       ...o, scale: o.scale.map((v) => v * factor) as [number, number, number],
       instances: o.instances.map((i) => ({ ...i, x: centre.x + (i.x - centre.x) * factor, y: centre.y + (i.y - centre.y) * factor, ...(i.z ? { z: i.z * factor } : {}) })),
     }),
-    job: markStale(s.job),
   })));
 }
 

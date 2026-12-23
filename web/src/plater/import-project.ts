@@ -6,7 +6,7 @@ import type { PlateObject, State } from '../state/store';
 import { T3 } from '../three-runtime';
 import type { ProjectItem } from './threemf';
 import { archivePainting } from './paint';
-import { getState, markStale, newId, selectPrinter, setState, toast } from '../state/store';
+import { getState, newId, selectPrinter, setState, toast } from '../state/store';
 import { documentGeneration, undoable } from '../state/history';
 import { beginBusy } from '../state/busy';
 import { importing } from '../flow/import';
@@ -56,7 +56,7 @@ function objectsPatch(state: State, imported: ImportedPlate[], area: THREE.Vecto
   const last = active.objects.at(-1);
   return { objects: active.objects, projectPlates: plates.length > 1 || state.projectPlates.length ? plates : [],
     selected: last ? { object: last.id, instance: last.instances[0].id, allInstances: true } : null,
-    tab: 'prepare', job: markStale(state.job) };
+    tab: 'prepare' };
 }
 
 export async function importObjects(file: File, allowNew = false, sourceUrl?: string, canImport = () => true): Promise<number> {
@@ -162,7 +162,7 @@ function applyProjectProfiles(project: import('../profiles/library-io').ProjectS
   const onPrinter = !!project.printer.library && getState().printer === project.printer.library;
   undoable('Import project settings', () => setState((s) => ({ process: project.print.library || s.process,
     dirty: { machine: onPrinter ? { ...s.dirty.machine, ...project.machine } : s.dirty.machine, process: { ...s.dirty.process, ...project.process } },
-    projectSlotValues: project.slots.map((v) => Object.keys(v).length ? v : null), job: markStale(s.job) })));
+    projectSlotValues: project.slots.map((v) => Object.keys(v).length ? v : null) })));
   for (const [item, list] of byItem) {
     const values = project.objects.find((p) => p.id === item)?.values;
     if (values) for (const o of list) o.settings = { ...o.settings, ...values };

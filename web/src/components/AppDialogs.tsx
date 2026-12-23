@@ -3,7 +3,7 @@ import { Dropdown } from './Dropdown';
 import { preloadable } from '../preloadable';
 import { Check } from './Check';
 import { Suspense, useEffect, useState, useSyncExternalStore } from 'react';
-import { markStale, setState, toast, useStore } from '../state/store';
+import { setState, toast, useStore } from '../state/store';
 import { setThemePref, subscribeTheme, themePref, type ThemePref } from '../theme';
 import { cameraPrefsSnapshot, setCameraPrefs, subscribeCamera, type CameraPrefs } from '../camera';
 import { InfoTip } from './InfoTip';
@@ -35,7 +35,7 @@ function setDeveloperMode(developerMode: boolean) {
 
 function setMixedTemperatures(on: boolean) {
   savePreferences({'orca.enable_high_low_temp_mixed_printing':on ? '1' : '0'});
-  setState((s) => ({ mixedTemperatures: on, job: markStale(s.job) }));
+  setState({ mixedTemperatures: on });
 }
 
 function Preferences() {

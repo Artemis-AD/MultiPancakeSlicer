@@ -1,6 +1,6 @@
 import { Dropdown } from './Dropdown';
 import { useState } from 'react';
-import { markStale, setState, type PlateObject } from '../state/store';
+import { setState, type PlateObject } from '../state/store';
 import { undoable } from '../state/history';
 import { EXTRUDERS_LIMIT, type PaintNode, type Painting } from '../plater/paint';
 
@@ -24,7 +24,7 @@ export default function RemapFilaments({ object, colours }: { object: PlateObjec
   const changed = current.some((d, i) => d !== i + 1);
   const apply = () => {
     undoable('Remap filament assignments', () => setState((s) => ({
-      objects: s.objects.map((o) => (o.id === object.id ? remapObject(o, current) : o)), job: markStale(s.job),
+      objects: s.objects.map((o) => (o.id === object.id ? remapObject(o, current) : o)),
     })));
     setMap(identity);
   };

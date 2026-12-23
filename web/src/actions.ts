@@ -23,7 +23,7 @@ import { arrange, bakeStl, bedBounds, instanceBox, loadMesh, loadProject, nextFr
 import { projectEdits } from './plater/projectTransforms';
 import { confirmDialog, numberDialog, promptDialog } from './components/Ask';
 import {
-  IDLE_JOB, PRESET_META, effectiveConfig, getState, markStale, newId, presetEdits, printerPreset, resolvePreset, selectPrinter, setState, toast, type JobView, type PlateObject, type State,
+  IDLE_JOB, PRESET_META, effectiveConfig, getState, newId, presetEdits, printerPreset, resolvePreset, selectPrinter, setState, toast, type JobView, type PlateObject, type State,
 } from './state/store';
 import { documentGeneration, leaveDocument, newDocument, undoable } from './state/history';
 import { clearPlateJobs, currentPlates } from './plater/plates';
@@ -115,7 +115,6 @@ function applyPresetSwitch(type: PresetType, slot: number, name: string, edits: 
       filamentEdits,
       projectPresets,
       ...(type === 'process' ? { process: name, ...(preferred ? { processVariant: { layerHeight: preferred } } : {}) } : {}),
-      job: markStale(st.job),
     };
     return patch;
   });
@@ -196,7 +195,7 @@ export async function importFiles(files: FileList | File[], opts: { sourceUrl?: 
       return [...list, { ...o, instances: [{ ...o.instances[0], x: spot.x, y: spot.y }] }];
     }, s.objects) : arrange([...s.objects, ...added], area);
     const last = added[added.length - 1];
-    return { objects, selected: { object: last.id, instance: last.instances[0].id, allInstances: true }, job: s.job.state === 'done' ? { ...s.job, stale: true } : s.job };
+    return { objects, selected: { object: last.id, instance: last.instances[0].id, allInstances: true } };
   }));
   task.done();
   return imported + added.length;
@@ -317,7 +316,7 @@ export async function setInstanceCount() {
   undoable(`Set number of copies to ${num}`, () => setState((st) => {
     const cur = st.objects.find((ob) => ob.id === o.id);
     if (!cur) return {};
-    if (num === 0) return { objects: st.objects.filter((ob) => ob.id !== o.id), selected: null, job: markStale(st.job) };
+    if (num === 0) return { objects: st.objects.filter((ob) => ob.id !== o.id), selected: null };
     let next: PlateObject = { ...cur, instances: cur.instances.slice(0, num) };
     let full = false;
     const src = cur.instances[cur.instances.length - 1];
@@ -329,7 +328,7 @@ export async function setInstanceCount() {
     }
     const objects = st.objects.map((ob) => (ob.id === o.id ? next : ob));
     const last = next.instances[next.instances.length - 1];
-    return { objects: full ? arrange(objects, bedArea()) : objects, selected: { object: o.id, instance: last.id }, job: markStale(st.job) };
+    return { objects: full ? arrange(objects, bedArea()) : objects, selected: { object: o.id, instance: last.id } };
   }));
 }
 
@@ -351,7 +350,7 @@ export function fillBed() {
     if (fits(next)) { best = next; lo = mid; } else hi = mid;
   }
   if (!lo) return toast('plate_full_couldnt_fit');
-  undoable('Arrange', () => setState((st) => ({ objects: best, selected: { object: o.id, instance: o.instances[0].id, allInstances: true }, job: markStale(st.job) })));
+  undoable('Arrange', () => setState({ objects: best, selected: { object: o.id, instance: o.instances[0].id, allInstances: true } }));
 }
 
 export { outputKind } from './slice-input';
@@ -637,7 +636,7 @@ export function exportFilename(s = getState(), kind: 'gcode' | 'gcode.3mf' = out
 
 export function canExport(s = getState()): boolean {
   return s.job.state === 'done' && !!s.job.id && !!s.job.plateSignature && !s.job.stale &&
-    s.job.plateSignature === plateSignature(s) && !outsideVolumeWarning(s) && !curveRefused(s);
+    !outsideVolumeWarning(s) && !curveRefused(s);
 }
 
 export const curveRefused = (s: State) => !!(s.job.status?.record as { could_not_curve?: unknown[] } | undefined)?.could_not_curve?.length;

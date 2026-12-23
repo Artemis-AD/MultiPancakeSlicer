@@ -9,7 +9,6 @@ import { bakeStl, instanceMatrix } from './plater/geometry';
 import { loadMoves, type PreviewData } from './preview/data';
 import { MoveType } from './preview/format';
 import { slicedFlatReason } from './recommend';
-import { plateSignature } from './slice-input';
 import { effectiveConfig, getState, subscribeStore, toast, type PlateObject, type State } from './state/store';
 
 export type SurfaceStatus = 'curves' | 'duct' | 'steep' | 'small' | 'flat';
@@ -211,14 +210,8 @@ function cellsOf(d: PreviewData): Map<number, number[]> {
   return cells;
 }
 
-let signatureMemo: { objects: unknown; job: unknown; dirty: unknown; printer: unknown; process: unknown; value: string } | null = null;
-function slicedJob(s: State): string | null {
-  if (s.job.state !== 'done' || s.job.stale || !s.job.id || !s.job.plateSignature || !s.api || s.api.mock) return null;
-  const m = signatureMemo;
-  const value = m && m.objects === s.objects && m.job === s.job && m.dirty === s.dirty && m.printer === s.printer && m.process === s.process ? m.value : plateSignature(s);
-  signatureMemo = { objects: s.objects, job: s.job, dirty: s.dirty, printer: s.printer, process: s.process, value };
-  return value === s.job.plateSignature ? s.job.id : null;
-}
+const slicedJob = (s: State): string | null =>
+  s.job.state === 'done' && !s.job.stale && s.job.id && s.job.plateSignature && s.api && !s.api.mock ? s.job.id : null;
 
 function syncSlice(s: State) {
   const id = shown ? slicedJob(s) : null;
