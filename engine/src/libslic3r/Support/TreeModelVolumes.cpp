@@ -394,17 +394,47 @@ const Polygons& TreeModelVolumes::getWallRestriction(const coord_t orig_radius, 
 
 void TreeModelVolumes::calculateCollision(const std::vector<RadiusLayerPair> &keys, std::function<void()> throw_on_cancel)
 {
+    LayerIndex max_layer = -1;
+    for (const RadiusLayerPair &key : keys)
+        max_layer = std::max(max_layer, key.second);
+
+    CollisionUnions unions;
+    unions.outlines.resize(m_layer_outlines.size());
+    for (size_t outline_idx = 0; outline_idx < m_layer_outlines.size(); ++ outline_idx) {
+        const auto &[settings, outlines] = m_layer_outlines[outline_idx];
+        if (outlines.empty())
+            continue;
+        const int z_distance_top_layers = int(round(double(settings.support_top_distance) / double(settings.layer_height)));
+        std::vector<ExPolygons> &merged = unions.outlines[outline_idx];
+        merged.resize(std::min<size_t>(outlines.size(), size_t(max_layer + 1 + std::max(0, z_distance_top_layers))));
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, merged.size()),
+            [this, &outlines = outlines, &merged, &throw_on_cancel](const tbb::blocked_range<size_t> &range) {
+            for (size_t layer_idx = range.begin(); layer_idx != range.end(); ++ layer_idx) {
+                Polygons areas = m_machine_border;
+                append(areas, outlines[layer_idx]);
+                merged[layer_idx] = union_ex(areas);
+                if (throw_on_cancel)
+                    throw_on_cancel();
+            }
+        });
+    }
+    unions.anti_overhang.resize(std::min<size_t>(m_anti_overhang.size(), size_t(max_layer + 1)));
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, unions.anti_overhang.size()), [this, &unions](const tbb::blocked_range<size_t> &range) {
+        for (size_t layer_idx = range.begin(); layer_idx != range.end(); ++ layer_idx)
+            unions.anti_overhang[layer_idx] = union_ex(m_anti_overhang[layer_idx]);
+    });
+
     tbb::parallel_for(tbb::blocked_range<size_t>(0, keys.size()),
         [&](const tbb::blocked_range<size_t> &range) {
         for (size_t ikey = range.begin(); ikey != range.end(); ++ ikey) {
             const LayerIndex radius        = keys[ikey].first;
             const size_t     max_layer_idx = keys[ikey].second;
-            calculateCollision(radius, max_layer_idx, throw_on_cancel);
+            calculateCollision(radius, max_layer_idx, throw_on_cancel, &unions);
         }
     });
 }
 
-void TreeModelVolumes::calculateCollision(const coord_t radius, const LayerIndex max_layer_idx, std::function<void()> throw_on_cancel)
+void TreeModelVolumes::calculateCollision(const coord_t radius, const LayerIndex max_layer_idx, std::function<void()> throw_on_cancel, const CollisionUnions *unions)
 {
     std::vector<size_t> layer_outline_indices(m_layer_outlines.size(), 0);
     std::iota(layer_outline_indices.begin(), layer_outline_indices.end(), 0);
@@ -427,20 +457,28 @@ void TreeModelVolumes::calculateCollision(const coord_t radius, const LayerIndex
             const int           z_distance_top_layers     = int(round(double(settings.support_top_distance) / double(layer_height)));
             const coord_t       xy_distance               = outline_idx == m_current_outline_idx ? m_current_min_xy_dist : 
                 settings.support_xy_distance;
+            const auto offset_outline = [this, &outlines, unions, outline_idx](LayerIndex layer_idx, coord_t delta) {
+                if (unions != nullptr)
+                    return offset(unions->outlines[outline_idx][layer_idx], delta, jtMiter, 1.2);
+                Polygons areas = m_machine_border;
+                append(areas, outlines[layer_idx]);
+                return offset(union_ex(areas), delta, jtMiter, 1.2);
+            };
 
             LayerPolygonCache collision_areas_offsetted;
             collision_areas_offsetted.allocate(
                 std::max<LayerIndex>(0, data.begin() - z_distance_bottom_layers),
                 std::min<LayerIndex>(outlines.size(), data.end() + z_distance_top_layers));
             tbb::parallel_for(tbb::blocked_range<LayerIndex>(collision_areas_offsetted.begin(), collision_areas_offsetted.end()),
-                [&outlines, &machine_border = std::as_const(m_machine_border), offset_value = radius + xy_distance, &collision_areas_offsetted, &throw_on_cancel]
+                [&outlines, &offset_outline, &machine_border = std::as_const(m_machine_border), offset_value = radius + xy_distance, &collision_areas_offsetted, &throw_on_cancel]
                 (const tbb::blocked_range<LayerIndex> &range) {
                 for (LayerIndex layer_idx = range.begin(); layer_idx != range.end(); ++ layer_idx) {
-                    Polygons collision_areas = machine_border;
-                    append(collision_areas, outlines[layer_idx]);
-                    collision_areas_offsetted[layer_idx] = offset_value == 0 ?
-                            union_(collision_areas) :
-                            offset(union_ex(collision_areas), offset_value, jtMiter, 1.2);
+                    if (offset_value == 0) {
+                        Polygons collision_areas = machine_border;
+                        append(collision_areas, outlines[layer_idx]);
+                        collision_areas_offsetted[layer_idx] = union_(collision_areas);
+                    } else
+                        collision_areas_offsetted[layer_idx] = offset_outline(layer_idx, offset_value);
                     if(throw_on_cancel)
                         throw_on_cancel();
                 }
@@ -448,7 +486,7 @@ void TreeModelVolumes::calculateCollision(const coord_t radius, const LayerIndex
 
             const bool processing_last_mesh = outline_idx == layer_outline_indices.back();
             tbb::parallel_for(tbb::blocked_range<LayerIndex>(data.begin(), data.end()),
-                [&collision_areas_offsetted, &outlines, &machine_border = m_machine_border, &anti_overhang = m_anti_overhang, radius,
+                [&collision_areas_offsetted, &outlines, &offset_outline, unions, &anti_overhang = m_anti_overhang, radius,
                     xy_distance, z_distance_bottom_layers, z_distance_top_layers, min_resolution = m_min_resolution, &data, processing_last_mesh, &throw_on_cancel]
                 (const tbb::blocked_range<LayerIndex>& range) {
                     for (LayerIndex layer_idx = range.begin(); layer_idx != range.end(); ++ layer_idx) {
@@ -458,16 +496,14 @@ void TreeModelVolumes::calculateCollision(const coord_t radius, const LayerIndex
                                 append(collisions, collision_areas_offsetted[j]);
                         for (int i = 1; i <= z_distance_top_layers; ++ i)
                             if (int j = layer_idx + i; j < int(outlines.size())) {
-                                Polygons collision_areas_original = machine_border;
-                                append(collision_areas_original, outlines[j]);
-
                                 coord_t required_range_x =
                                     (xy_distance - ((i - (z_distance_top_layers == 1 ? 0.5 : 0)) * xy_distance / z_distance_top_layers)); 
-                                append(collisions, offset(union_ex(collision_areas_original), radius + required_range_x, jtMiter, 1.2));
+                                append(collisions, offset_outline(j, radius + required_range_x));
                             }
                         if (processing_last_mesh) {
                             if (layer_idx < int(anti_overhang.size()))
-                                append(collisions, offset(union_ex(anti_overhang[layer_idx]), radius, jtMiter, 1.2));
+                                append(collisions, unions != nullptr ? offset(unions->anti_overhang[layer_idx], radius, jtMiter, 1.2) :
+                                                                            offset(union_ex(anti_overhang[layer_idx]), radius, jtMiter, 1.2));
                         }
                         collisions = union_(collisions);
                         auto &dst = data[layer_idx];
@@ -536,15 +572,18 @@ void TreeModelVolumes::calculateCollisionHolefree(const std::vector<RadiusLayerP
         std::vector<std::pair<RadiusLayerPair, Polygons>> data;
         data.reserve(range.size() * keys.size());
         for (LayerIndex layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
+            std::optional<ExPolygons> merged;
             for (RadiusLayerPair key : keys)
                 if (layer_idx <= key.second) {
+                    if (! merged)
+                        merged = union_ex(this->getCollision(m_increase_until_radius, layer_idx, false));
                     coord_t radius = key.first;
                     assert(radius == this->ceilRadius(radius));
                     assert(radius < m_increase_until_radius + m_current_min_xy_dist_delta);
                     coord_t increase_radius_ceil = ceilRadius(m_increase_until_radius, false) - radius;
                     assert(increase_radius_ceil > 0);
                     data.emplace_back(RadiusLayerPair(radius, layer_idx), polygons_simplify(
-                        offset(union_ex(this->getCollision(m_increase_until_radius, layer_idx, false)),
+                        offset(*merged,
                             5 - increase_radius_ceil, jtRound, m_min_resolution),
                         m_min_resolution));
                     if (throw_on_cancel)
@@ -648,14 +687,23 @@ void TreeModelVolumes::calculateAvoidance(const std::vector<RadiusLayerPair> &ke
 
 void TreeModelVolumes::calculatePlaceables(const std::vector<RadiusLayerPair> &keys, std::function<void()> throw_on_cancel)
 {
+    LayerIndex max_layer = 0;
+    for (const RadiusLayerPair &key : keys)
+        if (m_placeable_areas_cache.getMaxCalculatedLayer(key.first) < key.second)
+            max_layer = std::max(max_layer, key.second);
+    std::vector<ExPolygons> merged(max_layer + 1);
+    tbb::parallel_for(tbb::blocked_range<LayerIndex>(1, max_layer + 1), [this, &merged, &throw_on_cancel](const tbb::blocked_range<LayerIndex> &range) {
+        for (LayerIndex layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx)
+            merged[layer_idx] = union_ex(getPlaceableAreas(0, layer_idx, throw_on_cancel));
+    });
     tbb::parallel_for(tbb::blocked_range<size_t>(0, keys.size()),
         [&, keys](const tbb::blocked_range<size_t>& range) {
             for (size_t key_idx = range.begin(); key_idx < range.end(); ++ key_idx)
-                this->calculatePlaceables(keys[key_idx].first, keys[key_idx].second, throw_on_cancel);
+                this->calculatePlaceables(keys[key_idx].first, keys[key_idx].second, throw_on_cancel, &merged);
         });
 }
 
-void TreeModelVolumes::calculatePlaceables(const coord_t radius, const LayerIndex max_required_layer, std::function<void()> throw_on_cancel)
+void TreeModelVolumes::calculatePlaceables(const coord_t radius, const LayerIndex max_required_layer, std::function<void()> throw_on_cancel, const std::vector<ExPolygons> *merged)
 {
     LayerIndex start_layer = 1 + m_placeable_areas_cache.getMaxCalculatedLayer(radius);
     if (start_layer > max_required_layer) {
@@ -669,10 +717,10 @@ void TreeModelVolumes::calculatePlaceables(const coord_t radius, const LayerInde
         data[0] = diff(m_machine_border, getCollision(radius, 0, true));
 
     tbb::parallel_for(tbb::blocked_range<LayerIndex>(std::max(1, start_layer), max_required_layer + 1),
-        [this, &data, radius, start_layer, &throw_on_cancel](const tbb::blocked_range<LayerIndex>& range) {
+        [this, &data, radius, start_layer, merged, &throw_on_cancel](const tbb::blocked_range<LayerIndex>& range) {
             for (LayerIndex layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
                 data[layer_idx - start_layer] = offset(
-                    union_ex(getPlaceableAreas(0, layer_idx, throw_on_cancel)),
+                    merged != nullptr ? (*merged)[layer_idx] : union_ex(getPlaceableAreas(0, layer_idx, throw_on_cancel)),
                     - (radius + m_current_min_xy_dist + m_current_min_xy_dist_delta),
                     jtMiter, 1.2);
                 if(throw_on_cancel)
