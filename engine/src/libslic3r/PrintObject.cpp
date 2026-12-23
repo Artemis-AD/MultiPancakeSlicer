@@ -3032,16 +3032,14 @@ PrintObject::detect_nonplanar_surfaces()
                     if (home_layer->slice_z > nonplanar_surface.stats.max.z - distance_to_top || home_layer->id() >= previous_home) continue;
                     previous_home = home_layer->id();
 
-                    for (LayerPtrs::iterator layer_it = this->m_layers.begin(); layer_it != this->m_layers.end(); ++layer_it){
-                        Layer* layer        = *layer_it;
-                        LayerRegion &layerm = *layer->m_regions[region_id];
-
+                    std::vector<Layer *> swept;
+                    for (Layer *layer : m_layers) {
                         if (nonplanar_surface.stats.min.z-layer->height-distance_to_top > layer->slice_z) continue;
                         if (home_layer->slice_z < layer->slice_z) break;
-                        if (layer->lower_layer == NULL) continue;
-
-                        BOOST_LOG_TRIVIAL(trace) << "detect_nonplanar_surfaces for region " << region_id << " and layer " << layer->print_z;
-
+                        if (layer->lower_layer != NULL) swept.push_back(layer);
+                    }
+                    auto claim_of = [&](Layer *layer) {
+                        LayerRegion &layerm = *layer->m_regions[region_id];
                         Surfaces layerm_slices_surfaces = layerm.slices.surfaces;
                         SurfaceCollection topNonplanar;
                         if (layer->upper_layer != NULL) {
@@ -3137,25 +3135,30 @@ PrintObject::detect_nonplanar_surfaces()
                                 topNonplanar.surfaces = std::move(unclaimed);
                             }
                         }
-
-                        if (topNonplanar.size() > 0) {
-                            for (Surface &source_piece : topNonplanar.surfaces) {
-                                source_piece.source_layer_id = layer->id();
-                                source_piece.source_surface_id = nonplanar_surface.stable_id;
-                            }
-
-                            BOOST_LOG_TRIVIAL(trace) << "Removing " << topNonplanar.size() << " nonplanar surfaces from layer " << layer->print_z;
-
-                            layerm.remove_nonplanar_slices(topNonplanar);
-
-                            BOOST_LOG_TRIVIAL(trace) << "Adding " << topNonplanar.size() << " nonplanar surfaces to layer " << home_layer->print_z;
-
-                            home_layerm.append_top_nonplanar_slices(topNonplanar);
-
-                            home_layerm.append_nonplanar_surface(nonplanar_surface);
-
-                            moved_surfaces = true;
+                        for (Surface &source_piece : topNonplanar.surfaces) {
+                            source_piece.source_layer_id = layer->id();
+                            source_piece.source_surface_id = nonplanar_surface.stable_id;
                         }
+                        return topNonplanar;
+                    };
+                    auto move_home = [&](const SurfaceCollection &claimed) {
+                        if (claimed.size() == 0) return;
+                        home_layerm.append_top_nonplanar_slices(claimed);
+                        home_layerm.append_nonplanar_surface(nonplanar_surface);
+                        moved_surfaces = true;
+                    };
+                    size_t apart = 0;
+                    while (apart < swept.size() && swept[apart] != home_layer && swept[apart]->upper_layer != home_layer) ++ apart;
+                    std::vector<SurfaceCollection> claims(apart);
+                    tbb::parallel_for(size_t(0), apart, [&](size_t i) { claims[i] = claim_of(swept[i]); });
+                    tbb::parallel_for(size_t(0), apart, [&](size_t i) {
+                        if (claims[i].size() > 0) swept[i]->m_regions[region_id]->remove_nonplanar_slices(claims[i]);
+                    });
+                    for (const SurfaceCollection &claimed : claims) move_home(claimed);
+                    for (size_t i = apart; i < swept.size(); ++ i) {
+                        const SurfaceCollection claimed = claim_of(swept[i]);
+                        if (claimed.size() > 0) swept[i]->m_regions[region_id]->remove_nonplanar_slices(claimed);
+                        move_home(claimed);
                     }
 
                     distance_to_top += home_layer->height;
