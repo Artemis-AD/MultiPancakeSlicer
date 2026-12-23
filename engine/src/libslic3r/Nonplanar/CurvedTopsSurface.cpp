@@ -281,7 +281,7 @@ NonplanarSurface::horizontal_projection(std::optional<double> planar_ironing_fro
     ExPolygons projection = union_ex(outlines);
     std::lock_guard<std::mutex> lock(mutex);
     cache.push_front({ hash, std::move(key), projection });
-    if (cache.size() > 64)
+    if (cache.size() > 1024)
         cache.pop_back();
     return projection;
 }
