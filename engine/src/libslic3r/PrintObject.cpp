@@ -3397,6 +3397,12 @@ void PrintObject::apply_wave_overhang_floor_layer_authority()
                         covered = union_(covered);
 
                     const Polygons &shadow = layer->wave_overhang_shadow_polygons;
+                    std::optional<Polygons> grown_shadow, grown_solid, grown_covered;
+                    const auto grown = [](std::optional<Polygons> &cache, const Polygons &source) -> const Polygons & {
+                        if (! cache)
+                            cache = offset(source, ClipperSafetyOffset);
+                        return *cache;
+                    };
                     BoundingBox shadow_box = get_extents(shadow);
                     shadow_box.offset(SCALED_EPSILON + ClipperSafetyOffset * 4);
                     LayerRegion *layerm = layer->m_regions[region_id];
@@ -3409,7 +3415,7 @@ void PrintObject::apply_wave_overhang_floor_layer_authority()
                             continue;
                         }
                         Polygons   p       = to_polygons(s);
-                        ExPolygons inside  = intersection_ex(p, shadow, ApplySafetyOffset::Yes);
+                        ExPolygons inside  = intersection_ex(p, grown(grown_shadow, shadow));
                         if (inside.empty()) {
                             new_surfaces.push_back(std::move(s));
                             continue;
@@ -3423,11 +3429,11 @@ void PrintObject::apply_wave_overhang_floor_layer_authority()
                             new_surfaces.emplace_back(orig, std::move(ex_out));
                         if (! solid_only.empty()) {
                             const SurfaceType t = is_geometric_face ? orig : stInternalSolid;
-                            for (auto &ex_in : union_safety_offset_ex(intersection_ex(inside_p, solid_only, ApplySafetyOffset::Yes)))
+                            for (auto &ex_in : union_safety_offset_ex(intersection_ex(inside_p, grown(grown_solid, solid_only))))
                                 new_surfaces.emplace_back(t, std::move(ex_in));
                         }
                         const SurfaceType t = is_geometric_face ? orig : stInternal;
-                        for (auto &ex_in : union_safety_offset_ex(diff_ex(inside_p, covered, ApplySafetyOffset::Yes)))
+                        for (auto &ex_in : union_safety_offset_ex(diff_ex(inside_p, grown(grown_covered, covered))))
                             new_surfaces.emplace_back(t, std::move(ex_in));
                     }
                     surfs = std::move(new_surfaces);
@@ -5359,9 +5365,9 @@ void PrintObject::get_certain_layers(float start, float end, std::vector<LayerPt
 {
     BoundingBox temp;
     LayerPtrs   out_temp;
-    for (const auto &layer : layers()) {
-        if (layer->print_z < start) continue;
-
+    const auto first = std::partition_point(m_layers.begin(), m_layers.end(), [start](const Layer *layer) { return layer->print_z < start; });
+    for (auto it = first; it != m_layers.end(); ++ it) {
+        Layer *layer = *it;
         if (layer->print_z > end + EPSILON) break;
         temp.merge(layer->loverhangs_bbox);
         out_temp.emplace_back(layer);

@@ -750,7 +750,7 @@ std::vector<size_t> Print::layers_sorted_for_object(float start, float end, std:
         object->get_certain_layers(start, end, layers_of_objects, boundingBox_for_objects);
     }
     std::sort(idx_of_object_sorted.begin(), idx_of_object_sorted.end(),
-              [boundingBox_for_objects](auto left, auto right) { return boundingBox_for_objects[left].area() > boundingBox_for_objects[right].area(); });
+              [&boundingBox_for_objects](auto left, auto right) { return boundingBox_for_objects[left].area() > boundingBox_for_objects[right].area(); });
 
     objects_instances_shift.clear();
     objects_instances_shift.reserve(m_objects.size());
@@ -2976,32 +2976,32 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": total object counts %1% in current print, need to slice %2%")%m_objects.size()%need_slicing_objects.size();
     BOOST_LOG_TRIVIAL(info) << "Starting the slicing process." << log_memory_info();
     const std::future<void> seam_occlusion = prepare_seam_occlusion(*this, [this]() { this->throw_if_canceled(); });
+    std::set<const ModelObject*> models;
+    for (const PrintObject *obj : m_objects)
+        models.insert(obj->model_object());
+    const bool independent_objects = m_objects.size() > 1 && models.size() == m_objects.size() && !m_pipeline_plugin_active;
+    const auto for_each_object = [this, independent_objects](const auto &step) {
+        if (!independent_objects) {
+            for (PrintObject *obj : m_objects)
+                step(obj);
+            return;
+        }
+        std::vector<std::exception_ptr> failures(m_objects.size());
+        tbb::parallel_for(size_t(0), m_objects.size(), [this, &step, &failures](size_t i) {
+            try {
+                tbb::this_task_arena::isolate([this, &step, i]() { step(m_objects[i]); });
+            } catch (...) {
+                failures[i] = std::current_exception();
+            }
+        }, tbb::simple_partitioner());
+        for (const std::exception_ptr &failure : failures)
+            if (failure)
+                std::rethrow_exception(failure);
+    };
     if (!use_cache) {
         auto hook_after = [this](PrintObject* obj, bool was_done, PrintObjectStep pstep, SlicingPipelineStepPlugin sstep) {
             if (m_pipeline_plugin_active && !was_done && obj->is_step_done(pstep))
                 run_pipeline_hook(sstep, obj);
-        };
-        std::set<const ModelObject*> models;
-        for (const PrintObject *obj : m_objects)
-            models.insert(obj->model_object());
-        const bool independent_objects = m_objects.size() > 1 && models.size() == m_objects.size() && !m_pipeline_plugin_active;
-        const auto for_each_object = [this, independent_objects](const auto &step) {
-            if (!independent_objects) {
-                for (PrintObject *obj : m_objects)
-                    step(obj);
-                return;
-            }
-            std::vector<std::exception_ptr> failures(m_objects.size());
-            tbb::parallel_for(size_t(0), m_objects.size(), [this, &step, &failures](size_t i) {
-                try {
-                    tbb::this_task_arena::isolate([this, &step, i]() { step(m_objects[i]); });
-                } catch (...) {
-                    failures[i] = std::current_exception();
-                }
-            }, tbb::simple_partitioner());
-            for (const std::exception_ptr &failure : failures)
-                if (failure)
-                    std::rethrow_exception(failure);
         };
 
         for (PrintObject *obj : m_objects) {
@@ -3158,7 +3158,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                     && m_objects[i]->is_step_done(posSupportMaterial))
                     run_pipeline_hook(SlicingPipelineStepPlugin::posSupportMaterial, m_objects[i]);
 
-        for (PrintObject* obj : m_objects) {
+        for_each_object([&](PrintObject *obj) {
             if (need_slicing_objects.count(obj) != 0) {
                 const bool was_done = obj->is_step_done(posDetectOverhangsForLift);
                 obj->detect_overhangs_for_lift();
@@ -3168,7 +3168,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                 if (obj->set_started(posDetectOverhangsForLift))
                     obj->set_done(posDetectOverhangsForLift);
             }
-        }
+        });
     }
     else {
         for (PrintObject *obj : m_objects) {
@@ -3472,7 +3472,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
             *time_cost_with_cache = *time_cost_with_cache + end_time - start_time;
         }
     }
-    for (PrintObject *obj : m_objects) {
+    for_each_object([&](PrintObject *obj) {
         if (((!use_cache)&&(need_slicing_objects.count(obj) != 0))
             || (use_cache &&(re_slicing_objects.count(obj) != 0))){
             const bool was_done = obj->is_step_done(posSimplifyPath);
@@ -3488,7 +3488,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
             if (obj->set_started(posSimplifySupportPath))
                 obj->set_done(posSimplifySupportPath);
         }
-    }
+    });
 
     bool has_adaptive_layer_height = false;
     for (PrintObject* obj : m_objects) {
