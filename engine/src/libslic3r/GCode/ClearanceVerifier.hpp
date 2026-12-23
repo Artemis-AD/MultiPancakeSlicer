@@ -41,7 +41,6 @@ public:
     double swept_clearance(const Vec3d &a, const Vec3d &b, const PreparedHead &head, double bound, int *box = nullptr,
                            int hint = -1) const;
     double tilted_clearance(const Vec3d &tip, const Matrix3d &frame, const Nonplanar::HeadEnvelope &head) const;
-    void merge(const MaterialColumns &other);
     static std::vector<MaterialColumns> laid_before(const std::vector<const MaterialColumns *> &runs);
     double tile_bound(const BoundingBoxf &rect) const;
 private:

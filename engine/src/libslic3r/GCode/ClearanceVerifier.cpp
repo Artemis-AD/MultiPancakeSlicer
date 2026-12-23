@@ -1448,21 +1448,6 @@ std::vector<double> &MaterialColumns::writable(size_t t)
     return *block;
 }
 
-void MaterialColumns::merge(const MaterialColumns &other)
-{
-    for (size_t t = 0; t < m_blocks.size(); ++t) {
-        const auto &from = other.m_blocks[t];
-        if (!from) continue;
-        if (!m_blocks[t]) m_blocks[t] = from;
-        else if (m_blocks[t] != from) {
-            std::vector<double> &to = writable(t);
-            for (size_t i = 0; i < to.size(); ++i) to[i] = std::max(to[i], (*from)[i]);
-        }
-        m_tiles[t] = std::max(m_tiles[t], other.m_tiles[t]);
-    }
-    m_ceiling = std::max(m_ceiling, other.m_ceiling);
-}
-
 std::vector<MaterialColumns> MaterialColumns::laid_before(const std::vector<const MaterialColumns *> &runs)
 {
     std::vector<MaterialColumns> out;
