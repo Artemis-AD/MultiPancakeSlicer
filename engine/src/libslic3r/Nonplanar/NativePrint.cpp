@@ -38,6 +38,8 @@
 
 #include <boost/log/trivial.hpp>
 #include <boost/nowide/fstream.hpp>
+#include <tbb/blocked_range.h>
+#include <tbb/parallel_for.h>
 
 #include <algorithm>
 #include <atomic>
@@ -1225,6 +1227,7 @@ void build_native_patch(PrintObject &object, const std::shared_ptr<const LayerFi
             roads.push_back(std::move(r));
         }
     }
+    std::vector<std::pair<size_t, const ExtrusionPath *>> sources;
     for (size_t k = 1; k < n; ++k) {
         seam_k = k;
         const Layer &layer = *sliced.layers()[k];
@@ -1235,9 +1238,14 @@ void build_native_patch(PrintObject &object, const std::shared_ptr<const LayerFi
         // Layer::make_fills already copies thin fills into fills.
         for (const LayerRegion *region : layer.regions())
             flatten(&region->fills, paths);
-        for (const ExtrusionPath *path : paths) {
-            if (path->polyline.points.size() < 2)
-                continue;
+        for (const ExtrusionPath *path : paths)
+            if (path->polyline.points.size() >= 2)
+                sources.emplace_back(k, path);
+    }
+    std::vector<FieldRoad> lifted(sources.size());
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, sources.size(), 4), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t s = range.begin(); s < range.end(); ++s) {
+            const auto [k, path] = sources[s];
             Polyline road;
             for (const Point3 &p : path->polyline.points)
                 road.points.emplace_back(p.x() + c_scaled.x(), p.y() + c_scaled.y());
@@ -1302,12 +1310,16 @@ void build_native_patch(PrintObject &object, const std::shared_ptr<const LayerFi
             r.deformed.reserve(m);
             for (const Vec3d &p : tips)
                 r.deformed.emplace_back(p.x(), p.y(), mids[k]);
-            r.tip   = std::move(tips);
-            r.layer = k - layer_offset;
-            points += m;
+            r.tip     = std::move(tips);
+            r.layer   = k - layer_offset;
+            lifted[s] = std::move(r);
+        }
+    });
+    for (FieldRoad &r : lifted)
+        if (r.path) {
+            points += r.tip.size();
             roads.push_back(std::move(r));
         }
-    }
     if (use_native_planar_support && object.config().enable_support.value) {
         std::vector<FieldRoad> planar = native_planar_support_roads(object, *field, roads, domains, tops, first, h, raft, host->print_z);
         for (FieldRoad &r : planar)
