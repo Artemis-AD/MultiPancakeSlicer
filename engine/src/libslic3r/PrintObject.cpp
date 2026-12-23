@@ -2975,18 +2975,19 @@ PrintObject::detect_nonplanar_surfaces()
         for (LayerRegion *layerm : layer->m_regions)
             layerm->clear_nonplanar_surfaces();
 
-    for (Layer *layer : m_layers) {
+    tbb::parallel_for(size_t(0), m_layers.size(), [this](size_t i) {
+        Layer *layer = m_layers[i];
         layer->region_slices_before_nonplanar.clear();
         layer->lslices_before_nonplanar.clear();
         if (layer->id() == 0)
-            continue;
+            return;
         Polygons merged;
         for (LayerRegion *layerm : layer->m_regions) {
             layer->region_slices_before_nonplanar.emplace_back(to_expolygons(layerm->slices.surfaces));
             polygons_append(merged, to_polygons(layerm->slices.surfaces));
         }
         layer->lslices_before_nonplanar = union_safety_offset_ex(merged);
-    }
+    });
 
     for (size_t region_id = 0; region_id < this->num_printing_regions(); ++ region_id) {
         m_print->throw_if_canceled();
@@ -3171,12 +3172,14 @@ PrintObject::detect_nonplanar_surfaces()
         }
 
     if(moved_surfaces) {
-        for (Layer *layer : m_layers)
+        tbb::parallel_for(size_t(0), m_layers.size(), [this](size_t i) {
+            Layer *layer = m_layers[i];
             if (layer->id() > 0) {
                 for (LayerRegion *layerm : layer->m_regions)
                     layerm->merge_nonplanar_shell_slices();
                 layer->make_slices();
             }
+        });
         for (Layer *layer : m_layers) {
             layer->lslices_bboxes.clear();
             for (const ExPolygon &expoly : layer->lslices)
@@ -3301,21 +3304,28 @@ PrintObject::project_nonplanar_surfaces()
         m_nonplanar_repair->curved_scaffold->generation = generation;
     }
     std::map<float, ExPolygons> inset_footprints;
-    for (size_t i = 0; i < m_layers.size(); ++i)
+    auto inset_of = [](const LayerRegion &region) { return -float(0.5 * region.flow(frTopSolidInfill).scaled_width()); };
+    for (const Layer *layer : m_layers)
+        for (const LayerRegion *region : layer->regions())
+            if (const float inset = inset_of(*region); inset_footprints.count(inset) == 0)
+                inset_footprints.emplace(inset, offset_ex(patch_footprint, inset));
+    tbb::parallel_for(size_t(0), m_layers.size(), [&](size_t i) {
         for (size_t r = 0; r < m_layers[i]->region_count(); ++r) {
-            LayerRegion &region = *m_layers[i]->get_region(int(r));
-            const float inset = -float(0.5 * region.flow(frTopSolidInfill).scaled_width());
-            auto footprint = inset_footprints.find(inset);
-            if (footprint == inset_footprints.end())
-                footprint = inset_footprints.emplace(inset, offset_ex(patch_footprint, inset)).first;
-            ExPolygons area = intersection_ex(replaced[i][r], footprint->second, ApplySafetyOffset::No);
+            ExPolygons &area = replaced[i][r];
+            area = intersection_ex(area, inset_footprints.at(inset_of(*m_layers[i]->get_region(int(r)))), ApplySafetyOffset::No);
             for (const ThinShell &shell : thin_shells)
                 if (!area.empty() && m_layers[i]->slice_z >= shell.bottom && m_layers[i]->slice_z <= shell.top + m_layers[i]->height)
                     area = diff_ex(area, shell.area, ApplySafetyOffset::No);
-            const LayerRegion &source_shell = *shells[i]->get_region(int(r));
-            if (!area.empty() || source_shell.has_extrusions())
-                m_nonplanar_repair->curved_scaffold->remember(region);
-            if (!area.empty()) {
+        }
+    });
+    for (size_t i = 0; i < m_layers.size(); ++i)
+        for (size_t r = 0; r < m_layers[i]->region_count(); ++r)
+            if (!replaced[i][r].empty() || shells[i]->get_region(int(r))->has_extrusions())
+                m_nonplanar_repair->curved_scaffold->remember(*m_layers[i]->get_region(int(r)));
+    tbb::parallel_for(size_t(0), m_layers.size(), [&](size_t i) {
+        for (size_t r = 0; r < m_layers[i]->region_count(); ++r) {
+            LayerRegion &region = *m_layers[i]->get_region(int(r));
+            if (const ExPolygons &area = replaced[i][r]; !area.empty()) {
                 const BoundingBox box = get_extents(area);
                 Nonplanar::clip_planar_remainder(region.perimeters, area, box);
                 Nonplanar::clip_planar_remainder(region.fills, area, box);
@@ -3325,6 +3335,7 @@ PrintObject::project_nonplanar_surfaces()
             region.perimeters.append(std::move(shell.perimeters.entities));
             region.fills.append(std::move(shell.fills.entities));
         }
+    });
     auto &scaffold = *m_nonplanar_repair->curved_scaffold;
     if (scaffold.restored) {
         for (const auto &saved : scaffold.regions) {
