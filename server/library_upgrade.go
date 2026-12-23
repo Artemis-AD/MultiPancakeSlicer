@@ -73,20 +73,17 @@ type upgradeContext struct {
 	report        map[string]int
 	beforeCommit  []func(m *libraryMigration) error
 	afterCommit   []func() error
-	workspaceRaw  []byte
+	workspaceData *workspaceData
 	workspaceErr  error
 	workspaceRead bool
 }
 
-func (c *upgradeContext) workspace() ([]byte, error) {
+func (c *upgradeContext) workspace() (*workspaceData, error) {
 	if !c.workspaceRead {
 		c.workspaceRead = true
-		c.workspaceRaw, c.workspaceErr = os.ReadFile(filepath.Join(c.store.dir, "workspace", "workspace.json"))
-		if errors.Is(c.workspaceErr, os.ErrNotExist) {
-			c.workspaceRaw, c.workspaceErr = nil, nil
-		}
+		c.workspaceData, _, c.workspaceErr = loadWorkspace(filepath.Join(c.store.dir, "workspace"))
 	}
-	return c.workspaceRaw, c.workspaceErr
+	return c.workspaceData, c.workspaceErr
 }
 
 func (c *upgradeContext) counted(run func() ([]string, error)) ([]string, error) {

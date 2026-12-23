@@ -366,11 +366,11 @@ func (l *libraryStore) upgradeToV11(c *upgradeContext, doc map[string]json.RawMe
 		return nil, err
 	}
 	laid, err := layoutTraylessSlots(doc, l.catalog, func() (map[string][]map[int]int, error) {
-		raw, err := c.workspace()
-		if err != nil || raw == nil {
-			return nil, err
+		w, err := c.workspace()
+		if err != nil {
+			return nil, fmt.Errorf("workspace.json: %w", err)
 		}
-		return projectNozzleVotes(raw)
+		return projectNozzleVotes(w), nil
 	})
 	if err != nil {
 		return nil, err

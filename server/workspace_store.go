@@ -29,7 +29,10 @@ type workspaceStore struct {
 	mu             sync.Mutex
 	root           string
 	cached         *workspaceData
+	index          []byte
 	stamp          [2]int64
+	blocked        error
+	blockedAt      time.Time
 	views          map[string]any
 	leases         map[string]*projectLease
 	watch          sync.Mutex
@@ -118,61 +121,20 @@ func (d *workspaceData) clone() *workspaceData {
 }
 func fileStamp(info os.FileInfo) [2]int64 { return [2]int64{info.Size(), info.ModTime().UnixNano()} }
 
-func (st *workspaceStore) read() (*workspaceData, error) {
-	path := filepath.Join(st.root, "workspace.json")
-	info, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return newWorkspaceData(), nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if st.cached != nil && st.stamp == fileStamp(info) {
-		return st.cached.clone(), nil
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	d, err := decodeWorkspace(raw)
-	if err != nil {
-		return nil, err
-	}
-	before := len(d.Migrations)
-	ran, err := migrateWorkspace(d, time.Now(), st.root)
-	if err != nil {
-		return nil, fmt.Errorf("workspace migration: %w (nothing was recorded; it runs again on the next read)", err)
-	}
-	if len(ran) > 0 {
-		stamp := time.Now().UTC().Format("20060102T150405Z")
-		backup := fmt.Sprintf("workspace.v%d.%s.json", d.Schema, stamp)
-		if err := writeBackup(filepath.Join(st.root, backup), raw); err != nil {
-			return nil, fmt.Errorf("workspace migration: the backup %s could not be written, nothing changed: %w", backup, err)
-		}
-		encoded, err := d.encode()
-		if err == nil {
-			_, err = decodeWorkspace(encoded)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("workspace migration %v: the result does not read back, nothing changed (backup %s): %w", ran, backup, err)
-		}
-		if err := st.save(d); err != nil {
-			return nil, err
-		}
-		log.Printf("workspace: ran migrations %v (%d recorded before), backup %s", ran, before, backup)
-		return d, nil
-	}
-	st.cached, st.stamp, st.views = d.clone(), fileStamp(info), nil
-	return d, nil
-}
-
 func decodeWorkspace(raw []byte) (*workspaceData, error) {
 	var d workspaceData
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return nil, err
 	}
-	if d.Schema != 1 || d.Projects == nil || d.Drafts == nil || d.Values == nil || d.Operations == nil || d.Adoptions == nil || d.Aliases == nil {
+	if d.Schema != 1 {
 		return nil, errors.New("Invalid workspace data format.")
+	}
+	return &d, d.check()
+}
+
+func (d *workspaceData) check() error {
+	if d.Projects == nil || d.Drafts == nil || d.Values == nil || d.Operations == nil || d.Adoptions == nil || d.Aliases == nil {
+		return errors.New("Invalid workspace data format.")
 	}
 	if d.Folders == nil {
 		d.Folders = map[string]workspaceFolder{}
@@ -184,15 +146,15 @@ func decodeWorkspace(raw []byte) (*workspaceData, error) {
 		}
 		if project.Record == nil {
 			if !project.Archived {
-				return nil, fmt.Errorf("Active project %s couldn't be found in storage.", id)
+				return fmt.Errorf("Active project %s couldn't be found in storage.", id)
 			}
 			continue
 		}
 		if _, err := projectRecord(project.Record, id); err != nil {
-			return nil, fmt.Errorf("Saved project %s has corrupted data: %w", id, err)
+			return fmt.Errorf("Saved project %s has corrupted data: %w", id, err)
 		}
 	}
-	return &d, nil
+	return nil
 }
 func durableJSON(path string, value any) error {
 	raw, err := json.Marshal(value)
@@ -302,79 +264,6 @@ func syncWorkspaceDirectory(path string) error {
 	defer f.Close()
 	return f.Sync()
 }
-func (st *workspaceStore) save(d *workspaceData) error {
-	path := filepath.Join(st.root, "workspace.json")
-	st.cached, st.views = nil, nil
-	raw, err := d.encode()
-	if err != nil {
-		return err
-	}
-	if err := durableWrite(path, raw); err != nil {
-		return err
-	}
-	if info, err := os.Stat(path); err == nil {
-		st.cached, st.stamp = d.clone(), fileStamp(info)
-	}
-	return nil
-}
-
-func (d *workspaceData) encode() ([]byte, error) {
-	rest := *d
-	rest.Projects, rest.Drafts = nil, nil
-	head, err := json.Marshal(rest)
-	if err != nil {
-		return nil, err
-	}
-	var projects, drafts bytes.Buffer
-	if err = encodeVerbatim(&projects, d.Projects, `{"record":null`, func(p workspaceProject) (workspaceProject, json.RawMessage) {
-		raw := p.Record
-		p.Record = nil
-		return p, raw
-	}); err != nil {
-		return nil, err
-	}
-	if err = encodeVerbatim(&drafts, d.Drafts, `,"document":null`, func(dr workspaceDraft) (workspaceDraft, json.RawMessage) {
-		raw := dr.Document
-		dr.Document = nil
-		return dr, raw
-	}); err != nil {
-		return nil, err
-	}
-	return bytes.Replace(head, []byte(`"projects":null,"drafts":null`), []byte(`"projects":`+projects.String()+`,"drafts":`+drafts.String()), 1), nil
-}
-
-func encodeVerbatim[V any](b *bytes.Buffer, m map[string]V, marker string, split func(V) (V, json.RawMessage)) error {
-	keys := make([]string, 0, len(m))
-	for key := range m {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	b.WriteByte('{')
-	for i, key := range keys {
-		value, raw := split(m[key])
-		entry, err := json.Marshal(value)
-		if err != nil {
-			return err
-		}
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		k, _ := json.Marshal(key)
-		b.Write(k)
-		b.WriteByte(':')
-		if at := bytes.Index(entry, []byte(marker)); at >= 0 && raw != nil {
-			at += len(marker) - len("null")
-			b.Write(entry[:at])
-			b.Write(raw)
-			b.Write(entry[at+len("null"):])
-		} else {
-			b.Write(entry)
-		}
-	}
-	b.WriteByte('}')
-	return nil
-}
-
 func (st *workspaceStore) derived(key string, build func() any) any {
 	if v, ok := st.views[key]; ok {
 		return v
