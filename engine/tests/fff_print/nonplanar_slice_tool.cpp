@@ -4020,9 +4020,14 @@ int main(int argc, char **argv)
         if (! args.json.empty() && !np_kind.empty())
             record["text_summary"]["nonplanar_other_kind_s"] = text_value(np_kind.begin()->second) + " " + np_kind.begin()->first;
         std::map<std::string, double> role_time;
-        for (const auto &m : result.moves)
-            role_time[m.type == EMoveType::Extrude ? ExtrusionEntity::role_to_string(m.extrusion_role) : std::string("Travel and other")] +=
-                m.time[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
+        std::array<double *, 257> role_slots{};
+        for (const auto &m : result.moves) {
+            const bool extrude = m.type == EMoveType::Extrude;
+            double *&slot = role_slots[extrude ? 1 + size_t(uint8_t(m.extrusion_role)) : 0];
+            if (slot == nullptr)
+                slot = &role_time[extrude ? ExtrusionEntity::role_to_string(m.extrusion_role) : std::string("Travel and other")];
+            *slot += m.time[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
+        }
         for (const auto &[role, t] : role_time)
             std::cout << "role_time_s " << t << " " << role << "\n";
         if (! args.json.empty() && !role_time.empty())
@@ -4034,22 +4039,23 @@ int main(int argc, char **argv)
                    << m.time[size_t(PrintEstimatedStatistics::ETimeMode::Normal)] << ' ' << int(result.state(m).nonplanar_patch_shell != 0xFF) << '\n';
         }
         std::map<std::string, double> feature_time;
+        std::array<std::array<double *, 261>, 2> feature_slots{};
+        static constexpr std::array<const char *, 5> move_kinds = { "retract", "move xyz", "move xy", "move z", "other" };
         for (size_t i = 0; i < result.moves.size(); ++i) {
             const auto &m  = result.moves[i];
             const bool  np = result.state(m).nonplanar_patch_shell != 0xFF;
-            std::string kind;
+            size_t kind;
             if (m.type == EMoveType::Extrude)
-                kind = ExtrusionEntity::role_to_string(m.extrusion_role);
+                kind = move_kinds.size() + size_t(uint8_t(m.extrusion_role));
             else {
                 const Vec3f d  = i > 0 ? Vec3f(m.position - result.moves[i - 1].position) : Vec3f::Zero();
                 const bool  xy = std::abs(d.x()) + std::abs(d.y()) > 1e-4f, z = std::abs(d.z()) > 1e-4f;
-                kind = m.type == EMoveType::Retract || m.type == EMoveType::Unretract ? "retract" :
-                       xy && z                                                       ? "move xyz" :
-                       xy                                                            ? "move xy" :
-                       z                                                             ? "move z" :
-                                                                                       "other";
+                kind = m.type == EMoveType::Retract || m.type == EMoveType::Unretract ? 0 : xy && z ? 1 : xy ? 2 : z ? 3 : 4;
             }
-            feature_time[(np ? "np " : "planar ") + kind] += m.time[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
+            double *&slot = feature_slots[np][kind];
+            if (slot == nullptr)
+                slot = &feature_time[(np ? "np " : "planar ") + (kind < move_kinds.size() ? std::string(move_kinds[kind]) : ExtrusionEntity::role_to_string(m.extrusion_role))];
+            *slot += m.time[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
         }
         for (const auto &[kind, t] : feature_time)
             std::cout << "feature_time_s " << t << " " << kind << "\n";

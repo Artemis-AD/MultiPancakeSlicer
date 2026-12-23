@@ -23,7 +23,27 @@
 #include <vector>
 
 namespace {
-template<class T> void move_le(std::ostream &out, T value)
+class MoveSink
+{
+public:
+    explicit MoveSink(std::ostream &out) : m_out(out) { m_data.reserve(Capacity); }
+    void write(const char *bytes, size_t size)
+    {
+        if (m_data.size() + size > Capacity) flush();
+        m_data.insert(m_data.end(), bytes, bytes + size);
+    }
+    void flush()
+    {
+        m_out.write(m_data.data(), std::streamsize(m_data.size()));
+        m_data.clear();
+    }
+private:
+    static constexpr size_t Capacity = size_t(1) << 20;
+    std::ostream     &m_out;
+    std::vector<char> m_data;
+};
+
+template<class T> void move_le(MoveSink &out, T value)
 {
     static_assert(std::is_integral_v<T>);
     using U = std::make_unsigned_t<T>;
@@ -32,7 +52,7 @@ template<class T> void move_le(std::ostream &out, T value)
     for (size_t i = 0; i < sizeof(T); ++i) bytes[i] = char(bits >> (8 * i));
     out.write(bytes, sizeof(bytes));
 }
-void move_float(std::ostream &out, float value)
+void move_float(MoveSink &out, float value)
 {
     static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
     uint32_t bits;
@@ -84,7 +104,8 @@ void write_moves(const std::string &path, const GCodeProcessorResult &result, co
     const fs::path destination(path);
     const fs::path temporary = destination.parent_path() / fs::unique_path(destination.filename().string() + ".%%%%%%.tmp");
     try {
-        boost::nowide::ofstream out(temporary.string(), std::ios::binary | std::ios::trunc);
+        boost::nowide::ofstream file(temporary.string(), std::ios::binary | std::ios::trunc);
+        MoveSink out(file);
         out.write("ORCAMV01", 8);
         for (uint32_t value : {64u, 52u + (extended ? 8u : 0u) + (road_ids ? 4u : 0u), 32u, 16u, 1u, (extended ? 1u : 0u) | (road_ids ? 2u : 0u)}) move_le(out, value);
         move_le(out, uint64_t(result.moves.size()));
@@ -125,9 +146,10 @@ void write_moves(const std::string &path, const GCodeProcessorResult &result, co
         for (const Layer &layer : layers) {
             move_le(out, layer.id); move_le(out, layer.first); move_float(out, layer.z);
         }
-        out.write(json.data(), std::streamsize(json.size()));
-        out.close();
-        if (!out) throw std::runtime_error("cannot write move stream " + path);
+        out.write(json.data(), json.size());
+        out.flush();
+        file.close();
+        if (!file) throw std::runtime_error("cannot write move stream " + path);
         fs::rename(temporary, destination);
     } catch (...) {
         boost::system::error_code ignored;
