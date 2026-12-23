@@ -112,6 +112,7 @@
 #include <iterator>
 #include <mutex>
 #include <new>
+#include <future>
 #include <optional>
 #include <tuple>
 #include <ostream>
@@ -754,11 +755,13 @@ DynamicPrintConfig resolve(const Args &a, Preset::Type type, const std::string &
             preset_name = fs::path(name).stem().string();
         filament_id = key_values[BBL_JSON_KEY_FILAMENT_ID];
     } else if (type == Preset::TYPE_PRINTER) {
-        const auto [printer, variant] = catalog_variant(a.catalog, name);
+        const auto        loaded             = catalog_variant(a.catalog, name);
+        const auto &[printer, variant] = loaded.get();
         apply_record_values(config, printer.at("base"));
         apply_record_values(config, variant.at("values"));
     } else {
-        const nlohmann::json product = catalog_product(a.catalog, type == Preset::TYPE_PRINT ? "prints" : "filaments", name);
+        const auto            loaded  = catalog_product(a.catalog, type == Preset::TYPE_PRINT ? "prints" : "filaments", name);
+        const nlohmann::json &product = loaded.get();
         apply_record_values(config, product.at("base"));
         for (const nlohmann::json &tuning : product.at("tunings")) {
             const auto &fits = tuning.at("fits");
@@ -887,7 +890,7 @@ nlohmann::json catalog_printer(const Args &args)
 {
     if (fs::path(args.printer).extension() == ".json" && fs::is_regular_file(args.printer))
         return nlohmann::json::object();
-    return catalog_variant(args.catalog, args.printer).first;
+    return catalog_variant(args.catalog, args.printer).get().first;
 }
 std::string printer_model_value(const Args &args, const std::string &key)
 {
@@ -3478,7 +3481,19 @@ int main(int argc, char **argv)
         fs::create_directories(datadir);
         set_data_dir(datadir.string());
         set_temporary_dir(datadir.string());
-        Nonplanar::HeadLibrary::instance().reload();
+        std::future<void> heads = std::async(std::launch::async, []() { Nonplanar::HeadLibrary::instance().reload(); });
+        const auto is_preset_file = [](const std::string &name) { return fs::path(name).extension() == ".json" && fs::is_regular_file(name); };
+        if (args.detect_regions.empty() && args.explode_3mf.empty() && !args.text_fonts && args.mesh_operation.empty() &&
+            args.verify_gcode.empty() && args.flatten_catalog.empty()) {
+            if (!is_preset_file(args.printer))
+                catalog_variant(args.catalog, args.printer);
+            if (!is_preset_file(args.process))
+                catalog_product(args.catalog, "prints", args.process);
+            for (const std::string &filament : args.filaments)
+                if (!is_preset_file(filament))
+                    catalog_product(args.catalog, "filaments", filament);
+        } else
+            heads.get();
         if (!args.detect_regions.empty()) {
             PrintConfig printer_config;
             if (!args.printer.empty())
@@ -3583,6 +3598,8 @@ int main(int argc, char **argv)
         }
         config.apply(resolve(args, Preset::TYPE_PRINT, args.process));
         apply_filaments(args, config);
+        if (heads.valid())
+            heads.get();
         Model model;
         const bool project_input = boost::algorithm::iequals(fs::path(args.model).extension().string(), ".3mf");
         if (args.plate_index && !project_input && args.plate.empty())
@@ -3830,7 +3847,8 @@ int main(int argc, char **argv)
 
         std::mutex progress_mutex;
         int last_percent = 0, export_percent = 0;
-        Print print;
+        Print *const print_until_exit = new Print;
+        Print &print = *print_until_exit;
         if (classic_params)
             print.set_calib_params(*classic_params);
         print.is_BBL_printer() = config.opt_string("printer_model").rfind("Bambu Lab", 0) == 0;
@@ -4162,8 +4180,11 @@ int main(int argc, char **argv)
             const ClearanceParams params = clearance_params(print.config(), print_clearance_mode(print), true);
             result.clearance_report   = verify_clearance(result, params, *make_tool_kinematics(print.config()));
         }
+        std::future<void> moves_written;
         if (!args.moves_out.empty() && args.moves_extended)
-            write_moves(args.moves_out, result, args.filaments, print_statistics_json(print, result), true);
+            moves_written = std::async(std::launch::async, [&args, &result = std::as_const(result), statistics = print_statistics_json(print, result)]() {
+                write_moves(args.moves_out, result, args.filaments, statistics, true);
+            });
         if (!args.tip_out.empty()) {
             const auto       kinematics = make_tool_kinematics(print.config());
             const bool       rotary     = kinematics->rotary_count() > 0;
@@ -4329,10 +4350,14 @@ int main(int argc, char **argv)
                                                 {"seconds", std::chrono::duration<double>(std::chrono::steady_clock::now() - t_floating).count()}};
             }
             slice_model_context(record, print, config, saved_instances);
+            if (moves_written.valid())
+                moves_written.get();
             record["status"] = "sliced";
             write_slice_json(args.json, record);
             progress("json", 100);
         }
+        if (moves_written.valid())
+            moves_written.get();
         if (! args.gcode_3mf.empty()) {
             progress("package", 0);
             write_gcode_3mf(args, model, print, config, result, source_plate.get());

@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <set>
 #include <fstream>
+#include <future>
 #include <tuple>
 #include <initializer_list>
 #include <ios>
@@ -145,7 +146,7 @@ std::vector<std::string> tuning_variants(const DynamicPrintConfig &base, const D
 
 fs::path catalog_file(const std::string &catalog, const std::string &kind) { return fs::path(catalog) / (kind + ".jsonl"); }
 
-nlohmann::json catalog_product(const std::string &catalog, const std::string &kind, const std::string &id)
+nlohmann::json read_catalog_product(const std::string &catalog, const std::string &kind, const std::string &id)
 {
     const fs::path          file = catalog_file(catalog, kind);
     boost::nowide::ifstream in(file.string(), std::ios::binary);
@@ -159,7 +160,9 @@ nlohmann::json catalog_product(const std::string &catalog, const std::string &ki
     throw std::runtime_error(kind + " \"" + id + "\" is not in the catalog");
 }
 
-std::pair<nlohmann::json, nlohmann::json> catalog_variant(const std::string &catalog, const std::string &variant)
+using CatalogVariant = std::pair<nlohmann::json, nlohmann::json>;
+
+CatalogVariant read_catalog_variant(const std::string &catalog, const std::string &variant)
 {
     const fs::path          file = catalog_file(catalog, "printers");
     boost::nowide::ifstream in(file.string(), std::ios::binary);
@@ -174,6 +177,24 @@ std::pair<nlohmann::json, nlohmann::json> catalog_variant(const std::string &cat
                     return {std::move(printer), v};
         }
     throw std::runtime_error("printer variant \"" + variant + "\" is not in the catalog");
+}
+
+std::shared_future<nlohmann::json> catalog_product(const std::string &catalog, const std::string &kind, const std::string &id)
+{
+    static std::map<std::tuple<std::string, std::string, std::string>, std::shared_future<nlohmann::json>> loaded;
+    auto &product = loaded[{catalog, kind, id}];
+    if (!product.valid())
+        product = std::async(std::launch::async, read_catalog_product, catalog, kind, id).share();
+    return product;
+}
+
+std::shared_future<CatalogVariant> catalog_variant(const std::string &catalog, const std::string &variant)
+{
+    static std::map<std::pair<std::string, std::string>, std::shared_future<CatalogVariant>> loaded;
+    auto &printer = loaded[{catalog, variant}];
+    if (!printer.valid())
+        printer = std::async(std::launch::async, read_catalog_variant, catalog, variant).share();
+    return printer;
 }
 
 namespace flatten {
