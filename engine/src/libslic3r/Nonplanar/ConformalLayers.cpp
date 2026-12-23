@@ -22,11 +22,14 @@
 #include <deque>
 #include <limits>
 #include <array>
+#include <list>
 #include <map>
+#include <mutex>
 #include <set>
 #include <iterator>
 #include <unordered_map>
 #include <sstream>
+#include <tuple>
 
 namespace Slic3r::Nonplanar {
 
@@ -170,6 +173,18 @@ void top_envelope(const indexed_triangle_set &mesh, const Vec2d &origin, double 
 
 void nearest_source(const std::vector<char> &source, size_t nx, size_t ny, double g, std::vector<size_t> &nearest, std::vector<double> &dist)
 {
+    constexpr long Near = 128;
+    static const std::vector<double> near_steps = [] {
+        std::vector<double> out(size_t(Near * Near));
+        for (long i = 0; i < Near; ++i)
+            for (long j = 0; j < Near; ++j)
+                out[size_t(i * Near + j)] = std::hypot(double(i), double(j));
+        return out;
+    }();
+    const auto steps = [](long i, long j) {
+        i = std::abs(i), j = std::abs(j);
+        return i < Near && j < Near ? near_steps[size_t(i * Near + j)] : std::hypot(double(i), double(j));
+    };
     nearest.assign(nx * ny, size_t(-1));
     dist.assign(nx * ny, std::numeric_limits<double>::infinity());
     std::deque<size_t> queue;
@@ -188,7 +203,7 @@ void nearest_source(const std::vector<char> &source, size_t nx, size_t ny, doubl
                 if ((di == 0 && dj == 0) || ii < 0 || jj < 0 || ii >= long(nx) || jj >= long(ny))
                     continue;
                 const size_t q = size_t(ii) * ny + size_t(jj);
-                const double dd = g * std::hypot(double(ii - si), double(jj - sj));
+                const double dd = g * steps(ii - si, jj - sj);
                 if (dd + 1e-9 < dist[q]) {
                     dist[q] = dd, nearest[q] = s;
                     queue.push_back(q);
@@ -282,6 +297,12 @@ std::shared_ptr<const ConformalLayerField> build_conformal_layer_field(const ind
             if (follow[k] && dist[k] > 0.5 * MinWidth + g)
                 follow[k] = 0;
     }
+    double reach_of[3][3], step_of[3][3];
+    for (long di = -1; di <= 1; ++di)
+        for (long dj = -1; dj <= 1; ++dj) {
+            reach_of[di + 1][dj + 1] = g * std::hypot(double(di), double(dj)) * tan_max + 0.05;
+            step_of[di + 1][dj + 1]  = Gamma * g * std::hypot(double(di), double(dj));
+        }
     auto label = [&](std::vector<int> &comp, std::vector<std::vector<size_t>> &comps) {
         comp.assign(N, -1);
         comps.clear();
@@ -302,7 +323,7 @@ std::shared_ptr<const ConformalLayerField> build_conformal_layer_field(const ind
                         if (ii < 0 || jj < 0 || ii >= long(nx) || jj >= long(ny))
                             continue;
                         const size_t q = size_t(ii) * ny + size_t(jj);
-                        if (follow[q] && comp[q] < 0 && std::abs(T[q] - T[k]) <= g * std::hypot(double(di), double(dj)) * tan_max + 0.05)
+                        if (follow[q] && comp[q] < 0 && std::abs(T[q] - T[k]) <= reach_of[di + 1][dj + 1])
                             comp[q] = comp[k], stack.push_back(q);
                     }
             }
@@ -373,7 +394,7 @@ std::shared_ptr<const ConformalLayerField> build_conformal_layer_field(const ind
                             const size_t q = size_t(ii) * ny + size_t(jj);
                             if (comp[q] != ci)
                                 continue;
-                            const double step = Gamma * g * std::hypot(double(di), double(dj));
+                            const double step = step_of[di + 1][dj + 1];
                             if (up[q] + step < up[k] - 1e-9)
                                 up[k] = up[q] + step, changed = true;
                             if (dn[q] - step > dn[k] + 1e-9)
@@ -780,6 +801,38 @@ std::string conformal_variant_text(const ConformalVariant &v)
            (v.cap_deg > 0. ? ", " + float_to_string_decimal_point(v.cap_deg) + " degree cap" : std::string());
 }
 
+static std::shared_ptr<const ConformalLayerField> shared_layer_field(const indexed_triangle_set &mesh, const ConformalLayersParams &asked)
+{
+    struct Entry { ConformalLayersParams params; indexed_triangle_set mesh; std::weak_ptr<const ConformalLayerField> field; };
+    static std::mutex       mutex;
+    static std::list<Entry> cache;
+    const auto key = [](const ConformalLayersParams &p) {
+        return std::tie(p.max_angle, p.shells, p.min_ramp, p.layer_height, p.first_layer, p.body_height, p.level_anchor, p.flat_layers, p.pitch,
+                        p.min_area, p.round_sigma, p.max_thickness, p.struck);
+    };
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        cache.remove_if([](const Entry &entry) { return entry.field.expired(); });
+        for (const Entry &entry : cache)
+            if (key(entry.params) == key(asked) && entry.mesh.vertices == mesh.vertices && entry.mesh.indices == mesh.indices)
+                if (auto field = entry.field.lock())
+                    return field;
+    }
+    ConformalLayersParams                      P     = asked;
+    std::shared_ptr<const ConformalLayerField> field = build_conformal_layer_field(mesh, P);
+    if (field && P.body_height > 0.) {
+        if (const double floor_min = field->lowest_ramp_floor(); std::isfinite(floor_min)) {
+            P.level_anchor = P.first_layer + std::floor((floor_min - P.first_layer) / P.body_height + 1e-9) * P.body_height;
+            field          = build_conformal_layer_field(mesh, P);
+        }
+    }
+    if (field) {
+        std::lock_guard<std::mutex> lock(mutex);
+        cache.push_front({ asked, mesh, field });
+    }
+    return field;
+}
+
 std::shared_ptr<const ConformalLayerField> conformal_layers_field(const PrintObject &object, std::string *summary)
 {
     const PrintObjectConfig &oc = object.config();
@@ -809,13 +862,7 @@ std::shared_ptr<const ConformalLayerField> conformal_layers_field(const PrintObj
         P.layer_height = FineBand;
     }
     P.min_ramp = std::max(1, oc.nonplanar_conformal_ramp_layers.value) * P.layer_height;
-    std::shared_ptr<const ConformalLayerField> field = build_conformal_layer_field(mesh, P);
-    if (field && P.body_height > 0.) {
-        if (const double floor_min = field->lowest_ramp_floor(); std::isfinite(floor_min)) {
-            P.level_anchor = P.first_layer + std::floor((floor_min - P.first_layer) / P.body_height + 1e-9) * P.body_height;
-            field          = build_conformal_layer_field(mesh, P);
-        }
-    }
+    const std::shared_ptr<const ConformalLayerField> field = shared_layer_field(mesh, P);
     std::ostringstream out;
     size_t followed = 0;
     double area     = 0.;
