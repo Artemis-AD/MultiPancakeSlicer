@@ -100,7 +100,7 @@ export async function mutation(path: string, init: RequestInit, retry = false, s
   const send = () => {
     const headers = new Headers(init.headers);
     headers.set('X-Orca-Session', sessionId);
-    return onUpload && import.meta.env.MODE !== 'demo' ? sendWithProgress(path, init, headers, onUpload, signal ?? init.signal) : fetch(path, { ...init, headers });
+    return onUpload && import.meta.env.MODE !== 'demo' ? sendWithProgress(path, init, headers, onUpload, signal ?? init.signal) : fetch(path, { ...init, headers, signal: signal ?? init.signal });
   };
   let response = await send();
   if (![502, 503, 504].includes(response.status)) serviceAnswered();

@@ -81,7 +81,7 @@ export async function attachFiles(fd: SliceInput, files: JobFile[], signal?: Abo
   const blobs = new Map(sums.map((sum, i) => [sum, files[i].blob]));
   const unknown = [...blobs.keys()].filter((sum) => !present.has(sum));
   if (unknown.length) {
-    const r = await mutation(appUrl('/api/blobs/missing'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sha256: unknown }) });
+    const r = await mutation(appUrl('/api/blobs/missing'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sha256: unknown }) }, false, signal);
     const { missing } = await r.json() as { missing: string[] };
     for (const sum of unknown) if (!missing.includes(sum)) present.add(sum);
     await upload(new Map(missing.map((sum) => [sum, blobs.get(sum)!])), signal, onUpload);
