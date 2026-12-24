@@ -3,6 +3,7 @@
 #include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/Point.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -43,6 +44,17 @@ public:
     double tilted_clearance(const Vec3d &tip, const Matrix3d &frame, const Nonplanar::HeadEnvelope &head) const;
     static std::vector<MaterialColumns> laid_before(const std::vector<const MaterialColumns *> &runs);
     double tile_bound(const BoundingBoxf &rect) const;
+    size_t tile_count() const { return m_blocks.size(); }
+    size_t tile_bytes() const { return size_t(m_tile) * size_t(m_tile + 1) * sizeof(double); }
+    template<class Fn> void visit_tiles(const Vec3d &a, const Vec3d &b, double width, Fn fn) const
+    {
+        const Vec2d r = Vec2d::Constant(0.5 * std::max(0., width));
+        int x0, y0, x1, y1;
+        cells(BoundingBoxf(a.head<2>().cwiseMin(b.head<2>()) - r, a.head<2>().cwiseMax(b.head<2>()) + r), x0, y0, x1, y1);
+        if (x0 >= x1 || y0 >= y1) return;
+        for (int ty = y0 / m_tile; ty <= (y1 - 1) / m_tile; ++ty)
+            for (int tx = x0 / m_tile; tx <= (x1 - 1) / m_tile; ++tx) fn(size_t(ty) * m_tx + tx);
+    }
 private:
     void cells(const BoundingBoxf &rect, int &x0, int &y0, int &x1, int &y1) const;
     double cell_top(int x, int y) const

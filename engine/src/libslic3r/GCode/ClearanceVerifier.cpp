@@ -379,7 +379,6 @@ public:
     void index()
     {
         m_bounds.resize(size());
-        std::vector<uint32_t> places(size() + 1, 0);
         tbb::parallel_for(tbb::blocked_range<size_t>(0, size(), 1024), [&](const tbb::blocked_range<size_t> &range) {
             for (size_t id = range.begin(); id < range.end(); ++id) {
                 Vec3d lo = Vec3d::Constant(Inf), hi = Vec3d::Constant(-Inf);
@@ -387,49 +386,9 @@ public:
                     lo = lo.cwiseMin(v); hi = hi.cwiseMax(v);
                 }
                 m_bounds[id] = { lo, hi };
-                const std::array<int, 3> a = cell_of(lo), b = cell_of(hi);
-                places[id + 1] = uint32_t((b[0] - a[0] + 1) * (b[1] - a[1] + 1) * (b[2] - a[2] + 1));
             }
         });
-        for (size_t id = 0; id < size(); ++id) {
-            m_top = std::max(m_top, m_bounds[id].second.z());
-            places[id + 1] += places[id];
-        }
-        m_first_place = std::move(places);
-        std::vector<std::pair<uint64_t, uint32_t>> laid(m_first_place.back());
-        tbb::parallel_for(tbb::blocked_range<size_t>(0, size(), 1024), [&](const tbb::blocked_range<size_t> &range) {
-            for (size_t id = range.begin(); id < range.end(); ++id) {
-                size_t at = m_first_place[id];
-                visit(cell_of(m_bounds[id].first), cell_of(m_bounds[id].second), [&](uint64_t key) { laid[at++] = { key, uint32_t(id) }; });
-            }
-        });
-        tbb::parallel_sort(laid.begin(), laid.end());
-        m_ids.resize(laid.size());
-        for (size_t i = 0; i < laid.size(); ++i) {
-            m_ids[i] = laid[i].second;
-            if (i == 0 || laid[i].first != laid[i - 1].first) {
-                m_cell_of.emplace(laid[i].first, uint32_t(m_cells.size()));
-                m_cells.push_back({ uint32_t(i), uint32_t(i), -Inf });
-            }
-            m_cells.back().end = uint32_t(i + 1);
-        }
-        m_places.resize(laid.size());
-        tbb::parallel_for(tbb::blocked_range<size_t>(0, m_cells.size(), 4), [&](const tbb::blocked_range<size_t> &range) {
-            for (size_t c = range.begin(); c < range.end(); ++c) {
-                Cell &cell = m_cells[c];
-                const uint64_t key = laid[cell.begin].first;
-                std::sort(m_ids.begin() + cell.begin, m_ids.begin() + cell.end,
-                          [this](uint32_t x, uint32_t y) { return m_bounds[x].second.z() > m_bounds[y].second.z(); });
-                cell.top = m_bounds[m_ids[cell.begin]].second.z();
-                for (uint32_t i = cell.begin; i < cell.end; ++i) {
-                    size_t at = m_first_place[m_ids[i]];
-                    visit(cell_of(m_bounds[m_ids[i]].first), cell_of(m_bounds[m_ids[i]].second), [&](uint64_t k) {
-                        if (k == key) m_places[at] = { uint32_t(c), i };
-                        ++at;
-                    });
-                }
-            }
-        });
+        lay_cells();
         m_order.resize(size());
         std::iota(m_order.begin(), m_order.end(), 0u);
         if (!m_order.empty()) {
@@ -563,18 +522,96 @@ public:
         if (whole) sort_cells(cells);
         std::tuple<size_t, uint32_t, uint32_t> best { size_t(-1), uint32_t(-1), uint32_t(-1) };
         for (const uint32_t id : tied)
-            for (size_t at = m_first_place[id]; at < m_first_place[id + 1]; ++at)
-                if (const auto it = std::find(cells.begin(), cells.end(), m_places[at].cell); it != cells.end())
-                    best = std::min(best, std::make_tuple(size_t(it - cells.begin()), m_places[at].at, id));
+            visit_places(id, cell_of(lo), cell_of(hi), [&](uint32_t cell, uint32_t at) {
+                best = std::min(best, std::make_tuple(size_t(std::find(cells.begin(), cells.end(), cell) - cells.begin()), at, id));
+            });
         return std::get<2>(best) == uint32_t(-1) ? uint32_t(-1) : m_upright[std::get<2>(best)].move;
     }
 private:
     static constexpr size_t LeafBeads = 4, PatchBeads = 32;
     static constexpr double Near = 0.5;
     struct Cell { uint32_t begin, end; double top; };
-    struct Place { uint32_t cell, at; };
     struct Node { Vec3d min, max, cell_min, cell_max; uint32_t first, last, oldest; };
     struct Shape { uint64_t serial = 0; uint32_t id = 0; Corners corners; BeadAxes axes; };
+
+    void lay_cells()
+    {
+        constexpr size_t SlabPlaces = size_t(4) << 20;
+        int first = std::numeric_limits<int>::max(), last = std::numeric_limits<int>::min();
+        for (const auto &[lo, hi] : m_bounds) {
+            m_top = std::max(m_top, hi.z());
+            first = std::min(first, cell_of(lo)[0]); last = std::max(last, cell_of(hi)[0]);
+        }
+        if (m_bounds.empty()) return;
+        std::vector<int64_t> places(size_t(last - first) + 2, 0);
+        for (const auto &[lo, hi] : m_bounds) {
+            const std::array<int, 3> a = cell_of(lo), b = cell_of(hi);
+            const int64_t            n = int64_t(b[1] - a[1] + 1) * (b[2] - a[2] + 1);
+            places[size_t(a[0] - first)] += n;
+            places[size_t(b[0] - first) + 1] -= n;
+        }
+        size_t total = 0;
+        for (size_t x = 1; x < places.size(); ++x) places[x] += places[x - 1];
+        for (const int64_t n : places) total += size_t(n);
+        m_ids.reserve(total);
+        std::vector<uint32_t> starts(size() + 1, 0);
+        std::vector<std::pair<uint64_t, uint32_t>> laid;
+        for (int from = first, to = first; from <= last; from = to) {
+            size_t count = 0;
+            do count += size_t(places[size_t(to++ - first)]);
+            while (to <= last && count + size_t(places[size_t(to - first)]) <= SlabPlaces);
+            const auto slab = [&](size_t id) {
+                std::array<int, 3> a = cell_of(m_bounds[id].first), b = cell_of(m_bounds[id].second);
+                a[0] = std::max(a[0], from); b[0] = std::min(b[0], to - 1);
+                return std::make_pair(a, b);
+            };
+            tbb::parallel_for(tbb::blocked_range<size_t>(0, size(), 1024), [&](const tbb::blocked_range<size_t> &range) {
+                for (size_t id = range.begin(); id < range.end(); ++id) {
+                    const auto [a, b] = slab(id);
+                    starts[id + 1] = uint32_t(std::max(0, b[0] - a[0] + 1) * (b[1] - a[1] + 1) * (b[2] - a[2] + 1));
+                }
+            });
+            for (size_t id = 0; id < size(); ++id) starts[id + 1] += starts[id];
+            laid.resize(count);
+            tbb::parallel_for(tbb::blocked_range<size_t>(0, size(), 1024), [&](const tbb::blocked_range<size_t> &range) {
+                for (size_t id = range.begin(); id < range.end(); ++id) {
+                    const auto [a, b] = slab(id);
+                    size_t at = starts[id];
+                    visit(a, b, [&](uint64_t key) { laid[at++] = { key, uint32_t(id) }; });
+                }
+            });
+            tbb::parallel_sort(laid.begin(), laid.end());
+            const size_t cells = m_cells.size();
+            for (size_t i = 0; i < laid.size(); ++i) {
+                if (i == 0 || laid[i].first != laid[i - 1].first) {
+                    m_cell_of.emplace(laid[i].first, uint32_t(m_cells.size()));
+                    m_cells.push_back({ uint32_t(m_ids.size()), uint32_t(m_ids.size()), -Inf });
+                }
+                m_ids.push_back(laid[i].second);
+                m_cells.back().end = uint32_t(m_ids.size());
+            }
+            tbb::parallel_for(tbb::blocked_range<size_t>(cells, m_cells.size(), 4), [&](const tbb::blocked_range<size_t> &range) {
+                for (size_t c = range.begin(); c < range.end(); ++c) {
+                    Cell &cell = m_cells[c];
+                    std::sort(m_ids.begin() + cell.begin, m_ids.begin() + cell.end,
+                              [this](uint32_t x, uint32_t y) { return m_bounds[x].second.z() > m_bounds[y].second.z(); });
+                    cell.top = m_bounds[m_ids[cell.begin]].second.z();
+                }
+            });
+        }
+    }
+    template<class Fn> void visit_places(uint32_t id, const std::array<int, 3> &lo, const std::array<int, 3> &hi, Fn fn) const
+    {
+        std::array<int, 3> a = cell_of(m_bounds[id].first), b = cell_of(m_bounds[id].second);
+        for (int axis = 0; axis < 3; ++axis) a[axis] = std::max(a[axis], lo[axis]), b[axis] = std::min(b[axis], hi[axis]);
+        const double top = m_bounds[id].second.z();
+        visit(a, b, [&](uint64_t key) {
+            const uint32_t cell = m_cell_of.at(key);
+            const auto     end  = m_ids.begin() + m_cells[cell].end;
+            const auto     tied = std::partition_point(m_ids.begin() + m_cells[cell].begin, end, [&](uint32_t x) { return m_bounds[x].second.z() > top; });
+            fn(cell, uint32_t(std::find(tied, end, id) - m_ids.begin()));
+        });
+    }
 
     const Shape &shape_of(uint32_t id) const
     {
@@ -910,8 +947,7 @@ private:
             for (size_t i = 0; i < cells.size(); ++i) rank[cells[i]] = uint32_t(i);
             order.clear();
             for (const uint32_t id : struck)
-                for (size_t at = m_first_place[id]; at < m_first_place[id + 1]; ++at)
-                    if (const uint32_t r = rank[m_places[at].cell]; r != uint32_t(-1)) order.emplace_back(r, m_places[at].at);
+                visit_places(id, from, to, [&](uint32_t cell, uint32_t at) { order.emplace_back(rank[cell], at); });
             for (const uint32_t cell : cells) rank[cell] = uint32_t(-1);
             std::sort(order.begin(), order.end());
             for (const auto &[r, at] : order)
@@ -974,8 +1010,7 @@ private:
     std::vector<std::pair<Vec3d, Vec3d>>  m_bounds;
     std::unordered_map<uint64_t, uint32_t> m_cell_of;
     std::vector<Cell>                     m_cells;
-    std::vector<uint32_t>                 m_ids, m_first_place, m_order;
-    std::vector<Place>                    m_places;
+    std::vector<uint32_t>                 m_ids, m_order;
     std::vector<Node>                     m_nodes;
     double                                m_top = -Inf;
 };
@@ -2188,7 +2223,7 @@ ClearanceReport verify_clearance(const GCodeProcessorResult &result, const Clear
                                            kinematics.forward(lerp(last_joints, move_joints, t1)), move.width, move.height, c.run, move.layer_id);
                 else {
                     sweep.columns.deposit(p0, p1, move.width);
-                    if (!nozzle.boxes.empty()) sweep.pending.push_back({ p0, p1, move.width });
+                    if (hits != nullptr && !nozzle.boxes.empty()) sweep.pending.push_back({ p0, p1, move.width });
                 }
             }
         }
@@ -2215,11 +2250,34 @@ ClearanceReport verify_clearance(const GCodeProcessorResult &result, const Clear
     } else {
         const size_t threads = size_t(tbb::this_task_arena::max_concurrency());
         const size_t coarse  = checked.size() / (2 * threads);
-        const size_t target  = coarse > 4096 ? coarse : std::max<size_t>(128, coarse / 4);
-        std::vector<size_t> starts { 0 };
-        for (size_t k = 1; k < checked.size(); ++k)
-            if (!checked[k].extruding && k >= starts.back() + target) starts.push_back(k);
-        starts.push_back(checked.size());
+        const size_t fine    = coarse > 4096 ? coarse : std::max<size_t>(128, coarse / 4);
+        const auto   split   = [&](size_t target) {
+            std::vector<size_t> starts { 0 };
+            for (size_t k = 1; k < checked.size(); ++k)
+                if (!checked[k].extruding && k >= starts.back() + target) starts.push_back(k);
+            starts.push_back(checked.size());
+            return starts;
+        };
+        const auto snapshot_bytes = [&](const std::vector<size_t> &starts) {
+            const MaterialColumns grid(bounds, params.pitch);
+            std::vector<uint32_t> seen(grid.tile_count(), 0);
+            size_t touched = 0;
+            for (size_t r = 0; r + 1 < starts.size(); ++r)
+                for (size_t k = starts[r]; k < starts[r + 1]; ++k) {
+                    const Checked &c = checked[k];
+                    if (!c.extruding || result.moves[c.move].extrusion_role == erCustom) continue;
+                    grid.visit_tiles(move_tip(result, c.last, rotary), move_tip(result, c.move, rotary), result.moves[c.move].width, [&](size_t t) {
+                        if (seen[t] != r + 1) seen[t] = uint32_t(r + 1), ++touched;
+                    });
+                }
+            return touched * 2 * grid.tile_bytes();
+        };
+        constexpr size_t SnapshotBudget = size_t(512) << 20;
+        std::vector<size_t> starts = split(fine);
+        for (size_t target = fine, bytes = snapshot_bytes(starts); bytes > SnapshotBudget && starts.size() > 2; bytes = snapshot_bytes(starts)) {
+            target = std::max(target + target / 4, size_t(std::ceil(double(target) * double(bytes) / double(SnapshotBudget))));
+            starts = split(target);
+        }
         const size_t runs = starts.size() - 1;
         std::vector<Sweep> deltas;
         deltas.reserve(runs);
@@ -2239,26 +2297,23 @@ ClearanceReport verify_clearance(const GCodeProcessorResult &result, const Clear
                 uint32_t laid = 0;
                 for (size_t k = starts[r]; k < starts[r + 1]; ++k) {
                     Checked &c = checked[k];
-                    if (!c.extruding && k != starts[r]) delta.flush();
                     c.beads = laid;
                     step(delta, beads, k, nullptr);
                     laid += uint32_t(bead_pieces(k));
                 }
                 run_laid[r] = laid;
-                delta.flush();
             }
         });
         std::vector<Sweep> copies;
         copies.reserve(runs);
         {
-            std::vector<const MaterialColumns *> columns, previous;
-            for (const Sweep &delta : deltas) {
-                columns.push_back(&delta.columns);
-                previous.push_back(&delta.previous);
+            std::vector<const MaterialColumns *> columns;
+            for (const Sweep &delta : deltas) columns.push_back(&delta.columns);
+            std::vector<MaterialColumns> before = MaterialColumns::laid_before(columns);
+            for (size_t r = 0; r < runs; ++r) {
+                MaterialColumns previous = nozzle.boxes.empty() ? MaterialColumns(bounds, params.pitch) : before[r];
+                copies.push_back({ std::move(before[r]), std::move(previous) });
             }
-            std::vector<MaterialColumns> columns_before = MaterialColumns::laid_before(columns), previous_before = MaterialColumns::laid_before(previous);
-            for (size_t r = 0; r < runs; ++r)
-                copies.push_back({ std::move(columns_before[r]), std::move(previous_before[r]) });
         }
         deltas.clear();
         size_t laid = 0;
