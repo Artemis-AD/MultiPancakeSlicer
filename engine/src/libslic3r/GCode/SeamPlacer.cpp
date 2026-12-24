@@ -433,7 +433,7 @@ struct GlobalModelInfo {
   std::vector<float> mesh_samples_visibility;
   CoordinateFunctor mesh_samples_coordinate_functor;
   KDTreeIndirect<3, float, CoordinateFunctor> mesh_samples_tree { CoordinateFunctor { } };
-  float mesh_samples_radius;
+  float mesh_samples_radius = 0.f;
 
   indexed_triangle_set enforcers;
   indexed_triangle_set blockers;
@@ -890,6 +890,8 @@ void compute_global_occlusion(GlobalModelInfo &result, const PrintObject *po,
 
   result.mesh_samples = sample_its_uniform_parallel(SeamPlacer::raycasting_visibility_samples_count,
                                                     triangle_set);
+  if (result.mesh_samples.positions.empty())
+    return;
   result.mesh_samples_coordinate_functor = CoordinateFunctor(&result.mesh_samples.positions);
   result.mesh_samples_tree = KDTreeIndirect<3, float, CoordinateFunctor>(result.mesh_samples_coordinate_functor,
                                                                          result.mesh_samples.positions.size());
@@ -1864,11 +1866,19 @@ void SeamPlacer::place_seam(const Layer *layer, ExtrusionLoop &loop,
 }
 
 std::future<void> prepare_seam_occlusion(const Print &print, std::function<void(void)> throw_if_canceled) {
+  constexpr size_t PreparedFacets = 1000000;
+  const auto facets = [](const PrintObject &object) {
+    size_t count = 0;
+    for (const ModelVolume *volume : object.model_object()->volumes)
+      if (volume->is_model_part() || volume->is_negative_volume())
+        count += volume->mesh().facets_count();
+    return count;
+  };
   std::vector<const PrintObject *> objects;
   for (const PrintObject *po : print.objects())
     if (const SeamPosition position = po->config().seam_position.value;
         !po->get_shared_object() && objects.size() < SeamPlacerImpl::occlusion_cache_capacity &&
-        (position == spAligned || position == spNearest || position == spAlignedBack))
+        (position == spAligned || position == spNearest || position == spAlignedBack) && facets(*po) <= PreparedFacets)
       objects.emplace_back(po);
   return std::async(std::launch::async, [objects = std::move(objects), throw_if_canceled = std::move(throw_if_canceled)]() {
     tbb::task_arena arena(tbb::task_arena::automatic, 1, tbb::task_arena::priority::low);
