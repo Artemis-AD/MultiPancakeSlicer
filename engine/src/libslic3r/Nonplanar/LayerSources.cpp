@@ -1047,10 +1047,10 @@ std::unique_ptr<SmoothMorphField> morph_field(const PrintObject &object, const i
                                 << ".." << bent.max_ratio;
         if (grain_note != nullptr && grain.strength > 0.) {
             if (grain.kind == NonplanarGrain::Wood && bent.knots == 0)
-                *grain_note = "No wall tall enough for a wood knot—grain skipped.";
+                *grain_note = "No wall tall enough for a wood knot—grain skipped";
             else if (bent.applied < 0.75)
                 *grain_note = "Lowered grain to " + std::to_string(int(std::lround(100. * bent.applied * grain.strength))) +
-                              "% for clearance.";
+                              "% for clearance";
         }
     }
     auto out = std::make_unique<SmoothMorphField>(std::move(field), P.z0, offset, cap, whole_levels);
@@ -1099,7 +1099,7 @@ std::unique_ptr<LayerField> build_smooth_morph(const PrintObject &object, std::s
         std::ostringstream why;
         why << std::fixed << std::setprecision(1) << "Smooth morph capped tops at " << Geometry::rad2deg(std::atan(cap))
             << " deg (Max curved top angle: " << object.config().nonplanar_curved_max_angle.value << " deg) to clear "
-            << (object.has_support() ? "support" : "other objects or copies") << " between bands.";
+            << (object.has_support() ? "support" : "other objects or copies") << " between bands";
         *limit = why.str();
     }
     std::string grain_note;
