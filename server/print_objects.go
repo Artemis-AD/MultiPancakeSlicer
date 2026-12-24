@@ -114,11 +114,13 @@ func (st *PrinterStatus) applyMoonrakerObjects(raw json.RawMessage) {
 		Excluded []string `json:"excluded_objects"`
 		Current  string   `json:"current_object"`
 	}
-	if !st.inPrint() || len(raw) == 0 || json.Unmarshal(raw, &report) != nil {
+	if !st.inPrint() || len(raw) == 0 || decodeLoose(raw, &report) != nil {
 		return
 	}
 	for _, o := range report.Objects {
-		st.Objects = append(st.Objects, PrintObject{ID: o.Name, Name: o.Name})
+		if o.Name != "" {
+			st.Objects = append(st.Objects, PrintObject{ID: o.Name, Name: o.Name})
+		}
 	}
 	st.SkippedObjects = report.Excluded
 	st.CurrentObject = report.Current
@@ -173,30 +175,9 @@ func moonrakerSkipScript(names []string) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-func (s *Server) skipMoonrakerObjects(ctx context.Context, p *PrinterConfig, secret, script string, ids []string) commandResult {
-	failed := func(state CommandState, code string, args ...any) commandResult {
-		f := newFailure(code, args...)
-		return commandResult{State: state, Error: f.Error, Code: f.Code, Step: f.Step}
-	}
-	h, base, err := httpSession(ctx, p, secret)
-	if err != nil {
-		return failed("", "control_not_sent", redact(err.Error(), secret))
-	}
-	body, _ := json.Marshal(map[string]string{"script": script})
-	_, err = h.call(ctx, "POST", base.JoinPath("printer/gcode/script").String(), body, nil)
-	if err != nil && ctx.Err() == nil {
-		return failed("", "control_not_sent", redact(err.Error(), secret))
-	}
-	s.sends.hub.poke(p.Printer)
-	if st, ok := s.sends.hub.watched(ctx, p.Printer, controlWait, func(st PrinterStatus) bool { return st.skipped(ids) }); !ok || !st.skipped(ids) {
-		return failed(CommandUnconfirmed, "control_unconfirmed", p.Name, "the skip")
-	}
-	return commandResult{State: CommandConfirmed}
-}
-
 func (s *Server) skipObjects(w http.ResponseWriter, r *http.Request) {
 	p := s.sends.printer(r.PathValue("printer"))
-	if p == nil || p.Kind != "bambu-lan" && p.Kind != "moonraker" {
+	if p == nil || !p.capabilities().skipObjects {
 		fail(w, 404, "printer_cant_skip_objects")
 		return
 	}
@@ -240,22 +221,10 @@ func (s *Server) skipObjects(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "bambu_controls_conflict", err.Error())
 		return
 	}
-	var result commandResult
-	if p.Kind == "bambu-lan" {
-		body, err := bambuSkipCommand(ids)
-		if err != nil {
-			fail(w, 422, "bambu_controls_unprocessable", err.Error())
-			return
-		}
-		result = s.runBambuCommand(ctx, p, secret, bambuCommand{scope: "print", body: body, codes: "control", what: "the skip",
-			judge: shownBy(func(st PrinterStatus) bool { return st.skipped(ids) })})
-	} else {
-		script, err := moonrakerSkipScript(ids)
-		if err != nil {
-			fail(w, 422, "bambu_controls_unprocessable", err.Error())
-			return
-		}
-		result = s.skipMoonrakerObjects(ctx, p, secret, script, ids)
+	result, err := p.driver().skip(ctx, s, p, secret, ids)
+	if err != nil {
+		fail(w, 422, "bambu_controls_unprocessable", err.Error())
+		return
 	}
 	audit(map[string]any{"event": "printer_skip_objects", "printer": p.Printer, "kind": p.Kind, "objects": ids, "client": s.clientIP(r), "state": result.State, "error": result.Error})
 	writeJSON(w, result.status(), result)

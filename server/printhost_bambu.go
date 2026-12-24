@@ -33,7 +33,7 @@ type bambuDriver struct{ baseDriver }
 
 func (bambuDriver) capabilities() printerCapabilities {
 	return printerCapabilities{label: "Bambu Lab (LAN)", output: "gcode.3mf", needsSecret: true, accessCode: true, noWebUI: true,
-		pinned: true, keepsModel: true, keepsCard: true, bedLeveling: true, ams: true}
+		pinned: true, keepsModel: true, keepsCard: true, bedLeveling: true, ams: true, skipObjects: true}
 }
 
 func (bambuDriver) address(edit *connectionEdit, sp *storedPrinter) (*url.URL, error) {
@@ -92,6 +92,16 @@ func (bambuDriver) controlDevice(ctx context.Context, s *Server, p *PrinterConfi
 	}
 	result := s.runBambuCommand(ctx, p, secret, bambuCommand{scope: scope, body: command, codes: "control", what: "the " + in.Control + " change",
 		judge: shownBy(in.shownBy)})
+	return &result, nil
+}
+
+func (bambuDriver) skip(ctx context.Context, s *Server, p *PrinterConfig, secret string, ids []string) (*commandResult, error) {
+	body, err := bambuSkipCommand(ids)
+	if err != nil {
+		return nil, err
+	}
+	result := s.runBambuCommand(ctx, p, secret, bambuCommand{scope: "print", body: body, codes: "control", what: "the skip",
+		judge: shownBy(func(st PrinterStatus) bool { return st.skipped(ids) })})
 	return &result, nil
 }
 

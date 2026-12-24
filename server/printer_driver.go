@@ -19,6 +19,7 @@ type printerDriver interface {
 	send(ctx context.Context, u *upload) (string, error)
 	control(ctx context.Context, s *Server, p *PrinterConfig, secret, action string) (*commandResult, error)
 	controlDevice(ctx context.Context, s *Server, p *PrinterConfig, secret string, in bambuControlRequest, st PrinterStatus) (*commandResult, error)
+	skip(ctx context.Context, s *Server, p *PrinterConfig, secret string, ids []string) (*commandResult, error)
 	cameras(ctx context.Context, p *PrinterConfig) (cameraList, error)
 	stream(ctx context.Context, p *PrinterConfig, camera cameraSource, emit func([]byte, bool)) error
 }
@@ -40,6 +41,7 @@ type printerCapabilities struct {
 	ams         bool
 	ifs         bool
 	cfs         bool
+	skipObjects bool
 	limited     func(*PrinterConfig) bool
 }
 
@@ -120,6 +122,10 @@ func (baseDriver) control(context.Context, *Server, *PrinterConfig, string, stri
 
 func (baseDriver) controlDevice(context.Context, *Server, *PrinterConfig, string, bambuControlRequest, PrinterStatus) (*commandResult, error) {
 	return nil, errors.New("Live temp and fan controls aren't available over this connection yet.")
+}
+
+func (baseDriver) skip(context.Context, *Server, *PrinterConfig, string, []string) (*commandResult, error) {
+	return nil, errors.New("This printer can't skip objects.")
 }
 
 func (baseDriver) cameras(context.Context, *PrinterConfig) (cameraList, error) {

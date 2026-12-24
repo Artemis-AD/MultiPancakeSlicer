@@ -15,7 +15,7 @@ import (
 type moonrakerDriver struct{ baseDriver }
 
 func (moonrakerDriver) capabilities() printerCapabilities {
-	return printerCapabilities{label: "Klipper (Moonraker)", hostType: "moonraker", output: "gcode"}
+	return printerCapabilities{label: "Klipper (Moonraker)", hostType: "moonraker", output: "gcode", skipObjects: true}
 }
 
 func (moonrakerDriver) probe(ctx context.Context, p *PrinterConfig, u *url.URL) *url.URL {
@@ -109,6 +109,31 @@ func (moonrakerDriver) controlDevice(ctx context.Context, _ *Server, p *PrinterC
 	body, _ := json.Marshal(map[string]any{"script": script})
 	_, err = h.call(ctx, "POST", base.JoinPath("printer/gcode/script").String(), body, nil)
 	return nil, err
+}
+
+func (moonrakerDriver) skip(ctx context.Context, s *Server, p *PrinterConfig, secret string, ids []string) (*commandResult, error) {
+	script, err := moonrakerSkipScript(ids)
+	if err != nil {
+		return nil, err
+	}
+	failed := func(state CommandState, code string, args ...any) (*commandResult, error) {
+		f := newFailure(code, args...)
+		return &commandResult{State: state, Error: f.Error, Code: f.Code, Step: f.Step}, nil
+	}
+	h, base, err := httpSession(ctx, p, secret)
+	if err != nil {
+		return failed("", "control_not_sent", redact(err.Error(), secret))
+	}
+	body, _ := json.Marshal(map[string]string{"script": script})
+	_, err = h.call(ctx, "POST", base.JoinPath("printer/gcode/script").String(), body, nil)
+	if err != nil && ctx.Err() == nil {
+		return failed("", "control_not_sent", redact(err.Error(), secret))
+	}
+	s.sends.hub.poke(p.Printer)
+	if st, ok := s.sends.hub.watched(ctx, p.Printer, controlWait, func(st PrinterStatus) bool { return st.skipped(ids) }); !ok || !st.skipped(ids) {
+		return failed(CommandUnconfirmed, "control_unconfirmed", p.Name, "the skip")
+	}
+	return &commandResult{State: CommandConfirmed}, nil
 }
 
 func (moonrakerDriver) cameras(ctx context.Context, p *PrinterConfig) (cameraList, error) {
