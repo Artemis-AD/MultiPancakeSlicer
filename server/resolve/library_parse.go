@@ -106,6 +106,20 @@ func ValidProfileName(name string) error {
 	return nil
 }
 
+func validScope(printers []string) bool {
+	if len(printers) > 256 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, id := range printers {
+		if !strings.HasPrefix(id, "profile:") || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
+}
+
 func decodeList[T any](doc map[string]json.RawMessage, key string) ([]*T, error) {
 	var raws []json.RawMessage
 	if json.Unmarshal(doc[key], &raws) != nil || raws == nil {
@@ -178,6 +192,9 @@ func (c *Catalog) parseLibrary(doc map[string]json.RawMessage, stored *Library, 
 		if !unique(p.ID, "profile:") || p.Revision == nil {
 			return nil, errors.New("Every process needs a unique id, a name without an \"@\" suffix and a revision.")
 		}
+		if !validScope(p.Printers) {
+			return nil, fmt.Errorf("%s: printers lists at most 256 distinct printer ids", p.Name)
+		}
 		if p.Problem, err = problem(c.processProblem(p), p, stored.process(p.ID)); err != nil {
 			return nil, err
 		}
@@ -190,6 +207,9 @@ func (c *Catalog) parseLibrary(doc map[string]json.RawMessage, stored *Library, 
 	for _, f := range filaments {
 		if !unique(f.ID, "profile:") || f.Revision == nil || f.Product == "" {
 			return nil, fmt.Errorf("%s: a filament needs a unique id, a name, a revision and a product", f.Name)
+		}
+		if !validScope(f.Printers) {
+			return nil, fmt.Errorf("%s: printers lists at most 256 distinct printer ids", f.Name)
 		}
 		if f.Problem, err = problem(c.filamentProblem(f), f, stored.filament(f.ID)); err != nil {
 			return nil, err
