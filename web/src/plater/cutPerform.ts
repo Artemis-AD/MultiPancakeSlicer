@@ -19,6 +19,7 @@ interface Cutting { side: Piece['side']; name: string; frame: THREE.Matrix4; lea
 const PART = 'cut-part-';
 const baseName = (o: PlateObject) => o.name.replace(/\.(stl|obj)$/i, '');
 const keepsParts = (o: PlateObject) => !!o.volumes?.length || !!paintJson(o);
+const withPaint = (o: PlateObject): PlateObject => o.paint || !o.project?.paint ? o : { ...o, paint: archivePainting(o.project.paint) ?? undefined };
 
 function cutProject(s: State, o: PlateObject): Promise<Blob> {
   const object: PlateObject = { ...o, project: undefined, native: undefined, brimEars: undefined, layerProfile: undefined, ranges: undefined,
@@ -47,7 +48,7 @@ async function projectLeaves(file: File, o: PlateObject): Promise<Leaf[][]> {
 async function pieceObject(s: State, o: PlateObject, name: string, leaves: Leaf[], file?: File): Promise<PlateObject> {
   const [main, ...rest] = leaves, own = main.from, back = main.world.clone().invert();
   const process = effectiveConfig(s, 'process');
-  const outer = Object.fromEntries(Object.keys(own?.settings ?? {}).map((k) => [k, o.settings[k] ?? process[k]]));
+  const outer = Object.fromEntries(Object.keys(own?.settings ?? {}).map((k) => [k, o.settings[k] ?? process[k]]).filter(([, v]) => v !== undefined));
   const volumes = rest.map(({ geometry, world, name, type, paint, from }): Volume => {
     const [mesh, centre] = centred(geometry), solid = type === 'part';
     return { ...from, id: newId(), name, type, geometry: mesh, matrix: back.clone().multiply(world).multiply(centre).elements, native: undefined, text: undefined, svg: undefined, paint,
@@ -77,7 +78,7 @@ export async function performCut() {
   const t = cutTarget(s);
   const c = s.cut;
   if (busy || !t || !c || !s.api || s.api.mock || !canPerformCut(s)) return;
-  const { o, inst } = t;
+  const o = withPaint(t.o), { inst } = t;
   busy = true;
   const signature = plateSignature(s);
   const loaded: THREE.BufferGeometry[] = [], overlay = beginBusy('Cutting object');

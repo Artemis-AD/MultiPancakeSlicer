@@ -352,6 +352,7 @@ export function parsePaintString(text: string): PaintNode | null {
   let k = 0;
   const read = (): PaintNode | null => {
     const n = nibbles[k++];
+    if (n === undefined) return null;
     const sides = n & 0b11, side = n >> 2;
     if (sides) {
       if (sides < 3 && side === 3) return null;
