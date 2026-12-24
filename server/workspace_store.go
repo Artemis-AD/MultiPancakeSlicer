@@ -388,6 +388,15 @@ func workspaceReplay(w http.ResponseWriter, d *workspaceData, op, digest string)
 	}
 	return false
 }
+func (st *workspaceStore) replay(w http.ResponseWriter, d *workspaceData, op, digest string, retire []draftRef) bool {
+	if old, ok := d.Operations[op]; ok && old.Digest == digest && len(retireDrafts(d, retire)) > 0 {
+		if err := st.save(d); err != nil {
+			workspaceFailure(w, storageStatus(err), "workspace_write_failed", "Uh-oh, couldn't save your work ("+storageCause(err)+"). Keep your draft safe and retry!", storageStep(err), 0)
+			return true
+		}
+	}
+	return workspaceReplay(w, d, op, digest)
+}
 func storageStep(err error) string {
 	if storageFull(err) {
 		return "free_storage_and_retry"
@@ -707,7 +716,11 @@ func (st *workspaceStore) projectWrite(w http.ResponseWriter, r *http.Request, a
 			return
 		}
 		digest := workspaceDigest([]any{action, id, in})
-		if workspaceReplay(w, d, in.OperationID, digest) {
+		var retire []draftRef
+		if in.RetireDraft != nil {
+			retire = append(retire, *in.RetireDraft)
+		}
+		if st.replay(w, d, in.OperationID, digest, retire) {
 			return
 		}
 		p, exists := d.Projects[id]
@@ -790,11 +803,7 @@ func (st *workspaceStore) projectWrite(w http.ResponseWriter, r *http.Request, a
 		}
 		if action == "save" {
 			response = map[string]any{"revision": next.Revision, "operationId": in.OperationID, "project": projectMeta(next)}
-			if retire := in.RetireDraft; retire != nil {
-				if draft, ok := d.Drafts[retire.ID]; ok && draft.Sequence <= retire.Sequence {
-					delete(d.Drafts, retire.ID)
-				}
-			}
+			retireDrafts(d, retire)
 		}
 		if !st.commit(w, d, in.OperationID, digest, response) {
 			return
@@ -809,6 +818,16 @@ func (st *workspaceStore) projectWrite(w http.ResponseWriter, r *http.Request, a
 type draftRef struct {
 	ID       string `json:"id"`
 	Sequence uint64 `json:"sequence"`
+}
+
+func retireDrafts(d *workspaceData, refs []draftRef) (retired []string) {
+	for _, ref := range refs {
+		if draft, ok := d.Drafts[ref.ID]; ok && draft.Sequence <= ref.Sequence {
+			delete(d.Drafts, ref.ID)
+			retired = append(retired, ref.ID)
+		}
+	}
+	return retired
 }
 
 func (st *workspaceStore) putDraft(w http.ResponseWriter, r *http.Request) {
@@ -827,13 +846,13 @@ func (st *workspaceStore) putDraft(w http.ResponseWriter, r *http.Request) {
 		workspaceFailure(w, 400, "draft_invalid", "We need a stable draft ID and document here.", "keep_draft", 0)
 		return
 	}
-	if err := st.checkAssets(in.Document); err != nil {
-		workspaceFailure(w, 400, "asset_missing", err.Error(), "reimport_asset", 0)
-		return
-	}
 	digest := workspaceDigest([]any{id, in})
 	st.locked(w, func(d *workspaceData) {
-		if workspaceReplay(w, d, in.OperationID, digest) {
+		if st.replay(w, d, in.OperationID, digest, in.Supersedes) {
+			return
+		}
+		if err := st.checkAssets(in.Document); err != nil {
+			workspaceFailure(w, 400, "asset_missing", err.Error(), "reimport_asset", 0)
 			return
 		}
 		if old, ok := d.Drafts[id]; ok && in.Sequence <= old.Sequence {
@@ -841,11 +860,8 @@ func (st *workspaceStore) putDraft(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		d.Drafts[id] = workspaceDraft{id, in.Sequence, in.Document, in.Metadata, time.Now().UnixMilli()}
-		for _, s := range in.Supersedes {
-			if old, ok := d.Drafts[s.ID]; ok && old.Sequence <= s.Sequence {
-				delete(d.Drafts, s.ID)
-				log.Printf("workspace: draft %s retired, taken over by %s", s.ID, id)
-			}
+		for _, retired := range retireDrafts(d, in.Supersedes) {
+			log.Printf("workspace: draft %s retired, taken over by %s", retired, id)
 		}
 		st.commit(w, d, in.OperationID, digest, map[string]any{"sequence": in.Sequence, "operationId": in.OperationID})
 	})
@@ -933,11 +949,17 @@ func (st *workspaceStore) adoptBlob(sum string) bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if digest, err := fileDigest(path); err == nil {
+		now := time.Now()
+		os.Chtimes(path, now, now)
 		return digest == sum
 	}
 	dir := filepath.Dir(path)
 	if err = os.MkdirAll(dir, 0700); err == nil {
 		err = linkOrCopy(blob, path)
+	}
+	if err == nil {
+		now := time.Now()
+		os.Chtimes(path, now, now)
 	}
 	if err == nil {
 		err = syncWorkspaceDirectory(path)
