@@ -5,10 +5,14 @@
 
 #include <admesh/stl.h>
 
+#include <cstddef>
+#include <functional>
+
 namespace Slic3r::Nonplanar {
 
 struct GrainParams
 {
+    using LevelHeight = std::function<double(size_t node, double level)>;
     NonplanarGrain      kind      = NonplanarGrain::Off;
     double              size      = 8.;
     double              strength  = 1.;
@@ -19,6 +23,7 @@ struct GrainParams
     double              slope_cap = 0.;
     double              inflation = 0.;
     const HeadEnvelope *head      = nullptr;
+    std::function<bool(const LevelHeight &bent, const LevelHeight &plain)> clears_support;
 };
 
 struct GrainReport

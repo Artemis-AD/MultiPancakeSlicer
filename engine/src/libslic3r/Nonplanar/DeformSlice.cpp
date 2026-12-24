@@ -1274,8 +1274,9 @@ bool compute_deform_slice(const PrintObject &object, DeformSlice &out, std::stri
     if (morph)
         body.boxes.erase(std::remove_if(body.boxes.begin(), body.boxes.end(), [](const HeadBox &b) { return b.nozzle; }), body.boxes.end());
     const bool   per_layer = morph && field->level_per_layer();
+    const double overlap   = morph && ocfg.nonplanar_grain.value != NonplanarGrain::Off ? 0.5 * StartRamp * slope : 0.;
     const double reach = per_layer                                             ? Inf :
-                         object.has_support() || shared_plate || planar_beside ? head_band_height(head) :
+                         object.has_support() || shared_plate || planar_beside ? std::max(0.5 * h, head_band_height(head) - overlap) :
                          morph && field->whole_levels()                        ? Inf :
                                                                                  deform_band_height(body, slope, inflation);
     double       cap   = multi_material_patch_height(object, head, ocfg.nonplanar_max_patch_height.value);

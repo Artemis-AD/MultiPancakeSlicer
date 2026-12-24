@@ -35,8 +35,10 @@
 #include <sstream>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <queue>
 #include <string>
 #include <utility>
@@ -457,6 +459,7 @@ std::unique_ptr<LayerField> build_optimized(const PrintObject &object, const ind
 namespace {
 
 constexpr double MorphMargin = 4.;
+constexpr double SupportRoom = 0.05;
 
 struct MorphPatch
 {
@@ -915,30 +918,46 @@ HeightField support_tops(const PrintObject &object, const indexed_triangle_set &
     return out;
 }
 
-bool levels_clear_support(const PrintObject &object, const indexed_triangle_set &mesh, const HeightField &grid, const SourceParams &P,
-                          const HeadEnvelope &head, const LayerField &field)
+struct SupportLevels
 {
-    if (is_tree(object.config().support_type.value) || object.has_raft())
-        return false;
-    const HeightField tops = support_tops(object, mesh, grid, P);
-    double            highest = -Inf;
-    for (const float z : tops.data())
+    HeightField tops, part;
+    int         count = 0;
+};
+
+using LevelHeight = GrainParams::LevelHeight;
+
+std::optional<SupportLevels> support_levels(const PrintObject &object, const indexed_triangle_set &mesh, const HeightField &grid,
+                                            const SourceParams &P)
+{
+    if (!object.has_support() || is_tree(object.config().support_type.value) || object.has_raft())
+        return std::nullopt;
+    SupportLevels support{ support_tops(object, mesh, grid, P), top_of_grid(mesh, grid) };
+    double        highest = -Inf;
+    for (const float z : support.tops.data())
         if (!std::isnan(z))
             highest = std::max(highest, double(z));
-    const HeightField part  = top_of_grid(mesh, grid);
-    const int         count = highest > P.z0 ? int(std::ceil((highest - P.z0) / P.h)) : 0;
+    support.count = highest > P.z0 ? int(std::ceil((highest - P.z0) / P.h)) : 0;
+    return support;
+}
+
+bool levels_clear_support(const SupportLevels &support, const HeightField &grid, const SourceParams &P, const HeadEnvelope &head,
+                          const LevelHeight &height, const LevelHeight &slack, bool tip_allowance = true, int every = 1)
+{
     std::atomic<bool> clear{ true };
-    tbb::parallel_for(tbb::blocked_range<int>(1, count + 1), [&](const tbb::blocked_range<int> &range) {
-        for (int k = range.begin(); k < range.end() && clear; ++k) {
+    tbb::parallel_for(tbb::blocked_range<int>(0, support.count / every + 1), [&](const tbb::blocked_range<int> &range) {
+        for (int i = range.begin(); i < range.end() && clear; ++i) {
+            const int k = i * every;
+            if (k == 0) continue;
             const double level    = P.z0 + k * P.h;
-            HeightField  material = tops;
+            HeightField  material = support.tops;
             for (float &z : material.data())
                 z = z >= level - P.h ? float(level) : HeightField::NoData;
-            const HeightField safe = min_safe_tip_height(material, head, grid, true);
+            const HeightField safe = min_safe_tip_height(material, head, grid, tip_allowance);
             for (int y = 0; y < grid.ny() && clear; ++y)
                 for (int x = 0; x < grid.nx(); ++x) {
-                    const double z = field.z_at(grid.node(x, y), level);
-                    if (z <= part.at(x, y) + P.h && safe.at(x, y) > z + 0.5 * P.h) {
+                    const size_t n = size_t(y) * grid.nx() + x;
+                    const double z = height(n, level);
+                    if (z <= support.part.at(x, y) + P.h && safe.at(x, y) > z + slack(n, level)) {
                         clear = false;
                         break;
                     }
@@ -950,7 +969,7 @@ bool levels_clear_support(const PrintObject &object, const indexed_triangle_set 
 
 std::unique_ptr<SmoothMorphField> morph_field(const PrintObject &object, const indexed_triangle_set &mesh, const HeightField &grid,
                                               const SourceParams &P, const HeadEnvelope &head, double inflation, double cap, bool banded,
-                                              std::string *grain_note)
+                                              const SupportLevels *support, std::string *grain_note)
 {
     const double pitch = grid.pitch();
     HeadEnvelope body = morph_body(head, inflation, false), body_mirror = morph_body(head, inflation, true);
@@ -1040,6 +1059,12 @@ std::unique_ptr<SmoothMorphField> morph_field(const PrintObject &object, const i
         grain.slope_cap = cap;
         grain.inflation = inflation;
         grain.head      = whole_levels && !banded ? &head : nullptr;
+        if (support != nullptr && grain.head != nullptr)
+            grain.clears_support = [&](const LevelHeight &bent, const LevelHeight &plain) {
+                return levels_clear_support(*support, grid, P, head, bent,
+                                            [&](size_t n, double level) { return bent(n, level) < plain(n, level) - 1e-4 ? -SupportRoom : Inf; },
+                                            false, std::max(1, int(std::lround(0.4 / P.h))));
+            };
         const GrainReport bent = bend_to_grain(field, mesh, grain);
         BOOST_LOG_TRIVIAL(info) << "Layer grain " << object.model_object()->name << ": " << cfg.nonplanar_grain.serialize() << ", " << bent.knots
                                 << " knots, size " << bent.size << " mm, applied " << bent.applied << ", shift " << bent.max_shift
@@ -1073,10 +1098,14 @@ std::unique_ptr<LayerField> build_smooth_morph(const PrintObject &object, std::s
     double cap = P.cap;
     const bool shared_plate = object.print()->objects().size() > 1 || object.instances().size() > 1;
     if (!shared_plate) {
-        auto field = morph_field(object, mesh, grid, P, head, inflation, cap, false, limit);
+        const std::optional<SupportLevels> support = support_levels(object, mesh, grid, P);
+        auto field = morph_field(object, mesh, grid, P, head, inflation, cap, false, support ? &*support : nullptr, limit);
         if (!object.has_support())
             return field;
-        if (field->whole_levels() && levels_clear_support(object, mesh, grid, P, head, *field)) {
+        const LevelHeight height = [&](size_t n, double level) { return field->z_at(grid.node(int(n % grid.nx()), int(n / grid.nx())), level); };
+        const bool   grained = object.config().nonplanar_grain.value != NonplanarGrain::Off;
+        const double slack   = grained ? 0. : 0.5 * P.h;
+        if (support && field->whole_levels() && levels_clear_support(*support, grid, P, head, height, [slack](size_t, double) { return slack; }, !grained)) {
             field->print_level_per_layer();
             return field;
         }
@@ -1103,7 +1132,7 @@ std::unique_ptr<LayerField> build_smooth_morph(const PrintObject &object, std::s
         *limit = why.str();
     }
     std::string grain_note;
-    auto        field = morph_field(object, mesh, grid, P, head, inflation, cap, true, &grain_note);
+    auto        field = morph_field(object, mesh, grid, P, head, inflation, cap, true, nullptr, &grain_note);
     if (limit != nullptr && !grain_note.empty())
         *limit += limit->empty() ? grain_note : ". " + grain_note;
     return field;

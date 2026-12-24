@@ -342,7 +342,8 @@ GrainReport bend_to_grain(StackLayerField &field, const indexed_triangle_set &me
                         }
                     }
             });
-            return clear.load();
+            return clear.load() &&
+                   (!P.clears_support || P.clears_support([&](size_t n, double level) { return bent_z(n, level, s); }, plain_z));
         };
         if (!clears(scale)) {
             double lo = 0., hi = scale;
