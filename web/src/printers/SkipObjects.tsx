@@ -28,7 +28,7 @@ export function SkipObjects({ printer, name, status, offline, onClose }: { print
         const done = skipped.includes(o.id), text = label(o);
         return <label key={o.id} className="select-row" data-skipped={done || undefined}>
           <Check checked={done || chosen.includes(o.id)} disabled={done || pending} onCheckedChange={(on) => choose((ids) => on ? [...ids, o.id] : ids.filter((id) => id !== o.id))} />
-          <span className="skip-object-name" title={text}>{text}</span>
+          <span className="skip-object-name">{text}</span>
           <span className="status-text" data-tone={done ? undefined : 'printing'}>{done ? 'Skipped' : o.id === status.current_object ? 'Printing' : ''}</span>
         </label>;
       })}</div>
