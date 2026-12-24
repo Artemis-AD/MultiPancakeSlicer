@@ -602,14 +602,16 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Printer       string   `json:"printer"`
-		Start         *bool    `json:"start"`
-		Filename      string   `json:"filename"`
-		BedLeveling   *bool    `json:"bed_leveling"`
-		FlowCali      bool     `json:"flow_cali"`
-		Timelapse     bool     `json:"timelapse"`
-		VibrationCali *bool    `json:"vibration_cali"`
-		Override      []string `json:"override"`
+		Printer       string      `json:"printer"`
+		Start         *bool       `json:"start"`
+		Filename      string      `json:"filename"`
+		BedLeveling   *bool       `json:"bed_leveling"`
+		FlowCali      bool        `json:"flow_cali"`
+		Timelapse     bool        `json:"timelapse"`
+		VibrationCali *bool       `json:"vibration_cali"`
+		Override      []string    `json:"override"`
+		FlashforgeIFS *bool       `json:"flashforge_ifs"`
+		IFSSlots      map[int]int `json:"ifs_slots"`
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
 	if err != nil {
@@ -630,6 +632,19 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	start := body.Start == nil || *body.Start
+	if body.FlashforgeIFS != nil || len(body.IFSSlots) > 0 || p.Kind == "flashforge" && body.BedLeveling != nil {
+		secret, err := p.secret()
+		if p.Kind != "flashforge" || err != nil || !flashforgeAPI(p, secret) {
+			fail(w, 400, "flashforge_lan_credentials")
+			return
+		}
+		for tool, slot := range body.IFSSlots {
+			if tool < 0 || slot < 0 || slot > 4 {
+				fail(w, 400, "flashforge_ifs_slot")
+				return
+			}
+		}
+	}
 	filename := j.DownloadName()
 	if body.Filename != "" {
 		if strings.ContainsAny(body.Filename, "/\\") || len(body.Filename) > 240 || strings.IndexFunc(body.Filename, unicode.IsControl) >= 0 || !strings.HasSuffix(strings.ToLower(body.Filename), "."+j.Request.Output) || strings.HasPrefix(body.Filename, ".") {
@@ -751,6 +766,9 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 	m.hub.changed()
 	audit(map[string]any{"event": "send_accepted", "job_id": j.ID, "printer": p.Printer, "kind": p.Kind, "client": client, "start_print": start, "bytes": st.Size()})
 	options := bambuOptions{bedLeveling: body.BedLeveling == nil && p.Kind != "elegoolink" || body.BedLeveling != nil && *body.BedLeveling, flowCali: body.FlowCali, timelapse: body.Timelapse, vibrationCali: body.VibrationCali == nil || *body.VibrationCali, amsMapping: amsMapping, amsMapping2: amsMapping2}
+	options.flashforgeLeveling = body.BedLeveling != nil && *body.BedLeveling
+	options.flashforgeIFS = body.FlashforgeIFS
+	options.ifsSlots = body.IFSSlots
 	for _, t := range amsMapping {
 		options.useAMS = options.useAMS || t >= 0
 	}
@@ -791,6 +809,9 @@ func (u *upload) placed() string {
 }
 
 type bambuOptions struct {
+	flashforgeLeveling                                      bool
+	flashforgeIFS                                           *bool
+	ifsSlots                                                map[int]int
 	bedLeveling, flowCali, timelapse, vibrationCali, useAMS bool
 	amsMapping                                              []int
 	amsMapping2                                             []bambuTrayAddress
