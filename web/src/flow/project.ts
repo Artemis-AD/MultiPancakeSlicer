@@ -284,7 +284,7 @@ function projectSaved(meta: ProjectMeta | undefined) {
 export function prefetchProject(id: string) {
   const storage = store;
   if (!storage || id === project.get().context.id) return;
-  prefetch(id, () => storage.load(id), async () => (await draftStorage()).listMetadata());
+  prefetch(id, (signal) => storage.load(id, signal), async () => (await draftStorage()).listMetadata());
 }
 function adopt(f: () => void) {
   adopting = true;
@@ -539,7 +539,7 @@ export async function restoreProjectVersion() {
 const recoveryActions = () => import('./project-recovery-actions');
 const recoveryRuntime: import('./project-recovery-actions').RecoveryRuntime = {
   storage: () => store, removed, checkpoint: () => checkpointProject(),
-  hasUnsaved: hasUnsavedProject, waitForWrites: () => queue, beginOpen: () => { opened.abort(); opened = new AbortController(); return ++opening; }, openSignal: () => opened.signal,
+  hasUnsaved: hasUnsavedProject, waitForWrites: () => queue, beginOpen: (id) => { dropPrefetched(id); opened.abort(); opened = new AbortController(); return ++opening; }, openSignal: () => opened.signal,
   invalidateWrites: () => { epoch++; }, isCurrent: (mine) => mine === opening, adopt,
   previous: (id) => { previous = id; }, restored: () => restoredDraft, setRestored: (draft) => { restoredDraft = draft; },
   resetCaptured: () => { captured = null; }, restoreEditedAt: (at: number) => { restoredEdit = at; }, checkpointRecovered: (id, revision, failure) => checkpointProject(snapshot(), id, revision, failure),

@@ -17,7 +17,7 @@ export interface RecoveryRuntime {
   storage(): ProjectStore | null; removed: Set<string>;
   checkpoint(): { checkpoint: DraftCheckpoint; durable: Promise<ProjectDraft> };
   hasUnsaved(): boolean; waitForWrites(): Promise<void>;
-  beginOpen(): number; openSignal(): AbortSignal; invalidateWrites(): void; isCurrent(mine: number): boolean; adopt(action: () => void): void;
+  beginOpen(id?: string): number; openSignal(): AbortSignal; invalidateWrites(): void; isCurrent(mine: number): boolean; adopt(action: () => void): void;
   previous(id: string): void; restored(): ProjectDraftMeta | null; setRestored(draft: ProjectDraftMeta | null): void; resetCaptured(): void;
   restoreEditedAt(at: number): void;
   checkpointRecovered(id: string, revision: number, failure: ProjectFailure): unknown;
@@ -138,7 +138,7 @@ export async function openProject(runtime: RecoveryRuntime, id: string, options:
     versionView.send({ type: 'LATEST' });
     setState({ tab: 'prepare' }); if (options.history !== false) writeRoute(`/p/${id}`); return;
   }
-  const mine = runtime.beginOpen(), signal = runtime.openSignal();
+  const mine = runtime.beginOpen(options.reload ? undefined : id), signal = runtime.openSignal();
   if (!options.reload && !project.get().context.loadError) await flushProject();
   else { runtime.invalidateWrites(); await runtime.waitForWrites(); }
   if (!runtime.isCurrent(mine)) return;
@@ -149,7 +149,7 @@ export async function openProject(runtime: RecoveryRuntime, id: string, options:
   const busy = openingBusy.begin('Opening');
   if (options.history !== false) writeRoute(`/p/${encodeURIComponent(id)}`);
   try {
-    const warm = options.reload ? null : takePrefetched(id);
+    const warm = options.reload ? null : takePrefetched(id, signal);
     const load = async () => { const store = runtime.storage(); if (!store) throw new Error('Oops! Project storage isn\'t available right now.'); return store.load(id, signal); };
     const [loaded, listed] = await Promise.allSettled([warm?.project ?? load(), warm?.drafts ?? runtime.drafts().then((storage) => storage.listMetadata())]);
     const rec = loaded.status === 'fulfilled' ? loaded.value : null, loadError: unknown = loaded.status === 'rejected' ? loaded.reason : undefined;
