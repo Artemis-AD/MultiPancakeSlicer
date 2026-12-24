@@ -786,6 +786,11 @@ static const t_config_enum_values s_keys_map_NonplanarCollisionCheck = {
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(NonplanarCollisionCheck)
 
+static const t_config_enum_values s_keys_map_NonplanarGrain = {
+    { "off", int(NonplanarGrain::Off) }, { "wood", int(NonplanarGrain::Wood) }, { "strata", int(NonplanarGrain::Strata) }
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(NonplanarGrain)
+
 static const t_config_enum_values s_keys_map_NonplanarWave = {
     { "off", int(NonplanarWave::Off) }, { "top", int(NonplanarWave::Top) },
     { "whole", int(NonplanarWave::Whole) }, { "infill", int(NonplanarWave::Infill) }
@@ -4233,6 +4238,62 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionInt(1));
 
+    def = this->add("loop_pile", coBool);
+    def->label = L("Loop pile");
+    def->category = L("Others");
+    def->tooltip = L("Extrudes drooping loops off outer walls for fur or petals.");
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("loop_pile_length", coFloat);
+    def->label = L("Loop length");
+    def->category = L("Others");
+    def->tooltip = L("Loop reach from the wall; shortens near other walls.");
+    def->sidetext = L("mm");
+    def->min = 2;
+    def->max = 50;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloat(10));
+
+    def = this->add("loop_pile_pitch", coFloat);
+    def->label = L("Loop spacing");
+    def->category = L("Others");
+    def->tooltip = L("Gap between loops; alternate rows stagger by half.");
+    def->sidetext = L("mm");
+    def->min = 0.5;
+    def->max = 50;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloat(3));
+
+    def = this->add("loop_pile_layer_interval", coInt);
+    def->label = L("Layers between loops");
+    def->category = L("Others");
+    def->tooltip = L("Print a loop row every N layers.");
+    def->sidetext = L("layers");
+    def->min = 1;
+    def->max = 1000;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionInt(5));
+
+    def = this->add("loop_pile_speed", coFloat);
+    def->label = L("Loop speed");
+    def->category = L("Speed");
+    def->tooltip = L("Loop print speed (ignores cooling slowdowns).");
+    def->sidetext = L("mm/s");
+    def->min = 1;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloat(40));
+
+    def = this->add("loop_pile_fan_speed", coInt);
+    def->label = L("Loop fan speed");
+    def->category = L("Cooling");
+    def->tooltip = L("Fan speed for loops. 0% droops most.");
+    def->sidetext = "%";
+    def->min = 0;
+    def->max = 100;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionInt(0));
+
     def = this->add("filter_out_gap_fill", coFloat);
     def->label = L("Filter out tiny gaps");
     def->category = L("Layers and Perimeters");
@@ -5684,6 +5745,45 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionInt(5));
 
+    def = this->add("nonplanar_grain", coEnum);
+    def->label = L("Layer grain");
+    def->category = L("Quality");
+    def->tooltip = L("Bends layer lines on vertical walls into wood knots or strata (needs Smooth morph).");
+    def->enum_keys_map = &ConfigOptionEnum<NonplanarGrain>::get_enum_values();
+    def->enum_values = { "off", "wood", "strata" };
+    def->enum_labels = { L("Off"), L("Wood grain"), L("Strata") };
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionEnum<NonplanarGrain>(NonplanarGrain::Off));
+
+    def = this->add("nonplanar_grain_scale", coFloat);
+    def->label = L("Grain size");
+    def->category = L("Quality");
+    def->tooltip = L("Knot radius, or one-sixth of a strata wave.");
+    def->sidetext = L("mm");
+    def->min = 2;
+    def->max = 40;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(8));
+
+    def = this->add("nonplanar_grain_strength", coPercent);
+    def->label = L("Grain strength");
+    def->category = L("Quality");
+    def->tooltip = L("How far layers bend; auto-trimmed for clearance.");
+    def->sidetext = "%";
+    def->min = 0;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(100));
+
+    def = this->add("nonplanar_grain_seed", coInt);
+    def->label = L("Grain seed");
+    def->category = L("Quality");
+    def->tooltip = L("Picks where knots and waves land.");
+    def->min = 0;
+    def->max = 9999;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(1));
+
     def = this->add("nonplanar_conformal_rounding", coFloat);
     def->label = L("Shell rounding");
     def->category = L("Quality");
@@ -5972,8 +6072,8 @@ void PrintConfigDef::init_fff_params()
     def = this->add("nonplanar_duct_graze_limit", coInt);
     def->label    = L("Duct graze limit");
     def->category = L("Quality");
-    def->tooltip  = L("Moves the cooling duct may brush printed plastic, deeper than the collision tolerance, before a curved slicing method "
-                      "counts them as collisions. Fewer are reported as a warning. Default: 200.");
+    def->tooltip  = L("How many light duct brushes (up to 1 mm past tolerance) count as a warning instead of a collision; "
+                      "deeper hits always stop the slice. Default: 200.");
     def->min      = 0;
     def->mode     = comAdvanced;
     def->set_default_value(new ConfigOptionInt(200));
@@ -8084,6 +8184,32 @@ def = this->add("wave_overhang_spacing_mode", coEnum);
     def->max = 1;
     def->set_default_value(new ConfigOptionFloat(0));
     def->mode = comAdvanced;
+
+    def = this->add("vase_rim_waves", coInt);
+    def->label = L("Rim waves");
+    def->tooltip = L("Waves around a spiral vase rim. 0 for flat.");
+    def->min = 0;
+    def->max = 40;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("vase_rim_height", coFloat);
+    def->label = L("Rim height");
+    def->tooltip = L("Wave height from trough to crest; auto-trimmed for clearance.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->max = 100;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloat(4));
+
+    def = this->add("vase_rim_twist", coFloat);
+    def->label = L("Twist");
+    def->tooltip = L("Twists the waves up the vase (360° = one full wave).");
+    def->sidetext = u8"°";
+    def->min = -3600;
+    def->max = 3600;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloat(0));
 
     def = this->add("timelapse_type", coEnum);
     def->label = L("Timelapse");

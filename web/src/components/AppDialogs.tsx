@@ -3,10 +3,13 @@ import { Dropdown } from './Dropdown';
 import { preloadable } from '../preloadable';
 import { Check } from './Check';
 import { Suspense, useEffect, useState, useSyncExternalStore } from 'react';
-import { markStale, setState, useStore } from '../state/store';
+import { setState, toast, useStore } from '../state/store';
 import { setThemePref, subscribeTheme, themePref, type ThemePref } from '../theme';
 import { cameraPrefsSnapshot, setCameraPrefs, subscribeCamera, type CameraPrefs } from '../camera';
 import { InfoTip } from './InfoTip';
+import { appUrl } from '../app-url';
+import { writeClipboard } from '../clipboard';
+import { serverUsesAccessTokens } from '../api/client';
 import { Modal, ModalBody, ModalFooter, ModalTitle } from './Modal';
 
 const About = preloadable(() => import('./About'));
@@ -32,7 +35,7 @@ function setDeveloperMode(developerMode: boolean) {
 
 function setMixedTemperatures(on: boolean) {
   savePreferences({'orca.enable_high_low_temp_mixed_printing':on ? '1' : '0'});
-  setState((s) => ({ mixedTemperatures: on, job: markStale(s.job) }));
+  setState({ mixedTemperatures: on });
 }
 
 function Preferences() {
@@ -59,20 +62,27 @@ function Preferences() {
     desktop.setLocalAccess(next).then(setLocalAccess).catch(() => {});
   };
 
-  const copyMcpConfig = () => {
-    if (!localAccess?.binaryPath) return;
+  const serverUrl = appUrl('/').replace(/\/$/, '');
+  const copyMcpConfig = async () => {
+    if (desktop && !localAccess?.binaryPath) return;
     const config = JSON.stringify({
       mcpServers: {
-        pancakeslicer: {
+        pancakeslicer: localAccess ? {
           command: localAccess.binaryPath,
           args: ['mcp'],
+        } : {
+          command: 'pancakeslicer',
+          args: ['mcp', '--url', serverUrl],
+          ...(serverUsesAccessTokens() ? { env: { PANCAKE_TOKEN: 'YOUR_ACCESS_TOKEN' } } : {}),
         },
       },
     }, null, 2);
-    navigator.clipboard.writeText(config).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    }).catch(() => {});
+    if (!await writeClipboard(config)) {
+      toast('browser_blocked_clipboard_access');
+      return;
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
   };
 
   return (
@@ -93,7 +103,14 @@ function Preferences() {
             <h3 className="modal-group">CLI &amp; MCP</h3>
             <label className="modal-check"><Check checked={localAccess.enabled} onCheckedChange={(next) => updateLocalAccess({ enabled: next })} />Allow local CLI and MCP</label>
             <label className="modal-check"><Check checked={localAccess.printerControl} disabled={!localAccess.enabled} onCheckedChange={(next) => updateLocalAccess({ printerControl: next })} />Allow printer control</label>
-            <div className="form-row"><span>MCP client config</span><button type="button" className="btn-secondary" disabled={!localAccess.enabled} onClick={copyMcpConfig}>{copied ? 'Copied' : 'Copy JSON'}</button></div>
+            <div className="form-row"><span>MCP client config</span><span><button type="button" className="btn" disabled={!localAccess.enabled} onClick={() => void copyMcpConfig()}>{copied ? 'Copied' : 'Copy JSON'}</button></span></div>
+          </>
+        )}
+        {!desktop && (
+          <>
+            <h3 className="modal-group">CLI &amp; MCP</h3>
+            <div className="form-row"><span>MCP client config<InfoTip label="MCP client config">{`Connects to ${serverUrl}. In the desktop app or Docker: docker exec -i CONTAINER pancakeslicer mcp`}</InfoTip></span>
+              <span><button type="button" className="btn" onClick={() => void copyMcpConfig()}>{copied ? 'Copied' : 'Copy JSON'}</button></span></div>
           </>
         )}
         <h3 className="modal-group">Advanced</h3>

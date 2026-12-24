@@ -35,8 +35,9 @@ export function methodModes(current: string, availability: MethodAvailabilityRes
     tooltip: offered.map(v => MODE_HELP[v]).join('\n')};
 }
 const TOP_LAYERS = 'nonplanar_curved_top_layers', TOP_DIRECTION = 'nonplanar_top_direction', SLANT_DIRECTION = 'nonplanar_slant_direction';
-const MORPH = 'nonplanar_slant_morph_layers', WAVE = 'nonplanar_wave', ZAA = 'zaa_enabled', PLANE = 'slant_plane';
+const MORPH = 'nonplanar_slant_morph_layers', WAVE = 'nonplanar_wave', GRAIN = 'nonplanar_grain', ZAA = 'zaa_enabled', PLANE = 'slant_plane';
 const WAVE_ROWS = ['nonplanar_wave_pattern', 'nonplanar_wave_amplitude', 'nonplanar_wave_wavelength', 'nonplanar_wave_direction'];
+const GRAIN_ROWS = ['nonplanar_grain_scale', 'nonplanar_grain_strength', 'nonplanar_grain_seed'];
 const ZAA_ROWS = ['zaa_minimize_perimeter_height', 'zaa_min_z', 'zaa_dont_alternate_fill_direction', 'zaa_mid_layer_slice'];
 const CLEARANCE = ['nonplanar_ignore_duct', 'nonplanar_collision_tolerance', 'nonplanar_duct_graze_limit', 'nonplanar_curved_max_angle',
   'nonplanar_collision_check', 'nonplanar_repair_iterations'];
@@ -50,7 +51,7 @@ const METHOD_ROWS: Record<string, MethodRows> = {
   nonplanar_top: { main: [TOP_LAYERS, TOP_DIRECTION, 'nonplanar_sublayer_walls'],
     tuning: ['nonplanar_top_finish_flow', 'nonplanar_top_order', 'nonplanar_curved_shell_flow', 'nonplanar_curved_shell_speed', 'nonplanar_curved_min_area'],
     clearance: CLEARANCE.slice(0, 4) },
-  smooth_morph: { main: [TOP_LAYERS, 'nonplanar_morph_layers', TOP_DIRECTION],
+  smooth_morph: { main: [TOP_LAYERS, 'nonplanar_morph_layers', TOP_DIRECTION, GRAIN],
     tuning: ['nonplanar_top_finish_flow', 'nonplanar_top_order', 'nonplanar_top_speed_factor', 'nonplanar_top_fan_boost', 'nonplanar_road_cooling',
       'nonplanar_flow_mod', 'nonplanar_max_patch_height'], clearance: CLEARANCE },
   conformal_layers: { main: [TOP_LAYERS, TOP_DIRECTION],
@@ -67,9 +68,9 @@ const ROTARY_AUTO: MethodRows = { main: ['nonplanar_deform', 'nonplanar_sublayer
 const ROTARY_METHOD: MethodRows = { main: ['multiplanar_max_planes', 'multiplanar_overhang_threshold'], tuning: [], clearance: CLEARANCE };
 const methodRows = (mode: string, rotary: boolean): MethodRows => mode === 'auto' && rotary ? ROTARY_AUTO
   : METHOD_ROWS[mode] ?? (['multiplanar', 'field', 'oneshot'].includes(mode) ? ROTARY_METHOD : { main: [], tuning: [], clearance: CLEARANCE });
-const SUB_ROWS: Record<string, string[]> = { [WAVE]: WAVE_ROWS, [ZAA]: ZAA_ROWS };
+const SUB_ROWS: Record<string, string[]> = { [WAVE]: WAVE_ROWS, [GRAIN]: GRAIN_ROWS, [ZAA]: ZAA_ROWS };
 export const TOP_METHOD_KEYS = new Set(['nonplanar_mode', ...[...Object.values(METHOD_ROWS), ROTARY_AUTO, ROTARY_METHOD].flatMap(r => [...r.main, ...r.tuning, ...r.clearance]),
-  ...WAVE_ROWS, ...ZAA_ROWS]);
+  ...WAVE_ROWS, ...GRAIN_ROWS, ...ZAA_ROWS]);
 export const RETIRED_GROUPS = new Set(['Non-planar', 'Curved top finish', 'Non-planar tuning', 'Z contouring']);
 const EXPERIMENTAL = new Set(['slant', 'conformal_layers']);
 const groupId = (title: string) => `process/Quality/${title}`;
@@ -111,6 +112,7 @@ export function SurfaceSettings({config,system,availability,editor,unsaved,uiMod
   const topLayersAuto = mode === 'nonplanar_top' ? 'Auto (3)' : mode === 'auto' ? 'Auto' : `Auto (${Math.max(1, shells)})`;
   const special: Record<string, () => ReactNode[]> = {
     [WAVE]: () => [selector(WAVE, 'wave'), ...wave !== 'off' ? WAVE_ROWS.map(sub => row(sub)) : []],
+    [GRAIN]: () => [row(GRAIN), ...String(config[GRAIN] ?? 'off') !== 'off' ? GRAIN_ROWS.map(sub => row(sub)) : []],
     [TOP_LAYERS]: () => autoOrValue(TOP_LAYERS, [['0', topLayersAuto]], n => n > 0 ? undefined : '0', mode === 'nonplanar_top' ? '3' : String(Math.max(1, shells)), 'Layers'),
     [TOP_DIRECTION]: () => autoOrValue(TOP_DIRECTION, [['-2', 'Auto'], ['-1', 'Follow level lines']], n => n <= -2 ? '-2' : n < 0 ? '-1' : undefined, '45', 'Angle'),
     [SLANT_DIRECTION]: () => autoOrValue(SLANT_DIRECTION, [['-1', 'Auto']], n => n < 0 ? '-1' : undefined, '0', 'Angle'),

@@ -1,5 +1,5 @@
 import type { Config, ConfigValue, PresetType } from '../api/types';
-import { getState, markStale, resolvePreset, setState, type State } from '../state/store';
+import { getState, resolvePreset, setState, type State } from '../state/store';
 import { librarySync } from '../flow/library-sync';
 import type { SettingMove } from '../flow/profile-save';
 import { plateLabel, plateSetup } from './plate-setup';
@@ -102,7 +102,7 @@ function adoptLibrary(doc:LibraryRecords,published:LibraryWriteIntent[],written:
   adopting=true;
   try{
     setState(s=>{
-      let patch:Partial<State>={records:library,profileLibraryRevision:doc.revision,job:markStale(s.job),...removedInUseDrafts(s,library,(type,id)=>written.has(recordKey(kindOf(type),id)))};
+      let patch:Partial<State>={records:library,profileLibraryRevision:doc.revision,job:s.job.state==='done' ? {...s.job,stale:true} : s.job,...removedInUseDrafts(s,library,(type,id)=>written.has(recordKey(kindOf(type),id)))};
       for(const [type,list] of [['machine',s.records.printers],['filament',s.records.filaments],['process',s.records.processes]] as [PresetType,{id:string;archived?:unknown}[]][])for(const r of list){
         const id=r.id,rk=recordKey(kindOf(type),id),k=draftStorageKey(type,id,s.printer);
         if(r.archived || written.has(rk) || !(getRecord(library,rk) as {archived?:unknown}|undefined)?.archived || (patch.libraryDrafts ?? s.libraryDrafts)[k] || profileSaveFor(JSON.stringify([type,id])).get().value!=='naming')continue;

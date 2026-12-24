@@ -4,6 +4,7 @@
 
 #include "AutoMode.hpp"
 #include "HeadEnvelope.hpp"
+#include "OneShotState.hpp"
 #include "OrientationField.hpp"
 #include "PatchTools.hpp"
 #include "libslic3r/Config.hpp"
@@ -111,6 +112,8 @@ StringObjectException validate(const Print &print, std::vector<StringObjectExcep
     for (const PrintObject *object : print.objects()) {
         instances += object->instances().size();
         const NonplanarMode mode = object->config().nonplanar_mode.value;
+        if (!OneShotBuilt && mode == NonplanarMode::OneShot)
+            return { OneShotUnavailable, object, "nonplanar_mode" };
         const bool          field = mode == NonplanarMode::Field || mode == NonplanarMode::OneShot;
         if (mode == NonplanarMode::ConformalLayers) {
             needs_head = enabled = true;

@@ -1,7 +1,7 @@
 import { modelLabel, nozzleField, printerCover, printerTrigger, rowDetail, vendorField, vendorLabel } from './metadata';
 import { openLibrary } from '../navigation';
 import type { PresetType } from '../api/types';
-import { getState, resolvePreset, useStore } from '../state/store';
+import { getState, resolvePreset, useStore, type State } from '../state/store';
 import { Picker, type PickerAction, type PickerGroup, type PickerItem } from '../components/picker/Picker';
 import { requestPreset } from '../components/PresetCombo';
 import { filamentColor } from '../plater/filamentColor';
@@ -11,6 +11,7 @@ import { pickerStatus } from '../printers/connections';
 import { findProfile } from './identity';
 import { SEP } from '../separator';
 import { slotFilaments } from './slots';
+import { shownForPrinter } from './printer-scope';
 
 const first = (v: unknown) => String([v].flat()[0] ?? '');
 const shortName = (name: string) => name.replace(/\s*@.*$/, '') || name;
@@ -34,9 +35,12 @@ export function currentEntry(type: PresetType, key: string | undefined, entries:
   return r.name ? { key, name: r.name, vendor: r.base?.vendor ?? '', material: '', mine: true } : undefined;
 }
 export const UNAVAILABLE = 'Unavailable';
+export const hiddenMeta = (type: PresetType, key: string) => shownForPrinter(getState(), type, key) ? UNAVAILABLE : 'Other printer';
 
+export const libraryCached = (s: State) => s.profileLibraryLoad.state === 'loading' && !!s.profileLibraryLoad.cached;
 export function usePickerPending(resolved: boolean): boolean {
-  const load = useStore((s) => s.profileLibraryLoad.state), api = useStore((s) => !!s.api);
+  const load = useStore((s) => s.profileLibraryLoad.state), cached = useStore(libraryCached), api = useStore((s) => !!s.api);
+  if (cached && resolved) return false;
   return !api || load === 'loading' || load === 'failed' && !resolved;
 }
 export const PickerSkeleton = () => <><span className="pk-name" aria-label="Loading"><span className="skel-line pk-skel-name"/></span><span className="pk-sub"><span className="skel-line pk-skel-sub"/></span></>;
@@ -67,7 +71,7 @@ function filamentGroups(slot: number | null): PickerGroup[] {
   const types = new Map<string, PickerItem[]>(), loaded: PickerItem[] = [];
   for (const e of entries) {
     const it = item(e), at = e.name.match(/@\s*(.+)$/)?.[1];
-    if (e === hidden) it.meta = UNAVAILABLE;
+    if (e === hidden) it.meta = hiddenMeta('filament', e.key);
     if (!e.mine && at && !/system/i.test(at) && seen.get(it.label + e.vendor)! > 1) it.label += `${SEP}${at.replace(/^BBL\s+/, '')}`;
     const type = material(e.material);
     types.set(type, [...(types.get(type) ?? []), it]);

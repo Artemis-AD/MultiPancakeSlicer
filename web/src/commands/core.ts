@@ -1,9 +1,10 @@
 import { openUrlImport } from '../url-import';
 import { savePreferences } from '../saved-preferences';
+import { latestCalibration } from '../calibration-result';
 import { addInstance, arrangeAll, canBoolean, canExport, cancelSlice, download, fillBed, openFileDialog, outputKind,
   removeInstance, setInstanceCount, slice, STALE_RESULT_TIP, toggleBoolean, toggleSvg, toggleText, toolbarOperation, outsideVolumeWarning } from '../actions';
 import { canDrop, canPaste, centreSelection, copySelection, cutSelection, dropSelection, mirrorSelection, pasteClipboard, selectAll, startRename } from '../edit';
-import { deleteAll, getState, removeSelected, setState, togglePrintable, type Gizmo, type State } from '../state/store';
+import { canScaleTogether, deleteAll, getState, removeSelected, setState, togglePrintable, type Gizmo, type State } from '../state/store';
 import { redo, redoName, undo, undoName } from '../state/history';
 import { CAMERA_VIEWS, VIEW_DIRECTIONS, cameraCommand } from '../camera';
 import { toggleViewOption, viewOptions, type ViewOptions } from '../plater/viewOptions';
@@ -26,6 +27,7 @@ const editable = () => {
   const st = s(), o = st.objects.find((x) => x.id === st.selected?.object);
   return !st.selected ? 'Select an object first' : st.selected.all ? 'Select one object' : o?.project?.placeholder ? 'Locked in an imported 3MF project' : true;
 };
+const scalable = () => canScaleTogether(s()) || editable();
 const noProject = (f: () => boolean | string) => () => s().project ? 'Not in an opened project' : f();
 const exportable = () => {
   const st = s();
@@ -95,7 +97,7 @@ export const CORE: Command[] = [
 
   { id: 'tool.move', title: 'Move', group: 'Tools', keys: 'M', keywords: 'gizmo translate position', enabled: editable, run: gizmo('move') },
   { id: 'tool.rotate', title: 'Rotate', group: 'Tools', keys: 'R', keywords: 'gizmo turn', enabled: editable, run: gizmo('rotate') },
-  { id: 'tool.scale', title: 'Scale', group: 'Tools', keys: 'S', keywords: 'gizmo size resize', enabled: editable, run: gizmo('scale') },
+  { id: 'tool.scale', title: 'Scale', group: 'Tools', keys: 'S', keywords: 'gizmo size resize', enabled: scalable, run: gizmo('scale') },
   { id: 'tool.flatten', title: 'Lay on face', group: 'Tools', keys: 'F', keywords: 'place on face flatten', enabled: editable, run: gizmo('flatten'), boost: 20 },
   { id: 'tool.cut', title: 'Cut', group: 'Tools', keys: 'C', keywords: 'gizmo split plane', enabled: () => !cutBlocked() || cutBlocked()!, run: () => { setState({ tab: 'prepare' }); toggleCut(); } },
   { id: 'tool.measure', title: 'Measure', group: 'Tools', keys: 'U', keywords: 'distance', enabled: selection, run: gizmo('measure') },
@@ -143,6 +145,7 @@ export const CORE: Command[] = [
   { id: 'help.report', title: 'Report a problem', group: 'Help', keywords: 'bug issue feedback github', run: reportProblem },
   { id: 'help.calibguide', title: 'Calibration guide', group: 'Help', run: () => void window.open('https://www.orcaslicer.com/wiki/calibration_guide', '_blank', 'noopener') },
   ...CALIB.map(([k, title]): Command => ({ id: `calib.${k}`, title: `Calibrate: ${title}`, group: 'Calibration', run: () => setState({ calibDialog: k }) })),
+  { id: 'calib.save', title: 'Calibrate: Save result', group: 'Calibration', keywords: 'pressure advance temperature flow retraction', enabled: () => !!latestCalibration(s()) || 'Slice a calibration test first', run: () => { const run = latestCalibration(s()); if (run) setState({ calibDialog: `save:${run.test}` }); } },
 
   { id: 'key.tab', title: 'Model / Layers (in a 3D view)', group: 'View', keys: 'Tab' },
   { id: 'key.views', title: 'Views', group: 'View', keys: '0 … 6' },

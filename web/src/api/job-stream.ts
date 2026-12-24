@@ -5,12 +5,15 @@ export interface JobStreamEvent { type: string; data: string; seq: number }
 interface Follower { after: number; event(e: JobStreamEvent): void; end(error?: unknown): void }
 interface Stream { followers: Set<Follower>; events: JobStreamEvent[]; ctl: AbortController }
 
+const QUIET_MS = 40_000;
 const streams = new Map<string, Stream>();
 
-async function read(id: string, stream: Stream, after: number) {
-  let error: unknown;
+async function read(key: string, id: string, stream: Stream, after: number, logs: boolean) {
+  let error: unknown, quiet: ReturnType<typeof setTimeout> | undefined;
+  const heard = () => { clearTimeout(quiet); quiet = setTimeout(() => stream.ctl.abort(), QUIET_MS); };
+  heard();
   try {
-    const r = await fetch(appUrl(`/api/jobs/${encodeURIComponent(id)}/events`), { signal: stream.ctl.signal,
+    const r = await fetch(appUrl(`/api/jobs/${encodeURIComponent(id)}/events${logs ? '' : '?logs=0'}`), { signal: stream.ctl.signal,
       headers: after >= 0 ? { 'Last-Event-ID': String(after), Accept: 'text/event-stream' } : { Accept: 'text/event-stream' } });
     if (!r.ok) throw await responseError(r);
     if (!r.body || !r.headers.get('content-type')?.includes('text/event-stream')) throw new Error('Oops! Live job updates aren\'t available right now.');
@@ -19,6 +22,7 @@ async function read(id: string, stream: Stream, after: number) {
     try {
       for (;;) {
         const { value, done } = await reader.read();
+        heard();
         buffer = (buffer + decoder.decode(value, { stream: !done })).replace(/\r\n/g, '\n');
         let at: number;
         while ((at = buffer.indexOf('\n\n')) >= 0) {
@@ -40,19 +44,20 @@ async function read(id: string, stream: Stream, after: number) {
         if (done) break;
       }
     } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
-  } catch (e) { error = e; }
-  if (streams.get(id) === stream) streams.delete(id);
+  } catch (e) { error = e; } finally { clearTimeout(quiet); }
+  if (streams.get(key) === stream) streams.delete(key);
   for (const f of [...stream.followers]) f.end(stream.ctl.signal.aborted ? undefined : error);
 }
 
-export function followJobStream(id: string, after: number, event: (e: JobStreamEvent) => void, end: (error?: unknown) => void): () => void {
-  let stream = streams.get(id);
+export function followJobStream(id: string, after: number, event: (e: JobStreamEvent) => void, end: (error?: unknown) => void, logs = false): () => void {
+  const key = `${logs}/${id}`;
+  let stream = streams.get(key);
   const follower: Follower = { after, event, end };
   if (!stream) {
     stream = { followers: new Set(), events: [], ctl: new AbortController() };
-    streams.set(id, stream);
+    streams.set(key, stream);
     stream.followers.add(follower);
-    void read(id, stream, after);
+    void read(key, id, stream, after, logs);
   } else {
     stream.followers.add(follower);
     for (const e of stream.events) if (e.seq > follower.after) { follower.after = e.seq; event(e); }
@@ -60,7 +65,7 @@ export function followJobStream(id: string, after: number, event: (e: JobStreamE
   const own = stream;
   return () => {
     if (!own.followers.delete(follower) || own.followers.size) return;
-    if (streams.get(id) === own) streams.delete(id);
+    if (streams.get(key) === own) streams.delete(key);
     own.ctl.abort();
   };
 }

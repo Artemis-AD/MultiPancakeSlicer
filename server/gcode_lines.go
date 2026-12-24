@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"io"
 	"net/http"
-	"os"
 	"strconv"
 	"sync"
 )
@@ -23,7 +22,7 @@ var gcodeIndexes = struct {
 	m map[string]*gcodeIndex
 }{m: map[string]*gcodeIndex{}}
 
-func indexGcode(path string, f *os.File, size int64) (*gcodeIndex, error) {
+func indexGcode(path string, f io.Reader, size int64) (*gcodeIndex, error) {
 	gcodeIndexes.Lock()
 	ix := gcodeIndexes.m[path]
 	gcodeIndexes.Unlock()
@@ -73,33 +72,40 @@ func (s *Server) gcodeLines(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := j.OutputPath("gcode")
-	f, err := os.Open(path)
+	f, err := openStored(path)
 	if err != nil {
 		fail(w, 410, "sliced_file_has_expired")
 		return
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
+	packed, _ := f.(*packedFile)
+	var ix *gcodeIndex
+	total := 0
+	if packed != nil {
+		total = packed.lines[len(packed.lines)-1] + 1
+	} else if ix, err = indexGcode(path, f, f.Size()); err != nil {
 		fail(w, 500, "gcode_lines_internal", err.Error())
 		return
-	}
-	ix, err := indexGcode(path, f, st.Size())
-	if err != nil {
-		fail(w, 500, "gcode_lines_internal", err.Error())
-		return
+	} else {
+		total = ix.total
 	}
 	k, err := strconv.Atoi(r.URL.Query().Get("block"))
-	if err != nil || k < 0 || k >= len(ix.starts) {
+	if err != nil || k < 0 || k > (total-1)/gcodeBlockLines {
 		fail(w, 404, "couldnt_find_g_code")
 		return
 	}
-	if _, err := f.Seek(ix.starts[k], io.SeekStart); err != nil {
+	text := io.Reader(f)
+	if packed != nil {
+		text, err = packed.fromLine(k * gcodeBlockLines)
+	} else {
+		_, err = f.Seek(ix.starts[k], io.SeekStart)
+	}
+	if err != nil {
 		fail(w, 500, "gcode_lines_internal", err.Error())
 		return
 	}
-	lines := make([]string, 0, min(gcodeBlockLines, ix.total-k*gcodeBlockLines))
-	sc := bufio.NewScanner(f)
+	lines := make([]string, 0, min(gcodeBlockLines, total-k*gcodeBlockLines))
+	sc := bufio.NewScanner(text)
 	sc.Buffer(make([]byte, 64<<10), 16<<20)
 	for len(lines) < cap(lines) && sc.Scan() {
 		lines = append(lines, sc.Text())
@@ -108,5 +114,5 @@ func (s *Server) gcodeLines(w http.ResponseWriter, r *http.Request) {
 		lines = append(lines, "")
 	}
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	writeJSON(w, 200, map[string]any{"total": ix.total, "lines": lines})
+	writeJSON(w, 200, map[string]any{"total": total, "lines": lines})
 }

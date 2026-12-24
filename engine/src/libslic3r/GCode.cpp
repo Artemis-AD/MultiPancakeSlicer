@@ -19,6 +19,7 @@
 #include "Nonplanar/Multiplanar.hpp"
 #include "Nonplanar/AutoMode.hpp"
 #include "Nonplanar/HeightField.hpp"
+#include "Nonplanar/LoopPile.hpp"
 #include "Nonplanar/MaterialRules.hpp"
 #include "Nonplanar/ConformalBottom.hpp"
 #include "Nonplanar/ConformalShells.hpp"
@@ -59,7 +60,7 @@
 #include "IMEXHelpers.hpp"
 #include "GCode.hpp"
 #include "Feature/FuzzySkin/FuzzySkin.hpp"
-#include "Nonplanar/OneShotField.hpp"
+#include "Nonplanar/OneShotState.hpp"
 #include <cstdio>
 #include "Exception.hpp"
 #include "LifecycleEvents.hpp"
@@ -428,6 +429,13 @@ static const float g_min_purge_volume = 100.f;
 static const float g_purge_volume_one_time = 135.f;
 static const int g_max_flush_count = 4;
 static const size_t g_max_label_object = 64;
+
+static std::string object_label(const PrintObject &object)
+{
+    std::string name = object.model_object()->name;
+    std::replace_if(name.begin(), name.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; }, ' ');
+    return name;
+}
 
 static bool is_multi_nozzle_printer(const FullPrintConfig &config)
 {
@@ -2639,7 +2647,7 @@ static void set_mass_locator(GCodeProcessor &processor, const Print &print)
         size_t object{ 0 }, instance{ 0 }, layer{ 0 }, island{ 0 };
     };
     auto locate = [objects = std::move(objects), footprints = std::move(boxes),
-                   last = std::optional<Hit>()](const Vec3d &point, bool support) mutable -> GCodeProcessor::MassLocation {
+                   last = std::optional<Hit>(), rows = IslandRows()](const Vec3d &point, bool support) mutable -> GCodeProcessor::MassLocation {
         if (support) {
             const Point p(scaled(point.x()), scaled(point.y()));
             int         found  = -1;
@@ -2672,7 +2680,7 @@ static void set_mass_locator(GCodeProcessor &processor, const Print &print)
             const Object &o = objects[last->object];
             if (point.z() <= o.print_zs[last->layer] + z_tolerance &&
                 (last->layer == 0 || point.z() > o.print_zs[last->layer - 1] + z_tolerance) &&
-                o.islands[last->layer].holds(last->island, local(last->object, last->instance), o.crowded[last->instance]))
+                o.islands[last->layer].holds(last->island, local(last->object, last->instance), o.crowded[last->instance], &rows))
                 return location(*last);
         }
         std::optional<Hit> nearest;
@@ -3257,7 +3265,7 @@ static std::vector<int> get_imex_active_tools(const Print& print)
 
 static bool whole_part_patch(const Nonplanar::ConformalPatch &patch)
 {
-    return patch.kind == Nonplanar::PatchKind::Volume || patch.kind == Nonplanar::PatchKind::Field;
+    return (patch.kind == Nonplanar::PatchKind::Volume && !patch.host_level) || patch.kind == Nonplanar::PatchKind::Field;
 }
 
 static double level_top(const ExtrusionEntityCollection &level)
@@ -4008,7 +4016,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
             }
         for (const PrintObject *object : print.objects())
             if (!object->native_summary().empty())
-                file.write_format("; nonplanar_native = %s: %s\n", object->model_object()->name.c_str(), object->native_summary().c_str());
+                file.write_format("; nonplanar_native = %s: %s\n", object_label(*object).c_str(), object->native_summary().c_str());
         if (has_curved_tops) {
             size_t kept = 0, candidates = 0;
             double footprint = 0., curved_length = 0., upward_area = 0.;
@@ -4901,7 +4909,9 @@ void GCode::process_layers(
                 
             spiral_mode.enable(in.spiral_vase_enable);
             bool last_layer = in.layer_id == layers_to_print.size() - 1;
-            return { spiral_mode.process_layer(std::move(in.gcode), last_layer), in.layer_id, in.spiral_vase_enable, in.cooling_buffer_flush};
+            std::string gcode = in.wave_vase ? spiral_mode.process_wave_layer(in.gcode, *in.wave_vase, in.wave_limits, in.layer_id) :
+                                               spiral_mode.process_layer(in.gcode, last_layer);
+            return { std::move(gcode), in.layer_id, in.spiral_vase_enable, in.cooling_buffer_flush};
         });
     const auto pressure_equalizer = tbb::make_filter<LayerResult, LayerResult>(slic3r_tbb_filtermode::serial_in_order,
         [pressure_equalizer = this->m_pressure_equalizer.get()](LayerResult in) -> LayerResult {
@@ -4994,7 +5004,9 @@ void GCode::process_layers(
                 return in;
             spiral_mode.enable(in.spiral_vase_enable);
             bool last_layer = in.layer_id == layers_to_print.size() - 1;
-            return { spiral_mode.process_layer(std::move(in.gcode), last_layer), in.layer_id, in.spiral_vase_enable, in.cooling_buffer_flush };
+            std::string gcode = in.wave_vase ? spiral_mode.process_wave_layer(in.gcode, *in.wave_vase, in.wave_limits, in.layer_id) :
+                                               spiral_mode.process_layer(in.gcode, last_layer);
+            return { std::move(gcode), in.layer_id, in.spiral_vase_enable, in.cooling_buffer_flush };
         });
     const auto pressure_equalizer = tbb::make_filter<LayerResult, LayerResult>(slic3r_tbb_filtermode::serial_in_order,
         [pressure_equalizer = this->m_pressure_equalizer.get()](LayerResult in) -> LayerResult {
@@ -5505,7 +5517,7 @@ namespace Skirt {
 
 }
 std::string sanitize_instance_name(const std::string& name) {
-    static const std::regex non_word_characters("[ !@#$%^&*()=+\\[\\]{};:\",']+");
+    static const std::regex non_word_characters("[ !@#$%^&*()=+\\[\\]{};:\",'[:cntrl:]]+");
     std::string result = std::regex_replace(name, non_word_characters, "_");
     if (!result.empty() && result.front() == '_') {
         result.erase(result.begin());
@@ -5986,7 +5998,10 @@ std::string GCode::generate_timelapse_gcode(const Print &print, coordf_t print_z
     if (m_config.print_sequence == PrintSequence::ByObject && printed_objects)
         ctx.printed_objects = *printed_objects;
 
-    auto timelapse_pos = skip_pos_pick ? DefaultTimelapsePos : m_timelapse_pos_picker.pick_pos(ctx);
+    const std::string &timelapse_template = print.config().time_lapse_gcode.value;
+    const bool         reads_pos          = timelapse_template.find("timelapse_pos") != std::string::npos ||
+                                            timelapse_template.find("timelapse_safe_pos") != std::string::npos;
+    auto timelapse_pos = skip_pos_pick || !reads_pos ? DefaultTimelapsePos : m_timelapse_pos_picker.pick_pos(ctx);
 
     std::string timelapse_gcode;
     if (!print.config().time_lapse_gcode.value.empty()) {
@@ -6924,7 +6939,7 @@ LayerResult GCode::process_layer(
                     m_avoid_crossing_perimeters.init_layer(*m_layer);
 
                 if (this->config().gcode_label_objects) {
-                    gcode += std::string("; printing object ") + instance_to_print.print_object.model_object()->name +
+                    gcode += std::string("; printing object ") + object_label(instance_to_print.print_object) +
                              " id:" + std::to_string(instance_to_print.print_object.get_id()) + " copy " +
                              std::to_string(inst.id) + "\n";
                 }
@@ -7067,7 +7082,7 @@ LayerResult GCode::process_layer(
 
                 if (this->config().gcode_label_objects) {
                     gcode += std::string("; stop printing object ") +
-                             instance_to_print.print_object.model_object()->name +
+                             object_label(instance_to_print.print_object) +
                              " id:" + std::to_string(instance_to_print.print_object.get_id()) + " copy " +
                              std::to_string(inst.id) + "\n";
                 }
@@ -7129,7 +7144,7 @@ LayerResult GCode::process_layer(
                     m_avoid_crossing_perimeters.init_layer(*m_layer);
 
                 if (this->config().gcode_label_objects) {
-                    gcode += std::string("; printing object ") + instance_to_print.print_object.model_object()->name +
+                    gcode += std::string("; printing object ") + object_label(instance_to_print.print_object) +
                              " id:" + std::to_string(instance_to_print.print_object.get_id()) + " copy " +
                              std::to_string(inst.id) + "\n";
                 }
@@ -7415,9 +7430,48 @@ LayerResult GCode::process_layer(
         gcode += insert_timelapse_gcode();
     }
 
+    if (result.spiral_vase_enable && object_layer != nullptr && Nonplanar::WaveVase::requested(*object_layer->object()))
+        this->plan_wave_vase(print, *object_layer, result);
+
     result.gcode = std::move(gcode);
     result.cooling_buffer_flush = object_layer || raft_layer || last_layer;
     return result;
+}
+
+void GCode::plan_wave_vase(const Print &print, const Layer &layer, LayerResult &result)
+{
+    const PrintObject &object = *layer.object();
+    if (m_wave_vase_object != &object) {
+        m_wave_vase_object = &object;
+        m_wave_vase.reset();
+        std::string why;
+        const auto  changes = print.model().get_curr_plate_custom_gcodes().gcodes;
+        std::shared_ptr<const Nonplanar::WaveVase> vase;
+        if (std::any_of(changes.begin(), changes.end(), [](const CustomGCode::Item &item) { return item.type == CustomGCode::ToolChange; }))
+            why = "can't mix with filament changes";
+        else
+            vase = Nonplanar::WaveVase::build(object, layer.id(), why);
+        const std::string name = object.model_object()->name;
+        if (!vase)
+            const_cast<Print &>(print).active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL,
+                WarningCode{ "vase_waves_skipped", warning_object(name) }, Slic3r::format(_u8L("%1%: rim waves skipped—%2%."), name, why));
+        else {
+            BOOST_LOG_TRIVIAL(info) << "Wavy vase: rim height " << vase->rim_height() << " mm on " << name;
+            if (vase->rim_height() < m_config.vase_rim_height.value - 0.01) {
+                char height[32];
+                snprintf(height, sizeof(height), "%.1f", vase->rim_height());
+                const_cast<Print &>(print).active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL,
+                    WarningCode{ "vase_waves_limited", warning_object(name), nlohmann::json{ { "height", height } }.dump() },
+                    Slic3r::format(_u8L("%1%: rim waves lowered to %2% mm for clearance."), name, height));
+            }
+        }
+        m_wave_vase = std::move(vase);
+    }
+    if (!m_wave_vase || layer.id() < m_wave_vase->first_layer())
+        return;
+    result.wave_vase = m_wave_vase;
+    result.wave_limits = { this->point_to_gcode(Point(0, 0)) + m_writer.get_xy_offset().cast<double>(), this->conformal_max_speed_z(),
+                           FILAMENT_CONFIG(filament_max_volumetric_speed), m_writer.filament()->filament_crossection() };
 }
 
 void GCode::apply_print_config(const PrintConfig &print_config)
@@ -8021,6 +8075,38 @@ std::string GCode::extrude_raised_walls(const Print &print, const std::vector<La
     return gcode;
 }
 
+std::string GCode::extrude_loop_pile(const ExtrusionEntity &entity)
+{
+    const auto *loop = dynamic_cast<const ExtrusionLoop *>(&entity);
+    if (loop == nullptr || loop->pile.empty())
+        return {};
+    const Polygon                      plate = Polygon::new_scale(m_config.printable_area.values);
+    std::vector<const ExtrusionPath *> pile;
+    for (const ExtrusionPath &path : loop->pile)
+        if (plate.contains(Point::new_scale(this->point_to_gcode(path.polyline.points[1].to_point()))))
+            pile.emplace_back(&path);
+    if (pile.size() < loop->pile.size())
+        BOOST_LOG_TRIVIAL(warning) << "Loop pile: " << loop->pile.size() - pile.size() << " loops past the edge of the plate left out at Z " << m_nominal_z;
+    if (pile.empty())
+        return {};
+    const Point from = this->last_pos();
+    std::rotate(pile.begin(), std::min_element(pile.begin(), pile.end(), [&from](const ExtrusionPath *a, const ExtrusionPath *b) {
+        return (a->first_point() - from).cast<double>().squaredNorm() < (b->first_point() - from).cast<double>().squaredNorm();
+    }), pile.end());
+    std::string gcode = ";_NATIVE_ROAD_ID=" + std::to_string(Nonplanar::LoopPileRoadId) + "\n";
+    if (m_enable_cooling_markers)
+        gcode += Nonplanar::LoopFanTag + std::to_string(std::clamp(m_config.loop_pile_fan_speed.value, 0, 100)) + "\n";
+    m_emitting_loop_pile = true;
+    for (const ExtrusionPath *path : pile) {
+        gcode += this->extrude_path(*path, "loop pile", m_config.loop_pile_speed.value);
+        m_wipe.reset_path();
+    }
+    m_emitting_loop_pile = false;
+    if (m_enable_cooling_markers)
+        gcode += std::string(Nonplanar::LoopFanEndTag) + "\n";
+    return gcode + ";_NATIVE_ROAD_ID=4294967295\n";
+}
+
 std::string GCode::extrude_multi_path(const ExtrusionMultiPath& multipath, const std::string& description, double speed)
 {
     std::string gcode;
@@ -8468,6 +8554,7 @@ std::string GCode::extrude_perimeters(const Print &print, const std::vector<Obje
                     continue;
                 gcode += this->extrude_entity(*ee, "perimeter", -1., region.perimeters,
                                              wipe_support ? &*wipe_support : nullptr);
+                gcode += this->extrude_loop_pile(*ee);
                 if (wipe_support)
                     wipe_support->append(*ee);
             }
@@ -8697,8 +8784,7 @@ std::string GCode::extrude_conformal_patches(const Print &print, const std::vect
                     m_wipe.reset_path();
                     m_conformal_pa_tracker = std::make_unique<Nonplanar::PressureAdvanceTracker>(m_writer, this->conformal_pressure_advance(),
                                                                                                  order.front()->height);
-                    m_conformal_pa_tracker->set_along_road(m_config.gcode_flavor.value == gcfKlipper ||
-                                                           m_config.gcode_flavor.value == gcfRepRapFirmware);
+                    m_conformal_pa_tracker->set_along_road(m_config.gcode_flavor.value == gcfRepRapFirmware);
                 }
                 for (size_t k = 0; k < passes; ++k) {
                     const bool  ironing = k == patch.shell_paths.size();
@@ -9743,9 +9829,11 @@ void GCode::emit_conformal_moves(std::string &gcode, const ExtrusionPathConforma
     params.clearance = this->nozzle_clearance();
     params.nominal_speed = speed;
     params.speed_scale   = std::min(1., speed_scale);
-    params.ramp_length   = m_conformal_ramp ? StartRamp : 0.;
-    params.taper_length  = EndTaper;
-    params.coast_length  = EndCoast;
+    const bool full_ends = m_config.nonplanar_mode.value == NonplanarMode::SmoothMorph && m_config.gcode_flavor.value == gcfKlipper &&
+                           this->conformal_pressure_advance().value > 0.;
+    params.ramp_length   = m_conformal_ramp && !full_ends ? StartRamp : 0.;
+    params.taper_length  = full_ends ? 0. : EndTaper;
+    params.coast_length  = full_ends ? 0. : EndCoast;
     params.open_end      = m_conformal_open_end;
     params.scored        = m_conformal_scored;
     if (m_conformal_pa_tracker && m_conformal_pa_tracker->along_road() && path.role() != erIroning)
@@ -11342,7 +11430,7 @@ std::string GCode::_extrude(const ExtrusionPath &path, const std::string &path_d
     }
 {
     double ref_speed = speed;
-    if (path.role() == erExternalPerimeter
+    if (path.role() == erExternalPerimeter && !m_emitting_loop_pile
         && m_config.resonance_avoidance.value) {
 
         if (ref_speed > m_config.max_resonance_avoidance_speed.value) {
@@ -11375,7 +11463,7 @@ std::string GCode::_extrude(const ExtrusionPath &path, const std::string &path_d
     const bool need_overhang_detection = NOZZLE_CONFIG(enable_overhang_speed) ||
         (FILAMENT_CONFIG(enable_overhang_bridge_fan) && m_enable_cooling_markers);
 
-    if (!path.nonplanar_source && need_overhang_detection && !path_on_first_layer && !object_layer_over_raft() &&
+    if (!path.nonplanar_source && !m_emitting_loop_pile && need_overhang_detection && !path_on_first_layer && !object_layer_over_raft() &&
         (is_bridge(path.role()) || is_perimeter(path.role())) && dynamic_cast<const ExtrusionPathConformal *>(&path) == nullptr) {
             bool is_external = is_external_perimeter(path.role());
             double ref_speed   = is_external ? NOZZLE_CONFIG(outer_wall_speed) : NOZZLE_CONFIG(inner_wall_speed);
@@ -11543,7 +11631,7 @@ std::string GCode::_extrude(const ExtrusionPath &path, const std::string &path_d
     };
 
     std::string comment;
-    if (m_enable_cooling_markers) {
+    if (m_enable_cooling_markers && !m_emitting_loop_pile) {
         comment = ";_EXTRUDE_SET_SPEED";
         if (is_external_perimeter(path.role()))
             comment += ";_EXTERNAL_PERIMETER";
@@ -12450,13 +12538,15 @@ bool GCode::needs_retraction(const Polyline &travel, ExtrusionRole role, LiftTyp
                 }
 
                 for (const auto& layer : layers_of_objects[idx]) {
-                    for (ExPolygon overhang : layer->loverhangs) {
-                        overhang.translate(instance_shift);
-                        BoundingBox bbox1 = get_extents(overhang);
+                    for (const ExPolygon &source : layer->loverhangs) {
+                        BoundingBox bbox1 = get_extents(source);
+                        bbox1.translate(instance_shift);
 
                         if (!bbox1.overlap(travel_bbox))
                             continue;
 
+                        ExPolygon overhang = source;
+                        overhang.translate(instance_shift);
                         if (intersection_pl(travel, overhang).empty())
                             continue;
 

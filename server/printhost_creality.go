@@ -17,10 +17,34 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
+
+type crealityDriver struct{ baseDriver }
+
+func (crealityDriver) capabilities() printerCapabilities {
+	return printerCapabilities{label: "Creality (LAN)", hostType: "crealityprint", output: "gcode", cfs: true}
+}
+
+func (crealityDriver) importProfile(edit *connectionEdit, _ map[string]string) { importHost(edit) }
+
+func (crealityDriver) address(edit *connectionEdit, sp *storedPrinter) (*url.URL, error) {
+	sp.Host = edit.Host
+	return hostAddress(edit.Host, "9999"), nil
+}
+
+func (crealityDriver) validate(p *PrinterConfig, _ string) error {
+	if err := validateHost(p); err != nil {
+		return err
+	}
+	if p.URL != "" || p.TLS != "" || p.Serial != "" {
+		return errors.New("Creality LAN printers want the Host IP field instead of a URL.")
+	}
+	return nil
+}
 
 func crealityTarget(ctx context.Context, p *PrinterConfig, port string) (string, error) {
 	target, err := p.hosts.resolve(ctx, &url.URL{Scheme: "tcp", Host: net.JoinHostPort(p.Host, port)})
@@ -75,7 +99,8 @@ func crealityInfo(ctx context.Context, p *PrinterConfig) string {
 	var info struct {
 		Model string `json:"model"`
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&info) != nil {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if decodeLoose(raw, &info) != nil {
 		return ""
 	}
 	return strings.TrimSpace(info.Model)
@@ -251,160 +276,118 @@ func (c *crealityWS) readMessage() ([]byte, error) {
 	}
 }
 
-type crealityFloat float64
-
-func (f *crealityFloat) UnmarshalJSON(b []byte) error {
-	b = bytes.TrimSpace(b)
-	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
-		return nil
-	}
-	if b[0] == '"' {
-		var s string
-		if err := json.Unmarshal(b, &s); err != nil {
-			return err
-		}
-		v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-		if err != nil {
-			return nil
-		}
-		*f = crealityFloat(v)
-		return nil
-	}
-	var v float64
-	if err := json.Unmarshal(b, &v); err != nil {
-		return err
-	}
-	*f = crealityFloat(v)
-	return nil
-}
-
-type crealityInt int
-
-func (n *crealityInt) UnmarshalJSON(b []byte) error {
-	b = bytes.TrimSpace(b)
-	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
-		return nil
-	}
-	if b[0] == '"' {
-		var s string
-		if err := json.Unmarshal(b, &s); err != nil {
-			return err
-		}
-		v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-		if err != nil {
-			return nil
-		}
-		*n = crealityInt(math.Round(v))
-		return nil
-	}
-	var v float64
-	if err := json.Unmarshal(b, &v); err != nil {
-		return err
-	}
-	*n = crealityInt(math.Round(v))
-	return nil
-}
-
 type crealityPacket struct {
-	State            *crealityInt   `json:"state"`
-	NozzleTemp       *crealityFloat `json:"nozzleTemp"`
-	TargetNozzleTemp *crealityFloat `json:"targetNozzleTemp"`
-	BedTemp0         *crealityFloat `json:"bedTemp0"`
-	TargetBedTemp0   *crealityFloat `json:"targetBedTemp0"`
-	BoxTemp          *crealityFloat `json:"boxTemp"`
-	TargetBoxTemp    *crealityFloat `json:"targetBoxTemp"`
-	PrintProgress    *crealityFloat `json:"printProgress"`
-	PrintJobTime     *crealityInt   `json:"printJobTime"`
-	PrintLeftTime    *crealityInt   `json:"printLeftTime"`
-	Layer            *crealityInt   `json:"layer"`
-	TotalLayer       *crealityInt   `json:"TotalLayer"`
-	PrintFileName    *string        `json:"printFileName"`
-	LightSw          *crealityInt   `json:"lightSw"`
-	Model            *string        `json:"model"`
+	State            *int         `json:"state"`
+	NozzleTemp       *float64     `json:"nozzleTemp"`
+	TargetNozzleTemp *float64     `json:"targetNozzleTemp"`
+	BedTemp0         *float64     `json:"bedTemp0"`
+	TargetBedTemp0   *float64     `json:"targetBedTemp0"`
+	BoxTemp          *float64     `json:"boxTemp"`
+	TargetBoxTemp    *float64     `json:"targetBoxTemp"`
+	PrintProgress    *float64     `json:"printProgress"`
+	PrintJobTime     *int         `json:"printJobTime"`
+	PrintLeftTime    *int         `json:"printLeftTime"`
+	Layer            *int         `json:"layer"`
+	TotalLayer       *int         `json:"TotalLayer"`
+	PrintFileName    *string      `json:"printFileName"`
+	LightSw          *int         `json:"lightSw"`
+	Model            *string      `json:"model"`
+	CFSConnect       *int         `json:"cfsConnect"`
+	CFS              *crealityCFS `json:"boxsInfo"`
 	Err              *struct {
-		ErrCode int `json:"errcode"`
-		Key     int `json:"key"`
+		ErrCode replyCode `json:"errcode"`
 	} `json:"err"`
 }
 
 type crealityState struct {
-	state            int
-	hasNozzle        bool
-	nozzle           float64
-	targetNozzle     float64
-	hasBed           bool
-	bed              float64
-	targetBed        float64
-	hasBox           bool
-	box              float64
-	targetBox        float64
-	hasProgress      bool
-	progress         float64
-	jobTime          int
-	leftTime         int
-	layer            int
-	totalLayer       int
-	fileName         string
-	hasLight         bool
-	light            bool
-	model            string
-	errCode          int
+	state        int
+	hasNozzle    bool
+	nozzle       float64
+	targetNozzle float64
+	hasBed       bool
+	bed          float64
+	targetBed    float64
+	hasBox       bool
+	box          float64
+	targetBox    float64
+	hasProgress  bool
+	progress     float64
+	jobTime      int
+	leftTime     int
+	layer        int
+	totalLayer   int
+	fileName     string
+	hasLight     bool
+	light        bool
+	model        string
+	errCode      int
+	cfsConnected bool
 }
 
 func (s *crealityState) apply(p crealityPacket) bool {
 	changed := false
+	connected := s.cfsConnected
+	if p.CFSConnect != nil && (*p.CFSConnect == 0 || *p.CFSConnect == 1) {
+		connected = *p.CFSConnect == 1
+	} else if p.CFS != nil && p.CFS.Boxes != nil {
+		connected = slices.ContainsFunc(p.CFS.Boxes, crealityCFSBox.connected)
+	}
+	if connected != s.cfsConnected {
+		s.cfsConnected = connected
+		changed = true
+	}
 	if p.State != nil {
-		s.state = int(*p.State)
+		s.state = *p.State
 		changed = true
 	}
 	if p.NozzleTemp != nil {
-		s.nozzle = float64(*p.NozzleTemp)
+		s.nozzle = *p.NozzleTemp
 		s.hasNozzle = true
 		changed = true
 	}
 	if p.TargetNozzleTemp != nil {
-		s.targetNozzle = float64(*p.TargetNozzleTemp)
+		s.targetNozzle = *p.TargetNozzleTemp
 		s.hasNozzle = true
 		changed = true
 	}
 	if p.BedTemp0 != nil {
-		s.bed = float64(*p.BedTemp0)
+		s.bed = *p.BedTemp0
 		s.hasBed = true
 		changed = true
 	}
 	if p.TargetBedTemp0 != nil {
-		s.targetBed = float64(*p.TargetBedTemp0)
+		s.targetBed = *p.TargetBedTemp0
 		s.hasBed = true
 		changed = true
 	}
 	if p.BoxTemp != nil {
-		s.box = float64(*p.BoxTemp)
+		s.box = *p.BoxTemp
 		s.hasBox = true
 		changed = true
 	}
 	if p.TargetBoxTemp != nil {
-		s.targetBox = float64(*p.TargetBoxTemp)
+		s.targetBox = *p.TargetBoxTemp
 		changed = true
 	}
 	if p.PrintProgress != nil {
-		s.progress = float64(*p.PrintProgress)
+		s.progress = *p.PrintProgress
 		s.hasProgress = true
 		changed = true
 	}
 	if p.PrintJobTime != nil {
-		s.jobTime = int(*p.PrintJobTime)
+		s.jobTime = *p.PrintJobTime
 		changed = true
 	}
 	if p.PrintLeftTime != nil {
-		s.leftTime = int(*p.PrintLeftTime)
+		s.leftTime = *p.PrintLeftTime
 		changed = true
 	}
 	if p.Layer != nil {
-		s.layer = int(*p.Layer)
+		s.layer = *p.Layer
 		changed = true
 	}
 	if p.TotalLayer != nil {
-		s.totalLayer = int(*p.TotalLayer)
+		s.totalLayer = *p.TotalLayer
 		changed = true
 	}
 	if p.PrintFileName != nil {
@@ -421,7 +404,7 @@ func (s *crealityState) apply(p crealityPacket) bool {
 		changed = true
 	}
 	if p.Err != nil {
-		s.errCode = p.Err.ErrCode
+		s.errCode = int(p.Err.ErrCode)
 		changed = true
 	}
 	return changed
@@ -429,7 +412,7 @@ func (s *crealityState) apply(p crealityPacket) bool {
 
 func (s *crealityState) status() PrinterStatus {
 	round := func(v float64) float64 { return math.Round(v*10) / 10 }
-	st := PrinterStatus{Online: true, State: "idle"}
+	st := PrinterStatus{Online: true, State: "idle", CFSConnected: s.cfsConnected}
 	switch s.state {
 	case 0, 4:
 		st.State = "idle"
@@ -473,13 +456,13 @@ func (s *crealityState) status() PrinterStatus {
 			st.Layer, st.Layers = ptr(s.layer), ptr(s.totalLayer)
 		}
 	}
-	if s.errCode != 0 {
+	if s.errCode > 0 {
 		st.Messages = []PrinterMessage{{Code: strconv.Itoa(s.errCode)}}
 	}
 	return st
 }
 
-func sendCreality(ctx context.Context, u *upload) (string, error) {
+func (crealityDriver) send(ctx context.Context, u *upload) (string, error) {
 	safeName := crealitySafeFilename(u.filename)
 	model := crealityInfo(ctx, u.printer)
 	client, base, err := crealityHTTPClient(ctx, u.printer)
@@ -508,16 +491,16 @@ func sendCreality(ctx context.Context, u *upload) (string, error) {
 		return "", err
 	}
 	defer ws.close()
-	if model == "" {
-		ws.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-		if raw, err := ws.readMessage(); err == nil {
-			var pkt crealityPacket
-			if json.Unmarshal(raw, &pkt) == nil && pkt.Model != nil {
-				model = strings.TrimSpace(*pkt.Model)
-			}
+	var before crealityState
+	ws.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if raw, err := ws.readMessage(); err == nil {
+		var pkt crealityPacket
+		if decodeLoose(raw, &pkt) == nil {
+			before.apply(pkt)
 		}
-		ws.conn.SetReadDeadline(time.Time{})
 	}
+	ws.conn.SetReadDeadline(time.Time{})
+	model = cmpOr(model, before.model)
 	cmd := map[string]any{
 		"method": "set",
 		"params": map[string]any{
@@ -527,39 +510,93 @@ func sendCreality(ctx context.Context, u *upload) (string, error) {
 	if err := ws.sendJSON(cmd); err != nil {
 		return "", netError(err, "the printer")
 	}
-	ws.conn.SetReadDeadline(time.Now().Add(time.Second))
-	ws.readMessage()
+	if err := ws.awaitStart(before.errCode); err != nil {
+		return "", err
+	}
 	return "Uploaded " + safeName + " to " + u.printer.Name + " and started printing.", nil
 }
 
-func pollCreality(ctx context.Context, p *PrinterConfig, publish func(PrinterStatus), poke chan struct{}) error {
-	ws, err := dialCrealityWS(ctx, p)
-	if err != nil {
-		return err
+func (c *crealityWS) awaitStart(oldCode int) error {
+	c.conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	repeated := false
+	for {
+		raw, err := c.readMessage()
+		if err != nil {
+			if repeated {
+				return crealityStartRefused(oldCode)
+			}
+			return nil
+		}
+		var pkt crealityPacket
+		if decodeLoose(raw, &pkt) != nil || pkt.State == nil {
+			continue
+		}
+		if *pkt.State == 1 {
+			return nil
+		}
+		if *pkt.State == 0 && pkt.Err != nil && pkt.Err.ErrCode != 0 {
+			if code := int(pkt.Err.ErrCode); code != oldCode {
+				return crealityStartRefused(code)
+			}
+			repeated = true
+		}
 	}
-	defer ws.close()
+}
+
+func crealityStartRefused(code int) error {
+	return &connError{"refused", fmt.Sprintf("The printer refused to start (code %d).", code)}
+}
+
+func (crealityDriver) status(ctx context.Context, mon *monitor, _ string) error {
 	var state crealityState
 	for {
+		refused, err := watchCreality(ctx, mon, &state, !mon.noCFS)
+		if !refused || ctx.Err() != nil {
+			return err
+		}
+		mon.noCFS = true
+	}
+}
+
+func watchCreality(ctx context.Context, mon *monitor, state *crealityState, probe bool) (bool, error) {
+	ws, err := dialCrealityWS(ctx, mon.cfg)
+	if err != nil {
+		return false, err
+	}
+	defer ws.close()
+	var asked time.Time
+	for {
 		select {
-		case <-poke:
+		case <-mon.poke:
 		default:
 		}
 		ws.conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 		raw, err := ws.readMessage()
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return false, ctx.Err()
 			}
-			return netError(err, "the printer")
+			return !asked.IsZero() && time.Since(asked) < 10*time.Second, netError(err, "the printer")
 		}
 		var pkt crealityPacket
-		if json.Unmarshal(raw, &pkt) == nil && state.apply(pkt) {
-			publish(state.status())
+		if decodeLoose(raw, &pkt) != nil {
+			continue
 		}
+		if state.apply(pkt) {
+			mon.publish(state.status())
+		}
+		if pkt.CFS != nil {
+			asked = time.Time{}
+		}
+		if probe && pkt.CFSConnect == nil && state.model != "F005" {
+			asked = time.Now()
+			ws.requestCFS()
+		}
+		probe = false
 	}
 }
 
-func testCreality(ctx context.Context, p *PrinterConfig) PrinterTest {
+func (crealityDriver) test(ctx context.Context, p *PrinterConfig, _ string) PrinterTest {
 	model := crealityInfo(ctx, p)
 	ws, err := dialCrealityWS(ctx, p)
 	if err != nil {
@@ -576,7 +613,7 @@ func testCreality(ctx context.Context, p *PrinterConfig) PrinterTest {
 			return hostFailure(netError(err, "the printer"))
 		}
 		var pkt crealityPacket
-		if json.Unmarshal(raw, &pkt) == nil {
+		if decodeLoose(raw, &pkt) == nil {
 			if model == "" && pkt.Model != nil && *pkt.Model != "" {
 				model = strings.TrimSpace(*pkt.Model)
 			}
@@ -601,33 +638,33 @@ func crealitySet(ctx context.Context, p *PrinterConfig, params map[string]any) e
 	return nil
 }
 
-func controlCreality(ctx context.Context, p *PrinterConfig, action string) error {
+func (crealityDriver) control(ctx context.Context, _ *Server, p *PrinterConfig, _, action string) (*commandResult, error) {
 	switch action {
 	case "pause":
-		return crealitySet(ctx, p, map[string]any{"pause": 1})
+		return nil, crealitySet(ctx, p, map[string]any{"pause": 1})
 	case "resume":
-		return crealitySet(ctx, p, map[string]any{"pause": 0})
+		return nil, crealitySet(ctx, p, map[string]any{"pause": 0})
 	case "stop":
-		return crealitySet(ctx, p, map[string]any{"stop": 1})
+		return nil, crealitySet(ctx, p, map[string]any{"stop": 1})
 	default:
-		return errors.New("This printer connection only supports pause, resume and stop.")
+		return nil, errors.New("This connection only speaks pause, resume, and stop.")
 	}
 }
 
-func controlCrealityDevice(ctx context.Context, p *PrinterConfig, in bambuControlRequest) error {
+func (crealityDriver) controlDevice(ctx context.Context, _ *Server, p *PrinterConfig, _ string, in bambuControlRequest, _ PrinterStatus) (*commandResult, error) {
 	if in.Value == nil {
-		return errors.New("Please provide a valid printer control and a whole-number value.")
+		return nil, errors.New("Pick a real printer control and a whole-number value!")
 	}
 	v := *in.Value
 	switch {
 	case in.Control == "nozzle" && v >= 0 && v <= 320:
-		return crealitySet(ctx, p, map[string]any{"nozzleTempControl": v})
+		return nil, crealitySet(ctx, p, map[string]any{"nozzleTempControl": v})
 	case in.Control == "bed" && v >= 0 && v <= 120:
-		return crealitySet(ctx, p, map[string]any{"bedTempControl": map[string]any{"num": 0, "val": v}})
+		return nil, crealitySet(ctx, p, map[string]any{"bedTempControl": map[string]any{"num": 0, "val": v}})
 	case in.Control == "light" && (v == 0 || v == 1):
-		return crealitySet(ctx, p, map[string]any{"lightSw": v})
+		return nil, crealitySet(ctx, p, map[string]any{"lightSw": v})
 	case in.Control == "nozzle" || in.Control == "bed":
-		return errors.New("That target temperature is outside your printer's supported range.")
+		return nil, errors.New("Whoa, that target temp is outside what this printer supports.")
 	}
-	return errors.New("This printer connection supports nozzle temperature, bed temperature, and light controls.")
+	return nil, errors.New("This connection only lets you adjust nozzle temp, bed temp, and the light.")
 }

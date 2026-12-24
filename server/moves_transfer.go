@@ -142,8 +142,28 @@ func encodeMoveTransfer(src io.Reader, dst io.Writer, flush func() error) error 
 	return err
 }
 
-func serveMoves(w http.ResponseWriter, r *http.Request, path string, st os.FileInfo) {
+func serveMoves(w http.ResponseWriter, r *http.Request, path, wide string, st os.FileInfo) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(path)}))
+	if r.URL.Query().Get("form") == movePackForm {
+		if ws, err := os.Stat(wide); err == nil && movePackable(wide, ws) {
+			serveResumable(w, r, wide, ws, movePackSuffix, `"mp1-%x-%x"`, encodeMovePack)
+			return
+		}
+	}
+	if r.URL.Query().Get("raw") == "1" {
+		serveResumable(w, r, path, st, ".mt2.gz", `"mt2z-%x-%x"`, gzipped(encodeMoveTransfer))
+		return
+	}
 	serveGzipped(w, r, path, st, ".mt2.gz", `"mt2-%x-%x"`, encodeMoveTransfer)
+}
+
+func movePackable(path string, st os.FileInfo) bool {
+	if liveSidecar(path+movePackSuffix, st) {
+		return true
+	}
+	if c, err := os.Stat(path + movePackSuffix); err == nil && !c.ModTime().Before(st.ModTime()) {
+		return true
+	}
+	return packable(path) == nil
 }

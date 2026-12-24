@@ -422,8 +422,9 @@ export class SegmentRenderer {
     this.upload(this.posTex, gl.RGBA, gl.FLOAT, 4, d.pos, start, end);
     if (d.orientation.length) this.upload(this.orientationTex, gl.RGB, gl.FLOAT, 3, d.orientation, start, end);
     this.upload(this.attrTex, gl.RGBA, gl.HALF_FLOAT, 4, a, start, end);
-    for (let b = start; b < end; b += BLOCK) {
-      const e = Math.min(end, b + BLOCK);
+    for (let b = start, k = 0, e = start; b < end; b = e) {
+      while (k < d.chunkEnds.length && d.chunkEnds[k] <= b) ++k;
+      e = Math.min(end, b + BLOCK, d.chunkEnds[k] ?? end);
       const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
       let pad = 0;
       for (let s = Math.max(1, b - 1); s < e; ++s) {

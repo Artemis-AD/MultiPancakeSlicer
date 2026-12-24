@@ -41,6 +41,7 @@ public:
     bool step_down_morph_direction(const GCodeProcessorResult &result);
     bool step_down_conformal(const GCodeProcessorResult &result);
     bool step_down_slant(const GCodeProcessorResult &result);
+    bool steps_down(GCodeProcessorResult &result) const;
 
     bool restore_planar_remainders();
 
@@ -92,6 +93,7 @@ private:
     int                      m_stale_passes = 0;
     std::vector<Planned>     m_planned;
     std::vector<PrintObject *> m_repick;
+    std::set<PrintObject *>  m_reordered;
     std::map<const PrintObject *, int> m_repicks;
     std::map<const PrintObject *, bool> m_band_tried;
     int                      m_guard_passes = 0;

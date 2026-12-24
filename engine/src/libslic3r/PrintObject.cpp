@@ -1,3 +1,4 @@
+#include "Nonplanar/ClipMemo.hpp"
 #include "Nonplanar/CurvedTopsSurface.hpp"
 #include "libslic3r/Nonplanar/Research.hpp"
 #include "Nonplanar/CurvedTopsContinuous.hpp"
@@ -30,7 +31,7 @@
 #include "GCode/ClearanceRepair.hpp"
 #include "Nonplanar/CurvedTopsAccess.hpp"
 #include "Nonplanar/CurvedTopsSchedule.hpp"
-#include "Nonplanar/OneShotField.hpp"
+#include "Nonplanar/OneShotState.hpp"
 #include "Nonplanar/NpField.hpp"
 #include "Nonplanar/ConformalBottom.hpp"
 #include "Nonplanar/ConformalIroning.hpp"
@@ -48,6 +49,7 @@
 #include "Nonplanar/MultiplanarConfirm.hpp"
 #include "Nonplanar/Rests.hpp"
 #include "Nonplanar/ConformalVolume.hpp"
+#include "Nonplanar/LoopPile.hpp"
 #include "Nonplanar/SubLayerWalls.hpp"
 #include "Nonplanar/TopTexture.hpp"
 #include "Nonplanar/CurvedBridge.hpp"
@@ -1057,7 +1059,7 @@ static bool contours_paths(const PrintObject &object, const Print &print)
 
 bool PrintObject::need_z_contouring() const
 {
-    if (contours_paths(*this, *m_print) || Nonplanar::has_top_texture(*this))
+    if (contours_paths(*this, *m_print) || Nonplanar::has_top_texture(*this) || Nonplanar::loop_pile_enabled(*this))
         return true;
     const NonplanarMode mode = m_config.nonplanar_mode.value;
     if (mode == NonplanarMode::Off || curved_tops_mode(mode))
@@ -1104,6 +1106,8 @@ void PrintObject::contour_z()
     Nonplanar::texture_tops(*this);
     if (const std::string why = Nonplanar::split_sublayer_walls(*this); !why.empty())
         this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, WarningCode{ "sublayer_walls_skipped", warning_object(this->model_object()->name) }, this->model_object()->name + ": " + why + ".");
+    if (const std::string why = Nonplanar::add_loop_pile(*this); !why.empty())
+        this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, WarningCode{ "loop_pile_skipped", warning_object(this->model_object()->name) }, this->model_object()->name + ": " + why + ".");
     BOOST_LOG_TRIVIAL(debug) << "Contouring in parallel - end";
 
     this->set_done(posContouring);
@@ -1955,6 +1959,9 @@ const std::unordered_set<std::string> &PrintObject::gcode_only_options()
         "wipe_inward_distance",
         "spiral_starting_flow_ratio",
         "spiral_finishing_flow_ratio",
+        "vase_rim_waves",
+        "vase_rim_height",
+        "vase_rim_twist",
     };
     return keys;
 }
@@ -2363,6 +2370,12 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "nonplanar_surface_spacing"
             || opt_key == "nonplanar_spiral_top"
             || opt_key == "nonplanar_sublayer_walls"
+            || opt_key == "loop_pile"
+            || opt_key == "loop_pile_length"
+            || opt_key == "loop_pile_pitch"
+            || opt_key == "loop_pile_layer_interval"
+            || opt_key == "loop_pile_speed"
+            || opt_key == "loop_pile_fan_speed"
             || opt_key == "nonplanar_flow_mod"
             || opt_key == "nonplanar_adaptive_bands"
             || opt_key == "nonplanar_infill_depth"
@@ -2387,6 +2400,7 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "nonplanar_curved_min_area"
             || opt_key == "nonplanar_top_direction"
             || opt_key == "nonplanar_morph_layers"
+            || opt_key.rfind("nonplanar_grain", 0) == 0
             || opt_key == "nonplanar_conformal_rounding"
             || opt_key == "nonplanar_conformal_fallback_angle"
             || opt_key == "nonplanar_conformal_ramp_layers") {
@@ -2975,18 +2989,19 @@ PrintObject::detect_nonplanar_surfaces()
         for (LayerRegion *layerm : layer->m_regions)
             layerm->clear_nonplanar_surfaces();
 
-    for (Layer *layer : m_layers) {
+    tbb::parallel_for(size_t(0), m_layers.size(), [this](size_t i) {
+        Layer *layer = m_layers[i];
         layer->region_slices_before_nonplanar.clear();
         layer->lslices_before_nonplanar.clear();
         if (layer->id() == 0)
-            continue;
+            return;
         Polygons merged;
         for (LayerRegion *layerm : layer->m_regions) {
             layer->region_slices_before_nonplanar.emplace_back(to_expolygons(layerm->slices.surfaces));
             polygons_append(merged, to_polygons(layerm->slices.surfaces));
         }
         layer->lslices_before_nonplanar = union_safety_offset_ex(merged);
-    }
+    });
 
     for (size_t region_id = 0; region_id < this->num_printing_regions(); ++ region_id) {
         m_print->throw_if_canceled();
@@ -3031,29 +3046,32 @@ PrintObject::detect_nonplanar_surfaces()
                     if (home_layer->slice_z > nonplanar_surface.stats.max.z - distance_to_top || home_layer->id() >= previous_home) continue;
                     previous_home = home_layer->id();
 
-                    for (LayerPtrs::iterator layer_it = this->m_layers.begin(); layer_it != this->m_layers.end(); ++layer_it){
-                        Layer* layer        = *layer_it;
-                        LayerRegion &layerm = *layer->m_regions[region_id];
-
+                    std::vector<Layer *> swept;
+                    for (Layer *layer : m_layers) {
                         if (nonplanar_surface.stats.min.z-layer->height-distance_to_top > layer->slice_z) continue;
                         if (home_layer->slice_z < layer->slice_z) break;
-                        if (layer->lower_layer == NULL) continue;
-
-                        BOOST_LOG_TRIVIAL(trace) << "detect_nonplanar_surfaces for region " << region_id << " and layer " << layer->print_z;
-
+                        if (layer->lower_layer != NULL) swept.push_back(layer);
+                    }
+                    auto claim_of = [&](Layer *layer) {
+                        LayerRegion &layerm = *layer->m_regions[region_id];
                         Surfaces layerm_slices_surfaces = layerm.slices.surfaces;
                         SurfaceCollection topNonplanar;
                         if (layer->upper_layer != NULL) {
                             Layer* upper_layer = layer->upper_layer;
                             LayerRegion &upper_layerm = *upper_layer->m_regions[region_id];
                             Surfaces upper_surfaces = upper_layerm.slices.surfaces;
+                            ClipKey key;
+                            key.add(layerm_slices_surfaces);
+                            key.add(upper_surfaces);
                             ExPolygons exposed = intersection_ex(
                                 projection,
-                                union_ex(
-                                    diff_ex(
-                                        layerm_slices_surfaces,
-                                        upper_surfaces,
-                                        ApplySafetyOffset::No)),
+                                remembered_clip(key, [&] {
+                                    return union_ex(
+                                        diff_ex(
+                                            layerm_slices_surfaces,
+                                            upper_surfaces,
+                                            ApplySafetyOffset::No));
+                                }),
                                 ApplySafetyOffset::No);
                             // Another region above (a second part or painted colour) covers this one: it is no top there.
                             Polygons other_regions;
@@ -3136,25 +3154,30 @@ PrintObject::detect_nonplanar_surfaces()
                                 topNonplanar.surfaces = std::move(unclaimed);
                             }
                         }
-
-                        if (topNonplanar.size() > 0) {
-                            for (Surface &source_piece : topNonplanar.surfaces) {
-                                source_piece.source_layer_id = layer->id();
-                                source_piece.source_surface_id = nonplanar_surface.stable_id;
-                            }
-
-                            BOOST_LOG_TRIVIAL(trace) << "Removing " << topNonplanar.size() << " nonplanar surfaces from layer " << layer->print_z;
-
-                            layerm.remove_nonplanar_slices(topNonplanar);
-
-                            BOOST_LOG_TRIVIAL(trace) << "Adding " << topNonplanar.size() << " nonplanar surfaces to layer " << home_layer->print_z;
-
-                            home_layerm.append_top_nonplanar_slices(topNonplanar);
-
-                            home_layerm.append_nonplanar_surface(nonplanar_surface);
-
-                            moved_surfaces = true;
+                        for (Surface &source_piece : topNonplanar.surfaces) {
+                            source_piece.source_layer_id = layer->id();
+                            source_piece.source_surface_id = nonplanar_surface.stable_id;
                         }
+                        return topNonplanar;
+                    };
+                    auto move_home = [&](const SurfaceCollection &claimed) {
+                        if (claimed.size() == 0) return;
+                        home_layerm.append_top_nonplanar_slices(claimed);
+                        home_layerm.append_nonplanar_surface(nonplanar_surface);
+                        moved_surfaces = true;
+                    };
+                    size_t apart = 0;
+                    while (apart < swept.size() && swept[apart] != home_layer && swept[apart]->upper_layer != home_layer) ++ apart;
+                    std::vector<SurfaceCollection> claims(apart);
+                    tbb::parallel_for(size_t(0), apart, [&](size_t i) { claims[i] = claim_of(swept[i]); });
+                    tbb::parallel_for(size_t(0), apart, [&](size_t i) {
+                        if (claims[i].size() > 0) swept[i]->m_regions[region_id]->remove_nonplanar_slices(claims[i]);
+                    });
+                    for (const SurfaceCollection &claimed : claims) move_home(claimed);
+                    for (size_t i = apart; i < swept.size(); ++ i) {
+                        const SurfaceCollection claimed = claim_of(swept[i]);
+                        if (claimed.size() > 0) swept[i]->m_regions[region_id]->remove_nonplanar_slices(claimed);
+                        move_home(claimed);
                     }
 
                     distance_to_top += home_layer->height;
@@ -3171,12 +3194,14 @@ PrintObject::detect_nonplanar_surfaces()
         }
 
     if(moved_surfaces) {
-        for (Layer *layer : m_layers)
+        tbb::parallel_for(size_t(0), m_layers.size(), [this](size_t i) {
+            Layer *layer = m_layers[i];
             if (layer->id() > 0) {
                 for (LayerRegion *layerm : layer->m_regions)
                     layerm->merge_nonplanar_shell_slices();
                 layer->make_slices();
             }
+        });
         for (Layer *layer : m_layers) {
             layer->lslices_bboxes.clear();
             for (const ExPolygon &expoly : layer->lslices)
@@ -3301,21 +3326,28 @@ PrintObject::project_nonplanar_surfaces()
         m_nonplanar_repair->curved_scaffold->generation = generation;
     }
     std::map<float, ExPolygons> inset_footprints;
-    for (size_t i = 0; i < m_layers.size(); ++i)
+    auto inset_of = [](const LayerRegion &region) { return -float(0.5 * region.flow(frTopSolidInfill).scaled_width()); };
+    for (const Layer *layer : m_layers)
+        for (const LayerRegion *region : layer->regions())
+            if (const float inset = inset_of(*region); inset_footprints.count(inset) == 0)
+                inset_footprints.emplace(inset, offset_ex(patch_footprint, inset));
+    tbb::parallel_for(size_t(0), m_layers.size(), [&](size_t i) {
         for (size_t r = 0; r < m_layers[i]->region_count(); ++r) {
-            LayerRegion &region = *m_layers[i]->get_region(int(r));
-            const float inset = -float(0.5 * region.flow(frTopSolidInfill).scaled_width());
-            auto footprint = inset_footprints.find(inset);
-            if (footprint == inset_footprints.end())
-                footprint = inset_footprints.emplace(inset, offset_ex(patch_footprint, inset)).first;
-            ExPolygons area = intersection_ex(replaced[i][r], footprint->second, ApplySafetyOffset::No);
+            ExPolygons &area = replaced[i][r];
+            area = intersection_ex(area, inset_footprints.at(inset_of(*m_layers[i]->get_region(int(r)))), ApplySafetyOffset::No);
             for (const ThinShell &shell : thin_shells)
                 if (!area.empty() && m_layers[i]->slice_z >= shell.bottom && m_layers[i]->slice_z <= shell.top + m_layers[i]->height)
                     area = diff_ex(area, shell.area, ApplySafetyOffset::No);
-            const LayerRegion &source_shell = *shells[i]->get_region(int(r));
-            if (!area.empty() || source_shell.has_extrusions())
-                m_nonplanar_repair->curved_scaffold->remember(region);
-            if (!area.empty()) {
+        }
+    });
+    for (size_t i = 0; i < m_layers.size(); ++i)
+        for (size_t r = 0; r < m_layers[i]->region_count(); ++r)
+            if (!replaced[i][r].empty() || shells[i]->get_region(int(r))->has_extrusions())
+                m_nonplanar_repair->curved_scaffold->remember(*m_layers[i]->get_region(int(r)));
+    tbb::parallel_for(size_t(0), m_layers.size(), [&](size_t i) {
+        for (size_t r = 0; r < m_layers[i]->region_count(); ++r) {
+            LayerRegion &region = *m_layers[i]->get_region(int(r));
+            if (const ExPolygons &area = replaced[i][r]; !area.empty()) {
                 const BoundingBox box = get_extents(area);
                 Nonplanar::clip_planar_remainder(region.perimeters, area, box);
                 Nonplanar::clip_planar_remainder(region.fills, area, box);
@@ -3325,6 +3357,7 @@ PrintObject::project_nonplanar_surfaces()
             region.perimeters.append(std::move(shell.perimeters.entities));
             region.fills.append(std::move(shell.fills.entities));
         }
+    });
     auto &scaffold = *m_nonplanar_repair->curved_scaffold;
     if (scaffold.restored) {
         for (const auto &saved : scaffold.regions) {
@@ -3377,13 +3410,25 @@ void PrintObject::apply_wave_overhang_floor_layer_authority()
                         covered = union_(covered);
 
                     const Polygons &shadow = layer->wave_overhang_shadow_polygons;
+                    std::optional<Polygons> grown_shadow, grown_solid, grown_covered;
+                    const auto grown = [](std::optional<Polygons> &cache, const Polygons &source) -> const Polygons & {
+                        if (! cache)
+                            cache = offset(source, ClipperSafetyOffset);
+                        return *cache;
+                    };
+                    BoundingBox shadow_box = get_extents(shadow);
+                    shadow_box.offset(SCALED_EPSILON + ClipperSafetyOffset * 4);
                     LayerRegion *layerm = layer->m_regions[region_id];
                     Surfaces &surfs = layerm->fill_surfaces.surfaces;
                     Surfaces new_surfaces;
                     new_surfaces.reserve(surfs.size() + 6);
                     for (Surface &s : surfs) {
+                        if (! get_extents(s.expolygon).overlap(shadow_box)) {
+                            new_surfaces.push_back(std::move(s));
+                            continue;
+                        }
                         Polygons   p       = to_polygons(s);
-                        ExPolygons inside  = intersection_ex(p, shadow, ApplySafetyOffset::Yes);
+                        ExPolygons inside  = intersection_ex(p, grown(grown_shadow, shadow));
                         if (inside.empty()) {
                             new_surfaces.push_back(std::move(s));
                             continue;
@@ -3397,11 +3442,11 @@ void PrintObject::apply_wave_overhang_floor_layer_authority()
                             new_surfaces.emplace_back(orig, std::move(ex_out));
                         if (! solid_only.empty()) {
                             const SurfaceType t = is_geometric_face ? orig : stInternalSolid;
-                            for (auto &ex_in : union_safety_offset_ex(intersection_ex(inside_p, solid_only, ApplySafetyOffset::Yes)))
+                            for (auto &ex_in : union_safety_offset_ex(intersection_ex(inside_p, grown(grown_solid, solid_only))))
                                 new_surfaces.emplace_back(t, std::move(ex_in));
                         }
                         const SurfaceType t = is_geometric_face ? orig : stInternal;
-                        for (auto &ex_in : union_safety_offset_ex(diff_ex(inside_p, covered, ApplySafetyOffset::Yes)))
+                        for (auto &ex_in : union_safety_offset_ex(diff_ex(inside_p, grown(grown_covered, covered))))
                             new_surfaces.emplace_back(t, std::move(ex_in));
                     }
                     surfs = std::move(new_surfaces);
@@ -5333,9 +5378,9 @@ void PrintObject::get_certain_layers(float start, float end, std::vector<LayerPt
 {
     BoundingBox temp;
     LayerPtrs   out_temp;
-    for (const auto &layer : layers()) {
-        if (layer->print_z < start) continue;
-
+    const auto first = std::partition_point(m_layers.begin(), m_layers.end(), [start](const Layer *layer) { return layer->print_z < start; });
+    for (auto it = first; it != m_layers.end(); ++ it) {
+        Layer *layer = *it;
         if (layer->print_z > end + EPSILON) break;
         temp.merge(layer->loverhangs_bbox);
         out_temp.emplace_back(layer);

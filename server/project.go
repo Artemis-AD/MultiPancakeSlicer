@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -22,8 +23,8 @@ type projectInstance struct {
 	Delta     []float64 `json:"transform"`
 }
 
-func projectTransformsWorkaround(path string, edits []projectInstance) error {
-	source, err := savedProjectInstances(path)
+func projectTransformsWorkaround(ctx context.Context, path string, edits []projectInstance) error {
+	source, err := savedProjectInstances(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -208,8 +209,13 @@ func rewriteProject(path string, match func(name string) bool, edit func(data []
 			break
 		}
 		var data []byte
-		data, err = io.ReadAll(io.LimitReader(r, 256<<20))
+		buffer := bytes.NewBuffer(make([]byte, 0, min(f.UncompressedSize64, 256<<20)+bytes.MinRead))
+		_, err = buffer.ReadFrom(io.LimitReader(r, 256<<20+1))
+		data = buffer.Bytes()
 		r.Close()
+		if err == nil && len(data) > 256<<20 {
+			err = projectTooLarge(f.Name + " is over 256 MiB — too large to rewrite.")
+		}
 		if err != nil {
 			break
 		}
@@ -246,8 +252,8 @@ func rewriteProject(path string, match func(name string) bool, edit func(data []
 	return found, syncWorkspaceDirectory(filepath.Dir(path))
 }
 
-func savedProjectInstances(path string) ([]projectInstance, error) {
-	src, err := zip.OpenReader(path)
+func savedProjectInstances(ctx context.Context, path string) ([]projectInstance, error) {
+	src, err := openProject(ctx, path)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +266,7 @@ func savedProjectInstances(path string) ([]projectInstance, error) {
 		if err != nil {
 			return nil, err
 		}
-		decoder := xml.NewDecoder(r)
+		decoder := src.decoder(r)
 		var out []projectInstance
 		inBuild := false
 		for {
@@ -366,7 +372,7 @@ func writeProjectEdits(dir string, files []string, uploaded map[string]bool, raw
 	return os.WriteFile(filepath.Join(dir, "edits.json"), data, 0600)
 }
 
-func projectEditBounds(dir, project string, plate int) (map[int]bool, string, error) {
+func projectEditBounds(ctx context.Context, dir, project string, plate int) (map[int]bool, string, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "edits.json"))
 	if err != nil {
 		return nil, "", err
@@ -377,7 +383,7 @@ func projectEditBounds(dir, project string, plate int) (map[int]bool, string, er
 	if err := json.Unmarshal(data, &list); err != nil {
 		return nil, "", err
 	}
-	items, err := savedProjectInstances(filepath.Join(dir, project))
+	items, err := savedProjectInstances(ctx, filepath.Join(dir, project))
 	if err != nil {
 		return nil, "", err
 	}

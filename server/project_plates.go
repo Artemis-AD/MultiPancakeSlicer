@@ -1,9 +1,8 @@
 package main
 
 import (
-	"archive/zip"
+	"context"
 	"encoding/json"
-	"encoding/xml"
 	"fmt"
 	"io"
 	"math"
@@ -41,9 +40,9 @@ func (p projectLayout) origin(index int) [2]float64 {
 	return [2]float64{float64((index-1)%columns) * p.Width * 1.2, -float64((index-1)/columns) * p.Depth * 1.2}
 }
 
-func readProjectLayout(file string) (projectLayout, error) {
+func readProjectLayout(ctx context.Context, file string) (projectLayout, error) {
 	out := projectLayout{Membership: map[int]int{}}
-	z, err := zip.OpenReader(file)
+	z, err := openProject(ctx, file)
 	if err != nil {
 		return out, err
 	}
@@ -75,22 +74,21 @@ func readProjectLayout(file string) (projectLayout, error) {
 		if name != "metadata/model_settings.config" && name != "metadata/project_settings.config" && !strings.HasSuffix(name, ".model") {
 			continue
 		}
-		r, err := f.Open()
-		if err != nil {
-			return out, err
-		}
 		if name == "metadata/model_settings.config" {
-			err = xml.NewDecoder(io.LimitReader(r, 16<<20)).Decode(&settings)
+			err = z.decode(f, 16<<20, &settings)
 		} else if name == "metadata/project_settings.config" {
-			err = json.NewDecoder(io.LimitReader(r, 16<<20)).Decode(&config)
+			var r io.ReadCloser
+			if r, err = f.Open(); err == nil {
+				err = json.NewDecoder(io.LimitReader(r, 16<<20)).Decode(&config)
+				r.Close()
+			}
 		} else {
 			var m buildModel
-			err = xml.NewDecoder(io.LimitReader(r, 512<<20)).Decode(&m)
+			err = z.decode(f, projectEntryLimit+1, &m)
 			if len(m.Items) > 0 {
 				model = m
 			}
 		}
-		r.Close()
 		if err != nil {
 			return out, fmt.Errorf("invalid project plate metadata: %w", err)
 		}
@@ -103,6 +101,9 @@ func readProjectLayout(file string) (projectLayout, error) {
 		}
 		return ""
 	}
+	if len(settings.Plates) > projectPlateLimit {
+		return out, projectTooLarge("Whoa — this 3MF has way too many plates to handle.")
+	}
 	membership := map[string]int{}
 	for _, p := range settings.Plates {
 		var index int
@@ -110,7 +111,7 @@ func readProjectLayout(file string) (projectLayout, error) {
 		if index < 1 || out.hasPlate(index) {
 			return out, fmt.Errorf("invalid saved plate index")
 		}
-		out.Plates = append(out.Plates, projectPlate{Index: index, Name: value(p.Metadata, "plater_name")})
+		out.Plates = append(out.Plates, projectPlate{Index: index, Name: singleLine(value(p.Metadata, "plater_name"))})
 		for _, inst := range p.Instances {
 			membership[value(inst.Metadata, "object_id")+":"+value(inst.Metadata, "instance_id")] = index
 		}

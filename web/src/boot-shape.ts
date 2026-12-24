@@ -8,6 +8,7 @@ export interface BootNotice { project: string; offer: SlotOfferWire }
 export interface BootShape { network: boolean; project?: string; recovered?: 'interrupted' | 'conflict'; printer: string; connected: boolean; slots: BootSlot[]; railWidth?: number;
   picker?: { vendor: string; model: string; variant: string; nozzle?: number; nozzles?: number[] };
   projects?: number;
+  library?: string;
   folders?: string[]; notice?: BootNotice }
 
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
@@ -17,7 +18,7 @@ const valid = (v: unknown): v is BootShape => {
   const b = v as BootShape;
   return !!b && typeof b.network === 'boolean' && (b.project === undefined || typeof b.project === 'string') && (b.recovered === undefined || b.recovered === 'interrupted' || b.recovered === 'conflict') && typeof b.printer === 'string' && typeof b.connected === 'boolean' && Array.isArray(b.slots) && b.slots.length <= 64
     && b.slots.every((s) => !!s && typeof s === 'object' && (s.note === undefined || (!!s.note && ['tray', 'name', 'type'].every((k) => typeof s.note![k as keyof BootNote] === 'string')))) && (b.railWidth === undefined || (typeof b.railWidth === 'number' && Number.isFinite(b.railWidth)))
-    && (b.projects === undefined || (Number.isInteger(b.projects) && b.projects >= 0)) && (b.folders === undefined || strings(b.folders))
+    && (b.projects === undefined || (Number.isInteger(b.projects) && b.projects >= 0)) && (b.folders === undefined || strings(b.folders)) && (b.library === undefined || typeof b.library === 'string')
     && (b.picker === undefined || (!!b.picker && ['vendor', 'model', 'variant'].every((k) => typeof b.picker![k as 'vendor'] === 'string') && (b.picker.nozzle === undefined || typeof b.picker.nozzle === 'number') && (b.picker.nozzles === undefined || (Array.isArray(b.picker.nozzles) && b.picker.nozzles.length <= 16 && b.picker.nozzles.every((n) => typeof n === 'number')))))
     && (b.notice === undefined || (!!b.notice && typeof b.notice.project === 'string' && offerValid(b.notice.offer)));
 };

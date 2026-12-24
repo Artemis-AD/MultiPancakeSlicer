@@ -14,7 +14,7 @@ services:
       ORCA_WEB_PRINTER_NETWORK: lan           # lan | off | comma-separated CIDRs/host names
       PANCAKE_STAGE_CACHE_MAX_MB: "1024"      # engine stage cache cap (disposable)
       # ORCA_WEB_ALLOWED_HOSTS: "pancake.local" # comma-separated host names for local DNS / reverse proxy
-      # ORCA_WEB_BEARER_TOKEN: change-me      # require a token for changes (recommended if exposed)
+      # ORCA_WEB_BEARER_TOKEN: replace-with-a-long-random-token # require a token for changes (recommended if exposed)
     volumes:
       - pancakeslicer-data:/data              # projects, profiles, printers, preferences, jobs
       # - pancakeslicer-cache:/data/jobs/stage-cache   # optional: keep the disposable cache out of backups

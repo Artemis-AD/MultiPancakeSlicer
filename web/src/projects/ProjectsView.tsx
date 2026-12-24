@@ -1,12 +1,12 @@
 import { bootFolders, bootProjects } from '../boot-shape';
 import { HeldText, Skeleton } from '../components/Skeleton';
-import { Component, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { Component, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import { ActionMenu, type MenuEntry } from '../components/Menu';
 import { Check } from '../components/Check';
 import { Dropdown } from '../components/Dropdown';
 import { confirmDialog } from '../components/Ask';
 import { toast } from '../state/store';
-import { openWithUnsaved, projectListSnapshot, refreshProjects, subscribeProjectList, useProject } from '../flow/project';
+import { openWithUnsaved, prefetchProject, projectListSnapshot, refreshProjects, subscribeProjectList, useProject } from '../flow/project';
 import { useMachine } from '../flow/fsm';
 import { projectsOps, runProjectsOp } from '../flow/projects-ops';
 import { createSelection, reduceSelection, selectedVisible, type SelectionEvent } from '../profiles/selection';
@@ -100,6 +100,10 @@ function Item({p,view,trash,current,selected,selecting,focused,favorite,canFavor
     if(e.metaKey||e.ctrlKey||e.shiftKey||selecting)select({type:'CLICK',key:p.id,toggle:!e.shiftKey,shift:e.shiftKey});
     else void openProject(p.id);
   };
+  const hover=useRef<ReturnType<typeof setTimeout>>(undefined),unhover=()=>clearTimeout(hover.current);
+  useEffect(()=>unhover,[]);
+  const warm=!trash && !current && !renaming;
+  const press=(e:PointerEvent<HTMLElement>)=>{if(warm && e.button===0 && !selecting && !e.metaKey && !e.ctrlKey && !e.shiftKey && !(e.target as Element).closest('button,input,.pj-check'))prefetchProject(p.id);};
   const more=(e:MouseEvent<HTMLButtonElement>)=>{const r=e.currentTarget.getBoundingClientRect();onMenu({x:r.left,y:r.bottom+2});};
   const name=renaming
     ? <input className="text pj-rename" disabled={renameSaving || blocked} aria-busy={renameSaving} autoFocus defaultValue={p.name} aria-label="Project name" onClick={e=>e.stopPropagation()} onFocus={e=>e.currentTarget.select()} onBlur={e=>commit(e.currentTarget.value)} onKeyDown={e=>{e.stopPropagation();if(e.key==='Enter')commit(e.currentTarget.value);else if(e.key==='Escape'){committed.current=true;setRenaming(false);}}}/>
@@ -114,7 +118,7 @@ function Item({p,view,trash,current,selected,selecting,focused,favorite,canFavor
   const time=<time dateTime={p.savedAt?new Date(p.savedAt).toISOString():undefined}>{edited(p.savedAt)}</time>;
   const details=<span className="pj-sub">{current && <span className="pj-open">Open</span>}{folder!==undefined && <span>{folder}</span>}<span className="pj-count">{objects(p.objects)}</span>{time}</span>;
   return <div className={`pj-item${trash?' trash':''}${current?' current':''}${selected?' selected':''}${selecting?' selecting':''}`} role="row" tabIndex={focused?0:-1} data-id={p.id} aria-label={p.name} aria-selected={trash?undefined:selected} aria-current={current || undefined}
-    draggable={!trash && !renaming} onDragStart={onDrag} onDragEnd={onDragEnd} onClick={click} onContextMenu={e=>{if(trash || renaming)return;e.preventDefault();if(!selected)select({type:'CLICK',key:p.id});onMenu({x:e.clientX,y:e.clientY});}}>
+    draggable={!trash && !renaming} onDragStart={onDrag} onDragEnd={onDragEnd} onPointerEnter={()=>{unhover();if(warm)hover.current=setTimeout(()=>prefetchProject(p.id),150);}} onPointerLeave={unhover} onPointerDown={press} onClick={click} onContextMenu={e=>{if(trash || renaming)return;e.preventDefault();if(!selected)select({type:'CLICK',key:p.id});onMenu({x:e.clientX,y:e.clientY});}}>
     {view==='grid' ? <>
       <div className="pj-thumb" role="gridcell"><Thumb p={p}/>{check}<span className="pj-overlay" onClick={e=>e.stopPropagation()}>{actions}</span></div>
       <div className="pj-meta" role="gridcell">{name}{renameError ? <span className="pj-rename-error" role="alert">{renameError}</span> : details}</div>

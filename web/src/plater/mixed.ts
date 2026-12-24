@@ -1,10 +1,10 @@
-import { effectiveConfig, getState, markStale, setState, type Mix, type PlateObject, type State } from '../state/store';
+import { effectiveConfig, getState, setState, type Mix, type PlateObject, type State } from '../state/store';
 import { undoable } from '../state/history';
 import type { Config } from '../api/types';
 import { filamentColor } from './filamentColor';
 import { remapObject } from '../components/RemapFilaments';
 import { blend } from './mixColour';
-import type { PaintNode, Painting } from './paint';
+import { paintKids, type PaintNode, type Painting } from './paint';
 import { insertFlushSlots, retainFlushSlots } from '../multinozzle/flush-mapping';
 import type { FlushingRecord } from '../profiles/records';
 import { slotFilaments, slotMixes, stripOf, type Strip } from '../profiles/slots';
@@ -33,7 +33,6 @@ export function remapAll(st: State, map: number[]): Partial<State> {
     objects: each(st.objects), events: events(st.events),
     projectPlates: st.projectPlates.map((p) => ({ ...p,
       ...(p.index === st.plateIndex ? {} : { objects: each(p.objects), events: p.events && events(p.events) }) })),
-    job: markStale(st.job),
   };
 }
 
@@ -49,7 +48,6 @@ export function addMix(m: Mix) {
   undoable('Add mixed filament', () => {
     const st = getState(), strip = stripOf(st), i = strip.filaments.length;
     const next: Strip = { ids: [...strip.ids, undefined], filaments: [...strip.filaments, strip.filaments[m.components[0] - 1] ?? strip.filaments[0]], colours: [...strip.colours, undefined], mixes: { ...strip.mixes, [i]: m } };
-    setState({ job: markStale(st.job) });
     writeStrip(next, 'Add mixed filament', st, insertedFlush(st, [...strip.filaments.map((_, k) => k), -1]));
   });
 }
@@ -57,7 +55,6 @@ export function addMix(m: Mix) {
 export function editMix(i: number, m: Mix) {
   undoable('Edit mixed filament', () => {
     const st = getState(), strip = stripOf(st);
-    setState({ job: markStale(st.job) });
     writeStrip({ ...strip, mixes: { ...strip.mixes, [i]: m } }, 'Edit mixed filament');
   });
 }
@@ -76,7 +73,7 @@ export function deleteMixes(slots: number[], into?: number, name = 'Delete mixed
 }
 
 const paints = (p: Painting | undefined, n: number): boolean => {
-  const walk = (x: PaintNode): boolean => (Array.isArray(x) ? x.some(walk) : x === n);
+  const walk = (x: PaintNode): boolean => (typeof x !== 'number' ? paintKids(x).some(walk) : x === n);
   return !!p && [...p.values()].some(walk);
 };
 const usesSlot = (o: PlateObject, n: number) => o.extruder === n || paints(o.paint?.color, n)

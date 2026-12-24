@@ -6,6 +6,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <utility>
 
 #include "Algorithm/RegionExpansion.hpp"
@@ -20,6 +21,8 @@
 #include "Print.hpp"
 #include "PrintConfig.hpp"
 #include "libslic3r.h"
+
+#include <oneapi/tbb/parallel_for.h>
 
 namespace Slic3r::WaveOverhangs {
 
@@ -182,11 +185,39 @@ struct NarrowSplitCandidate {
     Polygon slit;
 };
 
-ClosestBoundaryPair find_closest_boundary_pair(const ExPolygon &a, const ExPolygon &b, const ExPolygon &container)
+double box_distance_sq(const Point &p, const Point &min, const Point &max)
+{
+    const double dx = double(std::max<coord_t>({ coord_t(0), min.x() - 2 - p.x(), p.x() - max.x() - 2 }));
+    const double dy = double(std::max<coord_t>({ coord_t(0), min.y() - 2 - p.y(), p.y() - max.y() - 2 }));
+    return dx * dx + dy * dy;
+}
+
+bool any_segment_within(const Points &ring, const Point &p, double limit_sq)
+{
+    if (ring.empty())
+        return false;
+    const Point *prev = &ring.back();
+    for (const Point &pt : ring) {
+        if (box_distance_sq(p, prev->cwiseMin(pt), prev->cwiseMax(pt)) <= limit_sq)
+            return true;
+        prev = &pt;
+    }
+    return false;
+}
+
+ClosestBoundaryPair find_closest_boundary_pair(const ExPolygon &a, const ExPolygon &b, const ExPolygon &container, double max_distance_sq)
 {
     ClosestBoundaryPair best;
+    const BoundingBox box_a = get_extents(a), box_b = get_extents(b);
 
     auto try_pair = [&](const Point &src, const ExPolygon &other, bool src_is_a) {
+        const BoundingBox &box = src_is_a ? box_b : box_a;
+        const double limit_sq = std::min(best.distance_sq, max_distance_sq);
+        if (box_distance_sq(src, box.min, box.max) > limit_sq ||
+            (! any_segment_within(other.contour.points, src, limit_sq) &&
+             std::none_of(other.holes.begin(), other.holes.end(), [&](const Polygon &hole) { return any_segment_within(hole.points, src, limit_sq); })))
+            return;
+
         Point projected = other.point_projection(src);
         const double distance_sq = (projected - src).cast<double>().squaredNorm();
         if (distance_sq >= best.distance_sq)
@@ -269,6 +300,22 @@ Polygon make_effective_split_slit(const ExPolygon &wave_cover, const Point &a, c
     return {};
 }
 
+bool inset_keeps_topology(const ExPolygon &outline, coord_t depth, size_t hole_count)
+{
+    const float margin = scaled<float>(0.0005);
+    if (float(depth) <= 2.f * margin)
+        return false;
+    double lengths[2] = { 0., 0. };
+    for (int side = 0; side < 2; ++side) {
+        const ExPolygons inset = offset_ex(outline, -(float(depth) + (side == 0 ? -margin : margin)), jtRound, scaled<double>(0.0001));
+        if (inset.size() > 1 || total_hole_count(inset) != hole_count)
+            return false;
+        if (! inset.empty())
+            lengths[side] = total_length(to_polygons(inset));
+    }
+    return std::abs(lengths[0] - lengths[1]) <= scaled<double>(0.05);
+}
+
 Polygons generate_narrow_split_slits(const ExPolygon &wave_cover, coord_t wave_spacing, coord_t minimum_wave_width)
 {
     const coord_t effective_minimum_width = std::max<coord_t>(0, minimum_wave_width);
@@ -281,6 +328,9 @@ Polygons generate_narrow_split_slits(const ExPolygon &wave_cover, coord_t wave_s
     const std::array<double, 4> inset_fractions{{ 0.25, 0.5, 0.75, 1.0 }};
     const double duplicate_radius_sq = std::pow(0.5 * double(wave_spacing), 2);
     const size_t original_hole_count = wave_cover.holes.size();
+
+    ExPolygon outline = wave_cover;
+    outline.douglas_peucker(scaled<double>(0.0001));
 
     std::vector<NarrowSplitCandidate> candidates;
     auto append_candidate = [&](const ClosestBoundaryPair &pair) {
@@ -299,9 +349,17 @@ Polygons generate_narrow_split_slits(const ExPolygon &wave_cover, coord_t wave_s
         candidates.push_back(std::move(candidate));
     };
 
-    for (double inset_fraction : inset_fractions) {
-        const coord_t inset_depth = std::max<coord_t>(1, coord_t(std::round(inset_fraction * double(wave_spacing))));
-        const ExPolygons inset_components = offset_ex(wave_cover, -float(inset_depth), jtRound, 0.);
+    std::array<std::optional<ExPolygons>, 4> insets;
+    tbb::parallel_for(size_t(0), insets.size(), [&](size_t i) {
+        const coord_t inset_depth = std::max<coord_t>(1, coord_t(std::round(inset_fractions[i] * double(wave_spacing))));
+        if (! inset_keeps_topology(outline, inset_depth, original_hole_count))
+            insets[i] = offset_ex(wave_cover, -float(inset_depth), jtRound, 0.);
+    });
+
+    for (const std::optional<ExPolygons> &inset : insets) {
+        if (! inset)
+            continue;
+        const ExPolygons &inset_components = *inset;
         const bool component_count_changed = inset_components.size() > 1;
         const bool hole_count_changed = total_hole_count(inset_components) != original_hole_count;
         if (! component_count_changed && ! hole_count_changed)
@@ -310,7 +368,7 @@ Polygons generate_narrow_split_slits(const ExPolygon &wave_cover, coord_t wave_s
         if (component_count_changed) {
             for (size_t i = 0; i < inset_components.size(); ++i) {
                 for (size_t j = i + 1; j < inset_components.size(); ++j) {
-                    ClosestBoundaryPair pair = find_closest_boundary_pair(inset_components[i], inset_components[j], wave_cover);
+                    ClosestBoundaryPair pair = find_closest_boundary_pair(inset_components[i], inset_components[j], wave_cover, max_gap_sq);
                     append_candidate(pair);
                 }
             }
@@ -323,12 +381,12 @@ Polygons generate_narrow_split_slits(const ExPolygon &wave_cover, coord_t wave_s
             for (size_t hole_idx = 0; hole_idx < wave_cover.holes.size(); ++hole_idx) {
                 ExPolygon hole_boundary;
                 hole_boundary.contour = wave_cover.holes[hole_idx];
-                append_candidate(find_closest_boundary_pair(outer_boundary, hole_boundary, wave_cover));
+                append_candidate(find_closest_boundary_pair(outer_boundary, hole_boundary, wave_cover, max_gap_sq));
 
                 for (size_t other_hole_idx = hole_idx + 1; other_hole_idx < wave_cover.holes.size(); ++other_hole_idx) {
                     ExPolygon other_hole_boundary;
                     other_hole_boundary.contour = wave_cover.holes[other_hole_idx];
-                    append_candidate(find_closest_boundary_pair(hole_boundary, other_hole_boundary, wave_cover));
+                    append_candidate(find_closest_boundary_pair(hole_boundary, other_hole_boundary, wave_cover, max_gap_sq));
                 }
             }
         }
@@ -697,9 +755,13 @@ GenerateResult generate(const ExPolygons   &overhang_area,
     Polygons                    filled_area;
 
     const double min_length_scaled = params.min_length_mm > 0. ? scale_(params.min_length_mm) : 0.;
-    for (const ExPolygon &overhang : union_ex(to_expolygons(inset_overhang_area))) {
+    const ExPolygons overhang_islands = union_ex(to_expolygons(inset_overhang_area));
+    std::vector<ExtrusionPaths> island_paths(overhang_islands.size());
+    std::vector<Polygons>       island_filled(overhang_islands.size());
+    tbb::parallel_for(size_t(0), overhang_islands.size(), [&](size_t island) {
+        const ExPolygon &overhang = overhang_islands[island];
         if (min_length_scaled > 0. && overhang.contour.length() < min_length_scaled)
-            continue;
+            return;
         Polygons overhang_to_cover = to_polygons(overhang);
         Polygons wave_cover_area   = expand(overhang_to_cover, perimeter_overlap, jtRound, 0.);
 
@@ -715,8 +777,8 @@ GenerateResult generate(const ExPolygons   &overhang_area,
         else if (! should_generate_waves_for_region(wave_cover_area, overhang, real_overhang, anchors, inset_anchors, overhang_flow, use_instead_of_bridges))
             wave_cover_area.clear();
 
-        ExtrusionPaths &overhang_region = wave_paths.emplace_back();
-        Polygons        filled_overhang_region;
+        ExtrusionPaths &overhang_region = island_paths[island];
+        Polygons       &filled_overhang_region = island_filled[island];
 
         for (const ExPolygon &wave_cover : union_ex(to_expolygons(wave_cover_area))) {
             ExPolygons split_wave_covers = { wave_cover };
@@ -825,10 +887,11 @@ GenerateResult generate(const ExPolygons   &overhang_area,
             std::remove_if(overhang_region.begin(), overhang_region.end(), [](const ExtrusionPath &path) { return path.empty(); }),
             overhang_region.end());
         filled_overhang_region = union_(filled_overhang_region);
-        if (! filled_overhang_region.empty())
-            append(filled_area, filled_overhang_region);
-        if (overhang_region.empty())
-            wave_paths.pop_back();
+    });
+    for (size_t island = 0; island < overhang_islands.size(); ++island) {
+        append(filled_area, std::move(island_filled[island]));
+        if (! island_paths[island].empty())
+            wave_paths.emplace_back(std::move(island_paths[island]));
     }
 
     tag_wave_overhang_paths(wave_paths);

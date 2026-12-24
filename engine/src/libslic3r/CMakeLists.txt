@@ -295,6 +295,7 @@ set(lisbslic3r_sources
     GCode/RetractWhenCrossingPerimeters.hpp
     GCode/SeamPlacer.cpp
     GCode/SeamPlacer.hpp
+    GCode/SeamOcclusion.hpp
     GCode/PreciseSeam.cpp
     GCode/PreciseSeam.hpp
     GCode/PreciseSeamInternal.hpp
@@ -681,6 +682,9 @@ endif ()
 encoding_check(libslic3r)
 encoding_check(libslic3r_nonplanar)
 
+if (PANCAKE_ENABLE_RESEARCH_OPTIMIZERS)
+    target_compile_definitions(libslic3r PUBLIC PANCAKE_ENABLE_RESEARCH_OPTIMIZERS)
+endif ()
 target_compile_definitions(libslic3r PUBLIC -DUSE_TBB -DTBB_USE_CAPTURED_EXCEPTION=0)
 if (USE_SLIC3R_CONSOLE_LOG)
     target_compile_definitions(libslic3r PRIVATE $<$<CONFIG:RelWithDebInfo>:SLIC3R_CONSOLE_LOG>)

@@ -634,18 +634,14 @@ func recordNumber(v any) (float64, bool) {
 }
 
 func gcodeConfig(path string) map[string]string {
-	f, err := os.Open(path)
+	f, err := openStored(path)
 	if err != nil {
 		return nil
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil
-	}
-	tail := min(st.Size(), 1<<20)
+	tail := min(f.Size(), 1<<20)
 	buf := make([]byte, tail)
-	if _, err := f.ReadAt(buf, st.Size()-tail); err != nil && err != io.EOF {
+	if _, err := f.ReadAt(buf, f.Size()-tail); err != nil && err != io.EOF {
 		return nil
 	}
 	config := map[string]string{}

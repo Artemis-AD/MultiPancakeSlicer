@@ -66,4 +66,7 @@ export interface JobRequest {
   priority?: 'low';
   preview_budget?: number;
   plan_tops?: boolean;
+  step_linear_deflection?: number;
+  step_angle_deflection?: number;
+  step_split_compound?: boolean;
 }

@@ -104,9 +104,14 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
   const farmBlocked = (farm || wantsChain) && (invalidCopies || !farm || allPlates && !sequence.length);
   const machineConfig = useStore((s) => effectiveConfig(s, 'machine'));
   const record = useStore((s) => setupOf(s, printer));
-  const capabilities = printerCapabilities(useStore((s) => printerModel(s, printer)) || connection.model || '');
+  const model = useStore((s) => printerModel(s, printer)) || connection.model || '';
+  const capabilities = printerCapabilities(model);
   const elegoo = kind === 'elegoolink';
-  const [leveling, setLeveling] = useState(kind !== 'elegoolink');
+  const flashforge = kind === 'flashforge' && !!connection.serial && connection.has_secret;
+  const ad5x = flashforge && /ad5x|adventurer\s*5x/i.test(`${model} ${connection.model ?? ''}`);
+  const [useIFS, setUseIFS] = useState(true);
+  const [ifsSlots, setIFSSlots] = useState<Record<number, number>>({});
+  const [leveling, setLeveling] = useState(kind !== 'elegoolink' && kind !== 'flashforge');
   const [flowCali, setFlowCali] = useState(false);
   const [vibration, setVibration] = useState(true);
   const [timelapse, setTimelapse] = useState(false);
@@ -177,8 +182,8 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
     if (chain && !await confirmDialog('Confirm Auto unload', `Continue with ${plateCount * count} prints only after testing Auto unload on ${connection.name}. The printer’s time and material estimates cover one plate.`, ['Auto unload tested', 'Cancel'])) return;
     if (start && warnings.length && !await confirmDialog('Check printer setup', warnings.join('\n'), ['Print anyway', 'Cancel'])) return;
     if (start && mismatched.length && !await confirmDialog('Print from these trays?', mismatched.map((row) =>
-      `Filament ${row.filament} (${where(row)}): the printer reports ${row.reported!.type} there; this print expects ${row.expected.type || 'another material'}.`).join('\n'), ['Print anyway', 'Cancel'])) return;
-    const options = elegoo ? { bed_leveling: leveling, timelapse } : !bambu ? {} : { bed_leveling: leveling, flow_cali: flowCali, vibration_cali: vibration, timelapse: capabilities.timelapse && timelapse,
+      `Filament ${row.filament} (${where(row)}): ${row.reported!.type} loaded, print expects ${row.expected.type || 'another material'}.`).join('\n'), ['Print anyway', 'Cancel'])) return;
+    const options = flashforge ? { bed_leveling: leveling, ...(ad5x ? { flashforge_ifs: useIFS, ifs_slots: useIFS ? ifsSlots : {} } : {}) } : elegoo ? { bed_leveling: leveling, timelapse } : !bambu ? {} : { bed_leveling: leveling, flow_cali: flowCali, vibration_cali: vibration, timelapse: capabilities.timelapse && timelapse,
       ...(start && mismatched.length ? { override: mismatched.map((row) => row.slot) } : {}) };
     const current = getState();
     if (current.job.id !== jobId || current.job.stale || chain && (current.printer !== printer || !canSendCopies(current) ||
@@ -273,6 +278,19 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
         <label className="modal-check"><Check checked={vibration} disabled={busy} onCheckedChange={setVibration} />Vibration calibration</label>
         {capabilities.timelapse && <label className="modal-check"><Check checked={timelapse} disabled={busy} onCheckedChange={setTimelapse} />Timelapse</label>}
       </div>}
+      {flashforge && fits && <div className="send-options" role="group" aria-label="Print options">
+        <label className="modal-check"><Check checked={leveling} disabled={busy} onCheckedChange={setLeveling} />Bed leveling</label>
+        {ad5x && <label className="modal-check"><Check checked={useIFS} disabled={busy} onCheckedChange={setUseIFS} />Use IFS</label>}
+      </div>}
+      {ad5x && useIFS && fits && <section className="send-section" aria-label="IFS slots">
+        <div className="send-section-head"><h3>IFS slots</h3></div>
+        <ul className="send-filaments">{listed.map(({ f, i }) => <li key={i}>
+          <SlotChip n={i + 1} colour={f.color} /><span className="send-filament-name">{f.name || f.type}</span>
+          <Dropdown className="combo" aria-label={`IFS slot for filament ${i + 1}`} disabled={busy} value={String(ifsSlots[i] ?? 0)}
+            onValueChange={(value) => setIFSSlots((slots) => ({ ...slots, [i]: Number(value) }))}
+            options={[{ value: '0', label: 'Auto match' }, ...[1, 2, 3, 4].map((slot) => ({ value: String(slot), label: `Slot ${slot}` }))]} />
+        </li>)}</ul>
+      </section>}
       {elegoo && fits && <div className="send-options" role="group" aria-label="Print options">
         <label className="modal-check"><Check checked={leveling} disabled={busy} onCheckedChange={setLeveling} />Bed leveling</label>
         <label className="modal-check"><Check checked={timelapse} disabled={busy} onCheckedChange={setTimelapse} />Timelapse</label>

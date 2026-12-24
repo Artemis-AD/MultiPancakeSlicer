@@ -1,6 +1,6 @@
 import { Check } from './Check';
 import { Dropdown } from './Dropdown';
-import { effectiveConfig, getState, markStale, setState, useStore, type PlateObject, type State } from '../state/store';
+import { effectiveConfig, getState, setState, useStore, type PlateObject, type State } from '../state/store';
 import { undoable } from '../state/history';
 import { listedPlates } from '../plater/plates';
 import { Modal, ModalFooter, ModalTitle } from './Modal';
@@ -21,7 +21,6 @@ function editObject(id: number, name: string, f: (o: PlateObject) => PlateObject
   undoable(name, () => setState((s) => ({
     objects: s.objects.map((o) => (o.id === id ? f(o) : o)),
     projectPlates: s.projectPlates.map((p) => (p.index === s.plateIndex ? p : { ...p, objects: p.objects.map((o) => (o.id === id ? f(o) : o)) })),
-    job: markStale(s.job),
   })));
 }
 

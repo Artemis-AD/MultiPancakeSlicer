@@ -261,6 +261,7 @@ enum class TopTexture : unsigned char { None, Ribs, Knurl };
 enum class NonplanarCollisionCheck : unsigned char { Off, Warn, Block };
 enum class NonplanarWave : unsigned char { Off, Top, Whole, Infill };
 enum class NonplanarWavePattern : unsigned char { Waves, Ripple, Crosshatch };
+enum class NonplanarGrain : unsigned char { Off, Wood, Strata };
 enum class NonplanarMode : unsigned char { Off, Auto, Manual, Multiplanar, Field, OneShot, CurvedTops, SmoothMorph, NonplanarTop, Slant, ConformalLayers };
 inline bool curved_tops_mode(NonplanarMode mode) { return mode == NonplanarMode::NonplanarTop; }
 enum class NonplanarRegionSource : unsigned char { Auto, PaintOnly };
@@ -763,6 +764,7 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NonplanarFallback)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(TopTexture)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NonplanarCollisionCheck)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NonplanarMode)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NonplanarGrain)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NonplanarWave)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NonplanarWavePattern)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NonplanarRegionSource)
@@ -1284,6 +1286,10 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat, nonplanar_curved_min_area))
     ((ConfigOptionPercent, nonplanar_curved_shell_speed))
     ((ConfigOptionInt, nonplanar_morph_layers))
+    ((ConfigOptionEnum<NonplanarGrain>, nonplanar_grain))
+    ((ConfigOptionFloat, nonplanar_grain_scale))
+    ((ConfigOptionPercent, nonplanar_grain_strength))
+    ((ConfigOptionInt, nonplanar_grain_seed))
     ((ConfigOptionFloat, nonplanar_conformal_rounding))
     ((ConfigOptionFloat, nonplanar_conformal_fallback_angle))
     ((ConfigOptionInt, nonplanar_conformal_ramp_layers))
@@ -1371,6 +1377,12 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionInt,                  fuzzy_skin_ripples_per_layer))
     ((ConfigOptionPercent,              fuzzy_skin_ripple_offset))
     ((ConfigOptionInt,                  fuzzy_skin_layers_between_ripple_offset))
+    ((ConfigOptionBool,                 loop_pile))
+    ((ConfigOptionFloat,                loop_pile_length))
+    ((ConfigOptionFloat,                loop_pile_pitch))
+    ((ConfigOptionInt,                  loop_pile_layer_interval))
+    ((ConfigOptionFloat,                loop_pile_speed))
+    ((ConfigOptionInt,                  loop_pile_fan_speed))
     ((ConfigOptionFloatsNullable,       gap_infill_speed))
     ((ConfigOptionInt,                  sparse_infill_filament_id))
     ((ConfigOptionFloatOrPercent,       sparse_infill_line_width))
@@ -1960,6 +1972,9 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionFloatOrPercent,     spiral_mode_max_xy_smoothing))
     ((ConfigOptionFloat,              spiral_finishing_flow_ratio))
     ((ConfigOptionFloat,              spiral_starting_flow_ratio))
+    ((ConfigOptionInt,                vase_rim_waves))
+    ((ConfigOptionFloat,              vase_rim_height))
+    ((ConfigOptionFloat,              vase_rim_twist))
     ((ConfigOptionInt,                standby_temperature_delta))
     ((ConfigOptionFloat,                preheat_time))
     ((ConfigOptionInt,                preheat_steps))

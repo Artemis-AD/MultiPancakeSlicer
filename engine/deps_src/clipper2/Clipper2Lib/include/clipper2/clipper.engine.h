@@ -11,7 +11,7 @@
 #define CLIPPER_ENGINE_H
 
 #include "clipper2/clipper.core.h"
-#include <queue>
+#include <new>
 #include <functional>
 #include <memory>
 
@@ -28,6 +28,40 @@ namespace Clipper2Lib_Z {
 namespace Clipper2Lib {
 #endif
 
+	class NodeArena {
+	public:
+		NodeArena(size_t node_size, size_t alignment) : node_size_(node_size), alignment_(alignment) {}
+		~NodeArena() { Reset(); }
+		NodeArena(const NodeArena&) = delete;
+		NodeArena& operator=(const NodeArena&) = delete;
+		void* Take()
+		{
+			if (free_)
+			{
+				void* node = free_;
+				free_ = *static_cast<void**>(node);
+				return node;
+			}
+			if (next_ == end_) Grow();
+			void* node = next_;
+			next_ += node_size_;
+			return node;
+		}
+		void Give(void* node)
+		{
+			*static_cast<void**>(node) = free_;
+			free_ = node;
+		}
+		void Reset();
+	private:
+		void Grow();
+		size_t node_size_, alignment_, count_ = 16;
+		char* next_ = nullptr;
+		char* end_ = nullptr;
+		void* free_ = nullptr;
+		std::vector<void*> chunks_;
+	};
+
 	struct Scanline;
 	struct IntersectNode;
 	struct Active;
@@ -40,7 +74,7 @@ namespace Clipper2Lib {
 	enum class ClipType { NoClip, Intersection, Union, Difference, Xor };
 
 	enum class PathType { Subject, Clip };
-	enum class JoinWith { NoJoin, Left, Right };
+	enum class JoinWith : uint8_t { NoJoin, Left, Right };
 
 	enum class VertexFlags : uint32_t {
 		Empty = 0, OpenStart = 1, OpenEnd = 2, LocalMax = 4, LocalMin = 8
@@ -65,7 +99,6 @@ namespace Clipper2Lib {
 	};
 
 	struct OutPt {
-		CLIPPER2_NODE_ALLOCATOR
 		Point64 pt;
 		OutPt*	next = nullptr;
 		OutPt*	prev = nullptr;
@@ -115,36 +148,34 @@ namespace Clipper2Lib {
 	//displays, which is the orientation used in Clipper's development.
 	///////////////////////////////////////////////////////////////////
 
-	struct Active {
-		CLIPPER2_NODE_ALLOCATOR
+	struct alignas(64) Active {
 		Point64 bot;
 		Point64 top;
 		int64_t curr_x = 0;		//current (updated at every new scanline)
 		double dx = 0.0;
-		int wind_dx = 1;			//1 or -1 depending on winding direction
-		int wind_cnt = 0;
-		int wind_cnt2 = 0;		//winding count of the opposite polytype
-		OutRec* outrec = nullptr;
 		//AEL: 'active edge list' (Vatti's AET - active edge table)
 		//     a linked list of all edges (from left to right) that are present
 		//     (or 'active') within the current scanbeam (a horizontal 'beam' that
 		//     sweeps from bottom to top over the paths in the clipping operation).
-		Active* prev_in_ael = nullptr;
 		Active* next_in_ael = nullptr;
+		Active* prev_in_ael = nullptr;
 		//SEL: 'sorted edge list' (Vatti's ST - sorted table)
 		//     linked list used when sorting edges into their new positions at the
 		//     top of scanbeams, but also (re)used to process horizontals.
 		Active* prev_in_sel = nullptr;
 		Active* next_in_sel = nullptr;
 		Active* jump = nullptr;
+		OutRec* outrec = nullptr;
 		Vertex* vertex_top = nullptr;
 		LocalMinima* local_min = nullptr;  // the bottom of an edge 'bound' (also Vatti)
+		int wind_dx = 1;			//1 or -1 depending on winding direction
+		int wind_cnt = 0;
+		int wind_cnt2 = 0;		//winding count of the opposite polytype
 		bool is_left_bound = false;
 		JoinWith join_with = JoinWith::NoJoin;
 	};
 
 	struct LocalMinima {
-		CLIPPER2_NODE_ALLOCATOR
 		Vertex* vertex;
 		PathType polytype;
 		bool is_open;
@@ -185,8 +216,7 @@ namespace Clipper2Lib {
 #endif
 
 	typedef std::vector<HorzSegment> HorzSegmentList;
-	typedef std::unique_ptr<LocalMinima> LocalMinima_ptr;
-	typedef std::vector<LocalMinima_ptr> LocalMinimaList;
+	typedef std::vector<LocalMinima*> LocalMinimaList;
 	typedef std::vector<IntersectNode> IntersectNodeList;
 
 	// ReuseableDataContainer64 ------------------------------------------------
@@ -195,6 +225,7 @@ namespace Clipper2Lib {
 	private:
 		friend class ClipperBase;
 		LocalMinimaList minima_list_;
+		NodeArena minima_nodes_{ sizeof(LocalMinima), alignof(LocalMinima) };
 		std::vector<Vertex*> vertex_lists_;
 		void AddLocMin(Vertex& vert, PathType polytype, bool is_open);
 	public:
@@ -216,19 +247,28 @@ namespace Clipper2Lib {
 		Active* actives_ = nullptr;
 		Active *sel_ = nullptr;
 		LocalMinimaList minima_list_;		//pointers in case of memory reallocs
+		NodeArena minima_nodes_{ sizeof(LocalMinima), alignof(LocalMinima) };
 		LocalMinimaList::iterator current_locmin_iter_;
 		std::vector<Vertex*> vertex_lists_;
-		std::priority_queue<int64_t> scanline_list_;
+		std::vector<int64_t> scanline_list_;
+		LocalMinimaList::const_iterator scanline_locmin_iter_;
+		std::vector<Active*> ending_edges_;
+		bool beam_sorted_ = false;
+		NodeArena active_nodes_{ sizeof(Active), alignof(Active) };
+		NodeArena outpt_nodes_{ sizeof(OutPt), alignof(OutPt) };
 		IntersectNodeList intersect_nodes_;
         HorzSegmentList horz_seg_list_;
 		std::vector<HorzJoin> horz_join_list_;
 		void Reset();
 		inline void InsertScanline(int64_t y);
+		Active* NewActive() { return new (active_nodes_.Take()) Active(); }
+		OutPt* NewOutPt(const Point64& pt, OutRec* outrec) { return new (outpt_nodes_.Take()) OutPt(pt, outrec); }
+		inline OutPt* DuplicateOp(OutPt* op, bool insert_after);
+		inline OutPt* DisposeOutPt(OutPt* op);
 		inline bool PopScanline(int64_t &y);
 		inline bool PopLocalMinima(int64_t y, LocalMinima*& local_minima);
 		void DisposeAllOutRecs();
 		void DisposeVerticesAndLocalMinima();
-		void DeleteEdges(Active*& e);
 		inline void AddLocMin(Vertex &vert, PathType polytype, bool is_open);
 		bool IsContributingClosed(const Active &e) const;
 		inline bool IsContributingOpen(const Active &e) const;
@@ -242,7 +282,7 @@ namespace Clipper2Lib {
 		inline void UpdateEdgeIntoAEL(Active *e);
 		void IntersectEdges(Active &e1, Active &e2, const Point64& pt);
 		inline void DeleteFromAEL(Active &e);
-		inline bool AdjustCurrXAndCopyToSEL(const int64_t top_y);
+		inline bool AdjustCurrX(const int64_t top_y);
 		void DoIntersections(const int64_t top_y);
 		void AddNewIntersectNode(Active &e1, Active &e2, const int64_t top_y);
 		bool BuildIntersectList(const int64_t top_y);

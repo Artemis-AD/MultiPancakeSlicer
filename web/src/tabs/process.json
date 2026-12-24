@@ -4399,6 +4399,9 @@
             "spiral_mode_max_xy_smoothing",
             "spiral_starting_flow_ratio",
             "spiral_finishing_flow_ratio",
+            "vase_rim_waves",
+            "vase_rim_height",
+            "vase_rim_twist",
             "timelapse_type",
             "enable_wrapping_detection"
           ],
@@ -4473,6 +4476,33 @@
               "source": "src/slic3r/GUI/Tab.cpp:3312",
               "modes": {
                 "spiral_finishing_flow_ratio": "Advanced"
+              }
+            },
+            {
+              "options": [
+                "vase_rim_waves"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "vase_rim_waves": "Simple"
+              }
+            },
+            {
+              "options": [
+                "vase_rim_height"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "vase_rim_height": "Simple"
+              }
+            },
+            {
+              "options": [
+                "vase_rim_twist"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "vase_rim_twist": "Simple"
               }
             },
             {
@@ -4624,6 +4654,75 @@
             }
           ],
           "source": "src/slic3r/GUI/Tab.cpp:3317",
+          "icon": "fuzzy_skin"
+        },
+        {
+          "title": "Loop pile",
+          "options": [
+            "loop_pile",
+            "loop_pile_length",
+            "loop_pile_pitch",
+            "loop_pile_layer_interval",
+            "loop_pile_speed",
+            "loop_pile_fan_speed"
+          ],
+          "lines": [
+            {
+              "options": [
+                "loop_pile"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "loop_pile": "Simple"
+              }
+            },
+            {
+              "options": [
+                "loop_pile_length"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "loop_pile_length": "Simple"
+              }
+            },
+            {
+              "options": [
+                "loop_pile_pitch"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "loop_pile_pitch": "Simple"
+              }
+            },
+            {
+              "options": [
+                "loop_pile_layer_interval"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "loop_pile_layer_interval": "Simple"
+              }
+            },
+            {
+              "options": [
+                "loop_pile_speed"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "loop_pile_speed": "Simple"
+              }
+            },
+            {
+              "options": [
+                "loop_pile_fan_speed"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "loop_pile_fan_speed": "Simple"
+              }
+            }
+          ],
+          "source": "src/slic3r/GUI/Tab.cpp",
           "icon": "fuzzy_skin"
         },
         {
@@ -5219,6 +5318,9 @@
     "spiral_mode_max_xy_smoothing": "Advanced",
     "spiral_starting_flow_ratio": "Advanced",
     "spiral_finishing_flow_ratio": "Advanced",
+    "vase_rim_waves": "Simple",
+    "vase_rim_height": "Simple",
+    "vase_rim_twist": "Simple",
     "timelapse_type": "Simple",
     "enable_wrapping_detection": "Advanced",
     "fuzzy_skin": "Simple",
@@ -5233,6 +5335,12 @@
     "fuzzy_skin_ripple_offset": "Advanced",
     "fuzzy_skin_layers_between_ripple_offset": "Advanced",
     "fuzzy_skin_first_layer": "Simple",
+    "loop_pile": "Simple",
+    "loop_pile_length": "Simple",
+    "loop_pile_pitch": "Simple",
+    "loop_pile_layer_interval": "Simple",
+    "loop_pile_speed": "Simple",
+    "loop_pile_fan_speed": "Simple",
     "reduce_infill_retraction": "Advanced",
     "gcode_add_line_number": "Develop",
     "gcode_comments": "Advanced",
@@ -5731,6 +5839,17 @@
       "condition": "(spiral_mode)",
       "effect": "visible",
       "source": "src/slic3r/GUI/ConfigManipulation.cpp:897",
+      "condition_source": "has_spiral_vase"
+    },
+    {
+      "options": [
+        "vase_rim_waves",
+        "vase_rim_height",
+        "vase_rim_twist"
+      ],
+      "condition": "(spiral_mode)",
+      "effect": "visible",
+      "source": "src/slic3r/GUI/ConfigManipulation.cpp",
       "condition_source": "has_spiral_vase"
     },
     {
@@ -8183,6 +8302,19 @@
       "effect": "visible",
       "source": "src/slic3r/GUI/ConfigManipulation.cpp:1270",
       "condition_source": "is_ripple && has_fuzzy_skin"
+    },
+    {
+      "options": [
+        "loop_pile_length",
+        "loop_pile_pitch",
+        "loop_pile_layer_interval",
+        "loop_pile_speed",
+        "loop_pile_fan_speed"
+      ],
+      "condition": "(loop_pile)",
+      "effect": "visible",
+      "source": "src/slic3r/GUI/ConfigManipulation.cpp",
+      "condition_source": "loop_pile"
     },
     {
       "options": [
