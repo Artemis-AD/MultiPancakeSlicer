@@ -180,8 +180,15 @@ func parseConfig(flags *flag.FlagSet, args []string) Config {
 }
 
 func startService(cfg *Config) (*JobManager, *resolve.Catalog, error) {
-	if _, err := newTokenStore(cfg.DataDir); err != nil {
+	tokens, err := newTokenStore(cfg.DataDir)
+	if err != nil {
 		return nil, nil, err
+	}
+	if cfg.BearerToken != "" && len(strings.TrimSpace(cfg.BearerToken)) < 20 {
+		return nil, nil, errors.New("ORCA_WEB_BEARER_TOKEN must be at least 20 characters; use a long random value")
+	}
+	if len(cfg.TrustedProxies) > 0 && cfg.BearerToken == "" && !tokens.required() {
+		return nil, nil, errors.New("ORCA_WEB_TRUSTED_PROXIES is set but no access token exists; set ORCA_WEB_BEARER_TOKEN so the service isn't open to everyone behind the proxy")
 	}
 	if st, err := os.Stat(filepath.Join(cfg.Resources, "profiles")); err != nil || !st.IsDir() {
 		return nil, nil, fmt.Errorf("no profiles directory under %s", cfg.Resources)
@@ -196,7 +203,6 @@ func startService(cfg *Config) (*JobManager, *resolve.Catalog, error) {
 		}
 		log.Printf("printer connections: %d saved; printers may live at %s", len(cfg.PrinterStore.printers), hosts)
 		if cfg.BearerToken == "" {
-			tokens, _ := newTokenStore(cfg.DataDir)
 			if !tokens.required() {
 				log.Printf("WARNING: printer connections are on without a bearer token; anyone who can reach this service can add printers and start prints")
 			}

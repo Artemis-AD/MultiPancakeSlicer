@@ -40,7 +40,7 @@ export type ProjectEvent =
   | { type: 'DRAFT'; id: string; durability: Exclude<DraftDurability, { state: 'none' }> }
   | { type: 'RECOVERED'; meta: ProjectMeta; draft: ProjectDraftMeta; failure: ProjectFailure; baseObjects: number }
   | { type: 'OPENED'; meta: ProjectMeta } | { type: 'MISSING'; id: string } | { type: 'DELETED' }
-  | { type: 'REBASE'; revision: number } | { type: 'REMOTE' } | { type: 'EMPTIED' } | { type: 'RESTORED'; revision: number } | { type: 'SAVE_AS_NEW' };
+  | { type: 'REBASE'; revision: number } | { type: 'REMOTE' } | { type: 'REFUSED' } | { type: 'EMPTIED' } | { type: 'RESTORED'; revision: number } | { type: 'SAVE_AS_NEW' };
 let recoveryCore: typeof import('./project-recovery');
 const projectFailure = (...args: Parameters<typeof recoveryCore.projectFailure>) => recoveryCore.projectFailure(...args);
 const conflictFailure = (...args: Parameters<typeof recoveryCore.conflictFailure>) => recoveryCore.conflictFailure(...args);
@@ -166,7 +166,7 @@ function save(id: string, m: Machine<ProjectStateName, ProjectEvent, ProjectCont
   queue = queue.then(async () => {
     await (await recoveryActions()).saveProjectSnapshot(recoveryRuntime, { id, document: doc, gen, version, revision, storage, receipt });
   }).catch((error: unknown) => {
-    if (leaseRefused(error, id)) { if (activeWrite(id, gen, version)) m.send({ type: 'EDIT' }); return; }
+    if (leaseRefused(error, id)) { if (activeWrite(id, gen, version)) m.send({ type: 'REFUSED' }); return; }
     const failure = projectFailure(error, id, revision);
     if (activeWrite(id, gen, version)) {
       m.send({ type: 'ERROR', error: failure.message, failure });
@@ -218,7 +218,7 @@ export const project = createMachine<ProjectStateName, ProjectEvent, ProjectCont
       after: { ms: AUTOSAVE_MS, target: 'saving', guard: writable },
       on: { ...leave, ...notices(true), EDIT: 'editing', FLUSH: { target: 'saving', guard: writable } } },
     saving: { entry: (ctx, _e, m) => { save(ctx.id, m); return { dirty: false }; },
-      on: { ...leave, ...notices(false), EDIT: { action: () => ({ dirty: true }) },
+      on: { ...leave, ...notices(false), EDIT: { action: () => ({ dirty: true }) }, REFUSED: { target: 'editing', action: () => ({ dirty: true }) },
         SAVED: [
           { target: 'editing', guard: (ctx, e) => ctx.id === e.id && ctx.dirty, action: savedPatch },
           { target: 'saved', guard: (ctx, e) => ctx.id === e.id, action: savedPatch },
@@ -279,6 +279,7 @@ function publish(type: 'saved' | 'deleted', id: string) {
 function remote(message: { type?: string; id?: string; sender?: string }) {
   if (!message || typeof message !== 'object' || message.sender === sender || !message.id) return;
   refreshList();
+  if (message.type === 'saved') removed.delete(message.id);
   if (message.id !== project.get().context.id) return;
   if (message.type === 'deleted') {
     removed.add(message.id); epoch++; opening++;
@@ -287,7 +288,10 @@ function remote(message: { type?: string; id?: string; sender?: string }) {
       project.send({ type: 'ERROR', error: failure.message, failure }); checkpointProject();
     } else { project.send({ type: 'MISSING', id: message.id }); notFound(); writeRoute('/', true); void route(); }
   } else if (message.type === 'saved') {
-    project.send({ type: 'REMOTE' }); checkpointProject();
+    const { value, context } = project.get();
+    if (hasUnsavedProject() && (value !== 'conflict' || context.dirty)) { project.send({ type: 'REMOTE' }); checkpointProject(); }
+    else if ((value === 'saved' || value === 'conflict') && !versionShown()) void openProject(message.id, { reload: true });
+    else project.send({ type: 'REMOTE' });
   }
 }
 
@@ -449,10 +453,11 @@ export async function flushProject(): Promise<void> {
   do {
     await leaseSettled();
     if (!leaseWritable()) throw failureError(projectFailure('This project is currently being edited in another tab or device. Click Take control to edit and save from here.', id, project.get().context.revision));
+    const before = project.get();
     project.send({ type: 'FLUSH' });
     await queue;
     if (project.get().context.id !== id) return;
-    if (project.get().value === 'failed' || project.get().value === 'conflict') throw failureError(project.get().context.failure ?? projectFailure(project.get().context.error ?? 'Project not saved', id, project.get().context.revision));
+    if (project.get().value === 'failed' || project.get().value === 'conflict' || project.get() === before && (before.value === 'editing' || before.value === 'saving')) throw failureError(project.get().context.failure ?? projectFailure(project.get().context.error ?? 'Project not saved', id, project.get().context.revision));
   } while (project.get().value === 'editing' || project.get().value === 'saving');
 }
 export async function retryProject() {

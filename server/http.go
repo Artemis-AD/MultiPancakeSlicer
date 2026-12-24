@@ -38,9 +38,8 @@ type Server struct {
 	workspace     *workspaceStore
 	sends         *SendManager
 	blobs         *blobStore
-	fontsOnce     sync.Once
+	fontsMu       sync.Mutex
 	fonts         []byte
-	fontsErr      error
 	filamentSlots *filamentSlotStore
 	userHeadsMu   sync.Mutex
 }
@@ -85,6 +84,12 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 	workspace := &workspaceStore{root: filepath.Join(c.DataDir, "workspace")}
 	workspace.register(mux)
 	s.workspace = workspace
+	go func() {
+		for wait := time.Minute; ; wait = 6 * time.Hour {
+			time.Sleep(wait)
+			workspace.sweepAssets(7 * 24 * time.Hour)
+		}
+	}()
 	s.versionRoutes(mux)
 	s.blobs = &blobStore{root: filepath.Join(c.DataDir, "blobs"), limit: blobCacheBytes}
 	s.blobs.register(mux, c.MaxUploadSize)
@@ -635,14 +640,17 @@ func allSTL(files []string) bool {
 var fontID = regexp.MustCompile(`^[A-Za-z0-9_ .-]{1,80}$`)
 
 func (s *Server) embossFonts(w http.ResponseWriter, r *http.Request) {
-	s.fontsOnce.Do(func() {
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	s.fontsMu.Lock()
+	fonts, err := s.fonts, error(nil)
+	if fonts == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, s.cfg.Tool, "--emboss-fonts", "--profiles", filepath.Join(s.cfg.Resources, "profiles"))
 		cmd.Env = engineEnv(os.TempDir())
 		configureKill(cmd)
 		cmd.WaitDelay = 5 * time.Second
-		out, err := cmd.Output()
+		var out []byte
+		out, err = cmd.Output()
 		var catalog struct {
 			Fonts []struct {
 				ID   string `json:"id"`
@@ -652,19 +660,19 @@ func (s *Server) embossFonts(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			err = json.Unmarshal(out, &catalog)
 		}
-		if err != nil {
-			s.fontsErr = fmt.Errorf("font catalog: %w", err)
-			return
+		if err == nil {
+			s.fonts, _ = json.Marshal(map[string]any{"fonts": catalog.Fonts})
+			fonts = s.fonts
 		}
-		s.fonts, _ = json.Marshal(map[string]any{"fonts": catalog.Fonts})
-	})
-	if s.fonts == nil {
-		fail(w, 500, "http_internal", fmt.Sprint(s.fontsErr))
+	}
+	s.fontsMu.Unlock()
+	if fonts == nil {
+		fail(w, 500, "http_internal", fmt.Sprintf("font catalog: %v", err))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
-	w.Write(s.fonts)
+	w.Write(fonts)
 }
 
 func (s *Server) handyModel(w http.ResponseWriter, r *http.Request) {

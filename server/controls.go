@@ -134,7 +134,7 @@ func (m *JobManager) quotaLocked() error {
 	var total int64
 	sizes := map[string]int64{}
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || !jobIDPattern.MatchString(entry.Name()) {
 			continue
 		}
 		size, err := directoryBytes(filepath.Join(m.cfg.JobRoot, entry.Name()))
@@ -410,8 +410,16 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		}
 		if scope := routeScope(r); scope != "" && s.tokens.required() {
 			recorder.private = true
+			bearer := strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
 			token := s.tokens.identify(r)
 			if token == nil {
+				if bearer {
+					if s.tokens.throttled(s.clientIP(r)) {
+						fail(w, 429, "access_token_throttled")
+						return
+					}
+					s.tokens.authFailed(s.clientIP(r))
+				}
 				w.Header().Set("WWW-Authenticate", "Bearer")
 				fail(w, 401, "access_token_required")
 				return

@@ -28,17 +28,22 @@ export function jsonWrite(method: 'PUT' | 'POST' | 'PATCH' | 'DELETE', value: un
 }
 export const routeKey = (key: string) => encodeURIComponent(key);
 
-const assets = new Map<string, Promise<unknown>>();
+const assets = new Map<string, { sent: Promise<unknown>; at: number }>();
+const assetFresh = 24 * 60 * 60 * 1000;
 const assetPath = (key: string) => appUrl(`/api/assets/${routeKey(key)}`);
 export function putAsset(key: string, blob: Blob): Promise<unknown> {
-  let sent = assets.get(key);
-  if (!sent) assets.set(key, (sent = serviceRequest(assetPath(key), { method: 'PUT', body: blob }, false, 'project').then((r) => r?.text()).catch((error) => { assets.delete(key); throw error; })));
+  const known = assets.get(key);
+  if (known && Date.now() - known.at < assetFresh) return known.sent;
+  const at = Date.now();
+  const sent: Promise<unknown> = serviceRequest(assetPath(key), { method: 'PUT', body: blob }, false, 'project').then((r) => r?.text()).catch((error) => { if (assets.get(key)?.sent === sent) assets.delete(key); throw error; });
+  assets.set(key, { sent, at });
   return sent;
 }
 export async function readAsset(key: string): Promise<Blob | null> {
+  const at = Date.now();
   const response = await serviceRequest(assetPath(key), undefined, true);
   if (!response) return null;
-  assets.set(key, Promise.resolve());
+  assets.set(key, { sent: Promise.resolve(), at });
   return response.blob();
 }
 
