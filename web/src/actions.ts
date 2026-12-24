@@ -225,22 +225,28 @@ async function meshStep(s: ReturnType<typeof getState>, f: File, options: StepIm
   const { library } = jobFields(s, true);
   const id = await s.api.submit({ library: { ...library, filaments: [], slots: [] }, project: {}, events: [], output: '3mf', files: [{ name: f.name, blob: f }],
     ...(options ? { step_linear_deflection: options.linear, step_angle_deflection: options.angle, step_split_compound: options.split } : {}) }, signal);
-  if (signal?.aborted) { void s.api.cancel(id).catch(() => {}); throw new DOMException('Import canceled', 'AbortError'); }
-  await new Promise<void>((resolve, reject) => {
-    let unsubscribe = () => {};
-    const abort = () => { unsubscribe(); void s.api!.cancel(id).catch(() => {}); reject(new DOMException('Import canceled', 'AbortError')); };
-    signal?.addEventListener('abort', abort, { once: true });
-    unsubscribe = s.api!.events(id, {
-      progress() {},
-      done() { unsubscribe(); signal?.removeEventListener('abort', abort); resolve(); },
-      error(message) { unsubscribe(); signal?.removeEventListener('abort', abort); reject(new Error(`${f.name}: ${message}`)); },
+  let converted: Blob;
+  try {
+    if (signal?.aborted) throw new DOMException('Import canceled', 'AbortError');
+    await new Promise<void>((resolve, reject) => {
+      let unsubscribe = () => {};
+      const abort = () => { unsubscribe(); reject(new DOMException('Import canceled', 'AbortError')); };
+      signal?.addEventListener('abort', abort, { once: true });
+      unsubscribe = s.api!.events(id, {
+        progress() {},
+        done() { unsubscribe(); signal?.removeEventListener('abort', abort); resolve(); },
+        error(message) { unsubscribe(); signal?.removeEventListener('abort', abort); reject(new Error(`${f.name}: ${message}`)); },
+      });
     });
-  });
-  const response = await fetch(s.api.downloadUrl(id), { signal });
-  if (!response.ok) throw new Error(`${f.name}: ${response.status} ${response.statusText}`);
+    const response = await fetch(s.api.downloadUrl(id), { signal });
+    if (!response.ok) throw new Error(`${f.name}: ${response.status} ${response.statusText}`);
+    converted = await response.blob();
+  } finally {
+    void s.api.cancel(id).catch(() => {});
+  }
   const stem = f.name.replace(/\.(step|stp|drc)$/i, '');
   let items: ProjectItem[] = [], object: PlateObject | undefined;
-  await loadProject(new File([await response.blob()], `${stem}.3mf`), {
+  await loadProject(new File([converted], `${stem}.3mf`), {
     items(list) { items = list; },
     mesh(i, geometry, centre) {
       const { name, extruder, part } = items[i];
