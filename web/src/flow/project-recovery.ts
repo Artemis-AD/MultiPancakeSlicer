@@ -38,6 +38,6 @@ export function recoveryDocument(doc: CheckpointDocument): StoredDocBase {
   return document;
 }
 export interface DraftCodec<D> {
-  encode(document: D): { stored: StoredDocBase; blobs: Map<string, Blob> };
+  encode(document: D): Promise<{ stored: StoredDocBase; blobs: Map<string, Blob> }>;
   nameOf(document: D): string; plateCount(document: D): number;
 }

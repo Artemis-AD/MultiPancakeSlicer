@@ -1,5 +1,5 @@
 import { loadMesh } from './geometry';
-import { getState, markStale, setState, toast } from '../state/store';
+import { getState, setState, toast } from '../state/store';
 import { undoable } from '../state/history';
 export type { SimplificationInfo } from './simplify-core';
 
@@ -19,6 +19,5 @@ export async function setKeepOriginal(id: number, keep: boolean): Promise<void> 
   const info = keep ? { ...object.simplification, kept: 'original' as const } : geometry.userData.simplification ?? object.simplification;
   undoable(keep ? 'Keep original' : 'Simplify', () => setState((s) => ({
     objects: s.objects.map((o) => o.id === id ? { ...o, geometry, simplification: info } : o),
-    job: markStale(s.job),
   })));
 }

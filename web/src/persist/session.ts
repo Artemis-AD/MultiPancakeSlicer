@@ -3,6 +3,7 @@ import { loadMesh, loadProject, placeholderGeometry, volumeGeometry } from '../p
 import type { ProjectPlate } from '../plater/threemf';
 import type { Doc } from '../state/history';
 import { reserveIds, type NativeObject, type PlateObject, type State, type Volume } from '../state/store';
+import { blobDigest } from '../api/blobs';
 import { newKey, type StoredDocBase } from './backend';
 import { movePlateSetup } from '../state/plate-setup';
 import { documentStrip } from '../profiles/slots';
@@ -19,6 +20,9 @@ export type StoredDoc = Omit<Doc, 'objects' | 'projectPlates' | 'project' | 'pro
 
 const blobKeys = new WeakMap<Blob, string>();
 const keyOf = (b: Blob) => blobKeys.get(b) ?? (blobKeys.set(b, newKey()), blobKeys.get(b)!);
+const nameContent = async (b: Blob) => {
+  if (!blobKeys.has(b)) await blobDigest(b).then((sum) => assignBlobKey(b, `sha256-${sum}`), () => {});
+};
 export function assignBlobKey(blob: Blob, key: string) {
   if (!blobKeys.has(blob)) blobKeys.set(blob, key);
 }
@@ -27,7 +31,10 @@ export const plateCount = (d: Pick<State, 'objects' | 'projectPlates' | 'plateIn
   d.objects.length + d.projectPlates.filter((p) => p.index !== d.plateIndex).reduce((n, p) => n + p.objects.length, 0);
 export const nameOf = (doc: Doc) => (doc.projectName ?? doc.project?.name ?? doc.objects[0]?.name ?? 'Untitled').replace(/\.(stl|obj|3mf|drc|step|stp)$/i, '');
 
-export function encode(doc: Doc): { stored: StoredDoc; blobs: Map<string, Blob> } {
+export async function encode(doc: Doc): Promise<{ stored: StoredDoc; blobs: Map<string, Blob> }> {
+  const objects = [...doc.objects, ...doc.projectPlates.flatMap((p) => p.objects)];
+  const files = new Set([...objects.flatMap((o) => [o.source, ...Object.values(o.native?.files ?? {})]), ...(doc.project ? [doc.project] : [])]);
+  await Promise.all([...files].map(nameContent));
   const blobs = new Map<string, Blob>();
   const keep = (b: Blob) => { const k = keyOf(b); blobs.set(k, b); return k; };
   const volume = ({ geometry: g, ...rest }: Volume): StoredVolume => ({ ...rest, geometry: {

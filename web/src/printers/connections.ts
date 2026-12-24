@@ -55,6 +55,10 @@ export function followConnections() {
     setState({ printerConnections: { enabled: snap.enabled, live: true, connections: snap.connections, transfers: snap.transfers,
       status: Object.fromEntries(snap.status.map((s) => [s.printer, s])) } });
   });
+  onLiveEvent('up', () => {
+    const c = getState().printerConnections;
+    if (!c.live && c.enabled !== null) setState({ printerConnections: { ...c, live: true } });
+  });
   onLiveEvent('down', () => {
     const c = getState().printerConnections;
     if (c.live) setState({ printerConnections: { ...c, live: false } });

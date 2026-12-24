@@ -75,6 +75,12 @@ type tokenStore struct {
 	used              map[string]time.Time
 	failMu            sync.Mutex
 	failures          map[string]authFailure
+	live              map[*liveRequest]struct{}
+}
+
+type liveRequest struct {
+	token  string
+	cancel context.CancelFunc
 }
 
 type authFailure struct {
@@ -96,7 +102,7 @@ const maxAuthFailures = 4096
 var tokenName = regexp.MustCompile(`^[^\x00-\x1f]{1,80}$`)
 
 func newTokenStore(dataDir string) (*tokenStore, error) {
-	st := &tokenStore{path: filepath.Join(dataDir, "tokens.json"), tickets: map[string]ticket{}, used: map[string]time.Time{}, failures: map[string]authFailure{}}
+	st := &tokenStore{path: filepath.Join(dataDir, "tokens.json"), tickets: map[string]ticket{}, used: map[string]time.Time{}, failures: map[string]authFailure{}, live: map[*liveRequest]struct{}{}}
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	return st, st.loadLocked()
@@ -124,6 +130,7 @@ func (st *tokenStore) loadLocked() error {
 		return fmt.Errorf("%s: couldn't read the token file", st.path)
 	}
 	st.doc, st.modified = doc, info.ModTime()
+	st.dropRevokedLocked()
 	return nil
 }
 
@@ -295,6 +302,7 @@ func (st *tokenStore) revoke(id string) (bool, error) {
 	if e := slices.IndexFunc(st.ephemeral, func(t Token) bool { return t.ID == id && t.revocable }); e >= 0 {
 		st.ephemeral = slices.Delete(st.ephemeral, e, e+1)
 		st.ephemeralSessions = slices.DeleteFunc(st.ephemeralSessions, func(s tokenSession) bool { return s.Token == id })
+		st.dropRevokedLocked()
 		return true, nil
 	}
 	i := slices.IndexFunc(st.doc.Tokens, func(t Token) bool { return t.ID == id })
@@ -307,7 +315,33 @@ func (st *tokenStore) revoke(id string) (bool, error) {
 	}
 	st.doc.Tokens = slices.Delete(st.doc.Tokens, i, i+1)
 	st.doc.Sessions = slices.DeleteFunc(st.doc.Sessions, func(s tokenSession) bool { return s.Token == id })
+	st.dropRevokedLocked()
 	return true, st.saveLocked()
+}
+
+func (st *tokenStore) dropRevokedLocked() {
+	for live := range st.live {
+		if st.byIDLocked(live.token) == nil {
+			live.cancel()
+		}
+	}
+}
+
+func (st *tokenStore) bind(r *http.Request, t *Token) (*http.Request, func()) {
+	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), tokenKey{}, t))
+	live := &liveRequest{t.ID, cancel}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.live[live] = struct{}{}
+	if st.byIDLocked(t.ID) == nil {
+		cancel()
+	}
+	return r.WithContext(ctx), func() {
+		st.mu.Lock()
+		delete(st.live, live)
+		st.mu.Unlock()
+		cancel()
+	}
 }
 
 func (st *tokenStore) list() ([]Token, error) {
@@ -419,10 +453,6 @@ func (st *tokenStore) identify(r *http.Request) *Token {
 }
 
 type tokenKey struct{}
-
-func withToken(r *http.Request, t *Token) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), tokenKey{}, t))
-}
 
 func requestToken(r *http.Request) *Token {
 	t, _ := r.Context().Value(tokenKey{}).(*Token)

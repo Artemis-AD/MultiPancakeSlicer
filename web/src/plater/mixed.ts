@@ -1,4 +1,4 @@
-import { effectiveConfig, getState, markStale, setState, type Mix, type PlateObject, type State } from '../state/store';
+import { effectiveConfig, getState, setState, type Mix, type PlateObject, type State } from '../state/store';
 import { undoable } from '../state/history';
 import type { Config } from '../api/types';
 import { filamentColor } from './filamentColor';
@@ -33,7 +33,6 @@ export function remapAll(st: State, map: number[]): Partial<State> {
     objects: each(st.objects), events: events(st.events),
     projectPlates: st.projectPlates.map((p) => ({ ...p,
       ...(p.index === st.plateIndex ? {} : { objects: each(p.objects), events: p.events && events(p.events) }) })),
-    job: markStale(st.job),
   };
 }
 
@@ -49,7 +48,6 @@ export function addMix(m: Mix) {
   undoable('Add mixed filament', () => {
     const st = getState(), strip = stripOf(st), i = strip.filaments.length;
     const next: Strip = { ids: [...strip.ids, undefined], filaments: [...strip.filaments, strip.filaments[m.components[0] - 1] ?? strip.filaments[0]], colours: [...strip.colours, undefined], mixes: { ...strip.mixes, [i]: m } };
-    setState({ job: markStale(st.job) });
     writeStrip(next, 'Add mixed filament', st, insertedFlush(st, [...strip.filaments.map((_, k) => k), -1]));
   });
 }
@@ -57,7 +55,6 @@ export function addMix(m: Mix) {
 export function editMix(i: number, m: Mix) {
   undoable('Edit mixed filament', () => {
     const st = getState(), strip = stripOf(st);
-    setState({ job: markStale(st.job) });
     writeStrip({ ...strip, mixes: { ...strip.mixes, [i]: m } }, 'Edit mixed filament');
   });
 }

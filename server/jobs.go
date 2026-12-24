@@ -439,9 +439,7 @@ func NewJobManager(cfg Config) (*JobManager, error) {
 	m.dispatchLocked()
 	m.mu.Unlock()
 	go m.reap()
-	if jobResultWarm != nil {
-		go jobResultWarm(m)
-	}
+	go warmJobResults(m)
 	return m, nil
 }
 
@@ -867,7 +865,7 @@ func (m *JobManager) run(ctx context.Context, j *Job) {
 	args := m.toolArgs(j)
 	j.log("server", "nonplanar_slice_tool "+quoteArgs(args))
 	j.log("server", fmt.Sprintf("argv_chars %d", len(m.cfg.Tool)+1+len(quoteArgs(args))))
-	if jobResultGet != nil && jobResultGet(m, j, args) {
+	if restoreJobResult(m, j, args) {
 		return
 	}
 	if overlayOutput(j.Request.Output) && m.previewCached(j, args) {
@@ -1072,8 +1070,13 @@ func (m *JobManager) run(ctx context.Context, j *Job) {
 				return
 			}
 		}
-		if jobResultPut != nil && ctx.Err() == nil {
-			jobResultPut(m, j, args, raw)
+		if previewableRequest(j.Request) {
+			if err := packFile(j.OutputPath("gcode")); err != nil {
+				log.Printf("job %s G-code left uncompressed: %v", j.ID, err)
+			}
+		}
+		if ctx.Err() == nil {
+			storeJobResult(m, j, args, raw)
 		}
 		j.setState(StateDone, "")
 	}

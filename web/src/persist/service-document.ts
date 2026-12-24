@@ -42,7 +42,7 @@ export function createServiceDocument<D extends ServiceDocument>(path: string, m
       failed: { on: { PATCH: {}, RELOAD: 'loading', FAIL: refail, HYDRATED: hydratedAfterFailure,
         WRITE: { target: 'writing', guard: (c, e) => e.retry || (e.auto && c.transient) },
         ONLINE: { guard: (c) => c.transient, action: auto } },
-        after: { ms: (c) => c.retryDelay, guard: (c) => c.transient, action: auto } },
+        after: { ms: (c) => c.retryDelay * (0.5 + Math.random() / 2), guard: (c) => c.transient, action: auto } },
       conflict: { on: { PATCH: {}, RELOAD: 'loading', FAIL: refail, WRITE: { target: 'writing', guard: (_, e) => e.retry } } },
     },
   });

@@ -428,7 +428,9 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 				fail(w, 403, "scope_required", scope)
 				return
 			}
-			r = withToken(r, token)
+			bound, release := s.tokens.bind(r, token)
+			defer release()
+			r = bound
 		}
 		headerBytes := len(r.Method) + len(r.RequestURI) + len(r.Host) + 32
 		for name, values := range r.Header {
@@ -442,10 +444,9 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		}
 		if (r.Method == "PUT" || r.Method == "POST" || r.Method == "PATCH") && r.URL.Path != "/api/jobs" && r.URL.Path != "/api/patch-preview" && r.URL.Path != "/api/top-surfaces/plan" {
 			controller := http.NewResponseController(w)
-			deadline := time.Now().Add(uploadIdleTimeout)
-			if controller.SetReadDeadline(deadline) == nil {
+			if body, err := newUploadBody(r.Body, controller, s.cfg.UploadMinRate); err == nil {
 				defer controller.SetReadDeadline(time.Time{})
-				r.Body = &uploadBody{ReadCloser: r.Body, controller: controller, rate: s.cfg.UploadMinRate, rateDeadline: deadline}
+				r.Body = body
 			}
 		}
 		next.ServeHTTP(w, r)

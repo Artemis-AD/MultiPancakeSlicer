@@ -36,6 +36,7 @@ type libraryStore struct {
 	parsed     *resolve.Library
 	parsedSize int64
 	parsedTime time.Time
+	parsedEpoch string
 	watch   sync.Mutex
 	changed chan struct{}
 }
@@ -120,11 +121,6 @@ const libraryFile = "library.json"
 
 
 
-func (l *libraryStore) stored(e *libraryEnvelope) *resolve.Library {
-	lib, _ := l.catalog.ReadLibrary(e.Document)
-	return lib
-}
-
 func (s *Server) libraryDocument() (*resolve.Library, error) {
 	l := s.library
 	l.mu.Lock()
@@ -139,9 +135,19 @@ func (s *Server) libraryDocument() (*resolve.Library, error) {
 	}
 	lib, err := l.catalog.ReadLibrary(e.Document)
 	if err == nil && statErr == nil {
-		l.parsed, l.parsedSize, l.parsedTime = lib, st.Size(), st.ModTime()
+		l.parsed, l.parsedSize, l.parsedTime, l.parsedEpoch = lib, st.Size(), st.ModTime(), stringValue(e.Document["epoch"])
 	}
 	return lib, err
+}
+
+func (s *Server) libraryEpoch() *string {
+	s.library.mu.Lock()
+	defer s.library.mu.Unlock()
+	if s.library.parsed == nil {
+		return nil
+	}
+	epoch := s.library.parsedEpoch
+	return &epoch
 }
 
 func newID(prefix string) string {
@@ -366,11 +372,11 @@ func (l *libraryStore) upgradeToV11(c *upgradeContext, doc map[string]json.RawMe
 		return nil, err
 	}
 	laid, err := layoutTraylessSlots(doc, l.catalog, func() (map[string][]map[int]int, error) {
-		raw, err := c.workspace()
-		if err != nil || raw == nil {
-			return nil, err
+		w, err := c.workspace()
+		if err != nil {
+			return nil, fmt.Errorf("workspace.json: %w", err)
 		}
-		return projectNozzleVotes(raw)
+		return projectNozzleVotes(w), nil
 	})
 	if err != nil {
 		return nil, err
@@ -1003,6 +1009,7 @@ func (l *libraryStore) reset(epoch string) error {
 func (s *Server) libraryRoutes(mux *http.ServeMux) {
 	l := s.library
 	mux.HandleFunc("GET /api/print-catalog", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", catalogCache)
 		writeJSON(w, 200, printCatalog())
 	})
 	mux.HandleFunc("GET /api/library", func(w http.ResponseWriter, r *http.Request) {
@@ -1013,7 +1020,7 @@ func (s *Server) libraryRoutes(mux *http.ServeMux) {
 			libraryFailure(w, 503, "library_unavailable", "Oops! Couldn't read profiles: "+storageCause(err), "retry_storage", 0)
 			return
 		}
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Cache-Control", privateRevalidate)
 		writeJSON(w, 200, l.libraryAnswer(e, nil))
 	})
 
@@ -1053,7 +1060,17 @@ func (s *Server) libraryRoutes(mux *http.ServeMux) {
 			libraryFailure(w, 409, "revision_conflict", "The library changed elsewhere — reload it and reapply your change.", "reload", revision)
 			return
 		}
-		previous := l.stored(e)
+		previous, err := l.catalog.ReadLibrary(e.Document)
+		if err != nil {
+			var schema int
+			json.Unmarshal(e.Document["schema"], &schema)
+			if schema > librarySchema {
+				libraryFailure(w, 409, "library_newer", "Heads up — this library was saved by a newer PancakeSlicer, so we left it untouched. Update PancakeSlicer to edit it!", "update", revision)
+			} else {
+				libraryFailure(w, 409, "library_unreadable", "Oops! Couldn't read the stored library, so we left it untouched: "+err.Error(), "restore_backup", revision)
+			}
+			return
+		}
 		if previous != nil {
 			if dropped := droppedProfiles(previous, in.Document); len(dropped) > 0 {
 				owner, profile := slotUser(in.Document, dropped)

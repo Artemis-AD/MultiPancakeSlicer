@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { CameraViews } from './CameraViews';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { selectionValues } from '../profiles/view';
-import { effectiveConfig, getState, isSelected, markStale, selectionOf, toggleSelection, printerPreset, setPaint, setState, subscribeStore, updateInstance, updateObject, updateVolume, useStore, type CutConnector, type Instance, type PlateObject, type SeamMode, type State, type Volume, type VolumeType } from '../state/store';
+import { effectiveConfig, getState, isSelected, selectionOf, toggleSelection, printerPreset, setPaint, setState, subscribeStore, updateInstance, updateObject, updateVolume, useStore, type CutConnector, type Instance, type PlateObject, type SeamMode, type State, type Volume, type VolumeType } from '../state/store';
 import { HOVER_COLOR, SELECTION_COLOR, SelectionBounds, selectedSurface } from './selectionVisual';
 import { PaintView } from './paintView';
 import { viewOptions, subscribeViewOptions } from './viewOptions';
@@ -1194,7 +1194,7 @@ void main() {
       clearTimeout(settle);
       setState((s) => ({ objects: s.objects.map((o) => o.instances.some((i) => positions.has(i.id)) ? { ...o,
         instances: o.instances.map((i) => positions.has(i.id) ? { ...i, ...positions.get(i.id)! } : i),
-      } : o), job: markStale(s.job) }));
+      } : o) }));
     };
     const onUp = (ev: PointerEvent) => {
       if (rect) {
@@ -1233,7 +1233,7 @@ void main() {
       }
       if (towerDrag?.moved && tower.dragAt) {
         const t = getState().wipeTower, at = t ? TowerView.inBed(tower.dragAt, t, parsePoints(printerPreset(getState())?.config.printable_area)) : tower.dragAt;
-        undoable('Move', () => setState((st) => ({ wipeTowerPos: { ...st.wipeTowerPos, [st.plateIndex]: at }, job: markStale(st.job) })));
+        undoable('Move', () => setState((st) => ({ wipeTowerPos: { ...st.wipeTowerPos, [st.plateIndex]: at } })));
       }
       tower.dragAt = null;
       towerDrag = null;

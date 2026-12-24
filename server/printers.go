@@ -53,12 +53,6 @@ type PrinterConfig struct {
 	trusted     func(mode string, fp []byte) error
 }
 
-var connectionKinds = map[string]string{
-	"bambu-lan": "Bambu Lab (LAN)", "bambu-connect": "Bambu Connect", "moonraker": "Klipper (Moonraker)",
-	"octoprint": "OctoPrint", "prusalink": "PrusaLink", "duet": "Duet (RepRapFirmware)", "flashforge": "Flashforge (LAN)",
-	"creality": "Creality (LAN)", "elegoolink": "Elegoo Link", "repetier": "Repetier Server",
-}
-
 type ConnectionView struct {
 	Printer     string `json:"printer"`
 	ID          string `json:"id"`
@@ -80,9 +74,10 @@ type ConnectionView struct {
 
 func (p *PrinterConfig) view() ConnectionView {
 	_, err := os.Stat(p.CredentialFile)
+	caps := p.capabilities()
 	return ConnectionView{Printer: p.Printer, ID: p.id, Name: p.Name, Kind: p.Kind, Host: p.Host, Serial: p.Serial, Model: p.model,
 		URL: p.URL, Auth: p.Auth, Username: p.Username, Slug: p.Slug, HasSecret: p.CredentialFile != "" && err == nil, Trust: p.TLS,
-		Limited: p.limitedControls(), NoTelemetry: p.Kind == "repetier", WebUI: p.WebUI}
+		Limited: caps.limited != nil && caps.limited(p), NoTelemetry: caps.noTelemetry, WebUI: p.WebUI}
 }
 
 var bambuSerial = regexp.MustCompile(`^[A-Za-z0-9]{6,32}$`)
@@ -91,8 +86,13 @@ func (p *PrinterConfig) validate(resources string) error {
 	if utf8.RuneCountInString(p.Name) > 200 || strings.IndexFunc(p.Name, unicode.IsControl) >= 0 {
 		return errors.New("Printer name must be 200 characters or fewer (with no control characters).")
 	}
+	driver := p.driver()
+	if driver == nil {
+		return fmt.Errorf("unknown printer connection kind %q", p.Kind)
+	}
+	caps := driver.capabilities()
 	if p.WebUI != "" {
-		if p.Kind == "bambu-lan" || p.Kind == "bambu-connect" {
+		if caps.noWebUI {
 			return errors.New("Bambu Lab printers don't have a device web interface.")
 		}
 		u, err := webUIURL(p.WebUI)
@@ -101,84 +101,8 @@ func (p *PrinterConfig) validate(resources string) error {
 		}
 		p.WebUI = u.String()
 	}
-	switch p.Kind {
-	case "prusalink", "octoprint", "moonraker", "duet", "elegoolink", "repetier":
-		u, err := url.Parse(p.URL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return errors.New("Please enter a base http:// or https:// URL without login credentials, query parameters, or #fragments.")
-		}
-		if p.TLS == "" && u.Scheme == "https" {
-			p.TLS = "system"
-		}
-		if u.Scheme == "http" && p.TLS != "" {
-			return errors.New("TLS security settings only apply to HTTPS URLs.")
-		}
-		if p.TLS == "bambu-ca" || p.TLS == "tofu" {
-			return errors.New("TLS mode " + p.TLS + " only applies to Bambu Lab printers.")
-		}
-		if p.Host != "" || p.Serial != "" {
-			return errors.New("Host IP and serial number fields only apply to Bambu Lab printers.")
-		}
-		if p.Kind == "elegoolink" && !strings.HasPrefix(p.model, "Elegoo Centauri") {
-			return errors.New("Elegoo Link works with Elegoo Centauri printers—connect other Elegoo printers with OctoPrint or Klipper (Moonraker).")
-		}
-		if p.Kind == "repetier" {
-			if err := validateRepetierSlug(p.Slug); err != nil {
-				return err
-			}
-		} else if p.Slug != "" {
-			return errors.New("Printer slug settings only apply to Repetier Server printers.")
-		}
-	case "bambu-lan":
-		if p.Host == "" || strings.ContainsAny(p.Host, "/:@ ") && net.ParseIP(p.Host) == nil {
-			return errors.New("Host must be your printer's IP address or hostname.")
-		}
-		if !bambuSerial.MatchString(p.Serial) {
-			return errors.New("Serial must be your printer's serial number.")
-		}
-		if p.URL != "" {
-			return errors.New("Bambu Lab printers use the Host IP field rather than a URL.")
-		}
-		if p.TLS == "" {
-			p.TLS = "bambu-ca"
-		}
-		if p.TLS == "system" {
-			return errors.New("Bambu Lab printers use Bambu-signed certificates—set TLS mode to bambu-ca or pin.")
-		}
-		if p.TLS == "bambu-ca" || p.TLS == "tofu" {
-			pem, err := os.ReadFile(resources + "/cert/printer.cer")
-			if err != nil {
-				return fmt.Errorf("tls bambu-ca needs resources/cert/printer.cer: %w", err)
-			}
-			p.bambuRoots = x509.NewCertPool()
-			if !p.bambuRoots.AppendCertsFromPEM(pem) {
-				return errors.New("resources/cert/printer.cer holds no certificates")
-			}
-		}
-	case "flashforge":
-		if p.Host == "" || strings.ContainsAny(p.Host, "/:@ ") && net.ParseIP(p.Host) == nil {
-			return errors.New("Host must be your printer's IP address or hostname.")
-		}
-		if p.Serial != "" && !bambuSerial.MatchString(p.Serial) {
-			return errors.New("Serial must be your printer's serial number.")
-		}
-		if p.URL != "" || p.TLS != "" {
-			return errors.New("Flashforge printers use the Host IP field instead of a URL.")
-		}
-	case "creality":
-		if p.Host == "" || strings.ContainsAny(p.Host, "/:@ ") && net.ParseIP(p.Host) == nil {
-			return errors.New("Host must be your printer's IP address or hostname.")
-		}
-		if p.URL != "" || p.TLS != "" || p.Serial != "" {
-			return errors.New("Creality LAN printers use the Host IP field instead of a URL.")
-		}
-	case "bambu-connect":
-		if p.URL != "" || p.Host != "" || p.TLS != "" {
-			return errors.New("Bambu Connect doesn't need an IP address or URL.")
-		}
-		return nil
-	default:
-		return errors.New("kind must be bambu-lan, bambu-connect, moonraker, octoprint, prusalink, duet, flashforge, creality, elegoolink or repetier")
+	if err := driver.validate(p, resources); err != nil || caps.external {
+		return err
 	}
 	switch p.TLS {
 	case "", "system", "bambu-ca", "tofu":
@@ -194,20 +118,7 @@ func (p *PrinterConfig) validate(resources string) error {
 	default:
 		return errors.New("tls must be system, pin or bambu-ca")
 	}
-	if p.Kind == "prusalink" {
-		if p.Auth == "" {
-			p.Auth = "apikey"
-		}
-		if p.Auth != "apikey" && p.Auth != "digest" {
-			return errors.New("auth must be apikey or digest")
-		}
-		if p.Auth == "digest" && p.Username == "" {
-			return errors.New("HTTP Digest login requires a username.")
-		}
-		if p.Storage == "" {
-			p.Storage = "usb"
-		}
-	} else if p.Auth != "" || p.Username != "" || p.Storage != "" {
+	if !caps.login && (p.Auth != "" || p.Username != "" || p.Storage != "") {
 		return errors.New("Auth mode, username, and storage settings only apply to PrusaLink printers.")
 	}
 	return nil
@@ -239,10 +150,6 @@ func webUIURL(typed string) (*url.URL, error) {
 	return u, nil
 }
 
-func secretRequired(kind string) bool {
-	return kind == "bambu-lan" || kind == "octoprint" || kind == "prusalink" || kind == "repetier"
-}
-
 func readCredential(path string) (string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -256,7 +163,7 @@ func readCredential(path string) (string, error) {
 }
 
 func (p *PrinterConfig) secret() (string, error) {
-	if _, err := os.Stat(p.CredentialFile); errors.Is(err, os.ErrNotExist) && !secretRequired(p.Kind) {
+	if _, err := os.Stat(p.CredentialFile); errors.Is(err, os.ErrNotExist) && !p.capabilities().needsSecret {
 		return "", nil
 	}
 	value, err := readCredential(p.CredentialFile)
@@ -563,7 +470,7 @@ func (s *Server) getSendPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := s.sends.printer(r.URL.Query().Get("printer"))
-	if p == nil || p.Kind != "bambu-lan" {
+	if p == nil || !p.capabilities().ams {
 		fail(w, 404, "printer_isnt_connected_over")
 		return
 	}
@@ -628,15 +535,16 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "printer_isnt_connected_add")
 		return
 	}
-	if p.Kind == "bambu-connect" {
+	caps := p.capabilities()
+	if caps.external {
 		fail(w, 409, "bambu_connect_opens_files")
 		return
 	}
 	start := body.Start == nil || *body.Start
 	maps.DeleteFunc(body.IFSSlots, func(_, slot int) bool { return slot == 0 })
-	if body.FlashforgeIFS != nil && *body.FlashforgeIFS || len(body.IFSSlots) > 0 || p.Kind == "flashforge" && body.BedLeveling != nil && *body.BedLeveling {
+	if body.FlashforgeIFS != nil && *body.FlashforgeIFS || len(body.IFSSlots) > 0 || caps.ifs && body.BedLeveling != nil && *body.BedLeveling {
 		secret, err := p.secret()
-		if p.Kind != "flashforge" || err != nil || !flashforgeAPI(p, secret) {
+		if !caps.ifs || err != nil || !flashforgeAPI(p, secret) {
 			fail(w, 400, "flashforge_lan_credentials")
 			return
 		}
@@ -663,13 +571,13 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, map[string]string{"error": refusal, "code": "could_not_curve"})
 		return
 	}
-	if want := map[bool]string{true: "gcode.3mf", false: "gcode"}[p.Kind == "bambu-lan"]; j.Request.Output != want && !(p.Kind == "bambu-lan" && j.Request.Output == "gcode" && !start) {
-		fail(w, 400, "needs_export_job_produced", connectionKinds[p.Kind], want, j.Request.Output)
+	if j.Request.Output != caps.output && !(j.Request.Output == "gcode" && !start) {
+		fail(w, 400, "needs_export_job_produced", caps.label, caps.output, j.Request.Output)
 		return
 	}
 	var amsMapping []int
 	var amsMapping2 []bambuTrayAddress
-	if p.Kind == "bambu-lan" && start {
+	if caps.ams && start {
 		sliced, err := readBambuJobMapping(j.OutputPath("gcode.3mf"))
 		if err != nil {
 			fail(w, 422, "couldnt_read_nozzle_assignment", err.Error())
@@ -716,15 +624,13 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 		fail(w, 429, "too_many_print_uploads")
 		return
 	}
-	f, err := os.Open(j.OutputPath(j.Request.Output))
-	if err != nil {
-		fail(w, 404, "download_link_has_expired")
+	f, err := openStored(j.OutputPath(j.Request.Output))
+	if errors.Is(err, errPacked) {
+		fail(w, 500, "couldnt_read_exported_print")
 		return
 	}
-	st, err := f.Stat()
 	if err != nil {
-		f.Close()
-		fail(w, 500, "couldnt_read_exported_print")
+		fail(w, 404, "download_link_has_expired")
 		return
 	}
 	project, version := s.workspace.versionOfJob(j.ID)
@@ -756,7 +662,7 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 	base, stopTimeout := context.WithTimeoutCause(context.Background(), sendTimeout, errors.New("Oops! That upload ran past 30 minutes and gave up."))
 	ctx, cancel := context.WithCancelCause(base)
 	t := &Transfer{ID: newSendID(), Job: j.ID, Printer: p.Printer, Name: p.Name, Kind: p.Kind, Start: start, Filename: filename, State: TransferUploading,
-		Total: st.Size(), Started: time.Now().UTC(), sent: &atomic.Int64{}, cancel: cancel}
+		Total: f.Size(), Started: time.Now().UTC(), sent: &atomic.Int64{}, cancel: cancel}
 	t.Project, t.Version = project, version
 	j.send = t
 	view := *t
@@ -766,8 +672,8 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 	m.mu.Unlock()
 	m.history.record(view)
 	m.hub.changed()
-	audit(map[string]any{"event": "send_accepted", "job_id": j.ID, "printer": p.Printer, "kind": p.Kind, "client": client, "start_print": start, "bytes": st.Size()})
-	options := bambuOptions{bedLeveling: body.BedLeveling == nil && p.Kind != "elegoolink" && p.Kind != "flashforge" || body.BedLeveling != nil && *body.BedLeveling, flowCali: body.FlowCali, timelapse: body.Timelapse, vibrationCali: body.VibrationCali == nil || *body.VibrationCali, amsMapping: amsMapping, amsMapping2: amsMapping2}
+	audit(map[string]any{"event": "send_accepted", "job_id": j.ID, "printer": p.Printer, "kind": p.Kind, "client": client, "start_print": start, "bytes": f.Size()})
+	options := bambuOptions{bedLeveling: body.BedLeveling == nil && caps.bedLeveling || body.BedLeveling != nil && *body.BedLeveling, flowCali: body.FlowCali, timelapse: body.Timelapse, vibrationCali: body.VibrationCali == nil || *body.VibrationCali, amsMapping: amsMapping, amsMapping2: amsMapping2}
 	options.flashforgeIFS = body.FlashforgeIFS
 	options.ifsSlots = body.IFSSlots
 	for _, t := range amsMapping {
@@ -788,10 +694,13 @@ const sendTimeout = 30 * time.Minute
 const sendStall = 30 * time.Second
 
 type upload struct {
-	printer        *PrinterConfig
-	secret         string
-	filename       string
-	file           *os.File
+	printer  *PrinterConfig
+	secret   string
+	filename string
+	file     interface {
+		io.ReadSeeker
+		io.ReaderAt
+	}
 	size           int64
 	start          bool
 	progress       *atomic.Int64
@@ -809,6 +718,14 @@ func (u *upload) placed() string {
 	return "Uploaded " + u.filename + " to " + u.printer.Name
 }
 
+func (u *upload) done() string {
+	text := "Uploaded " + u.filename + " to " + u.printer.Name
+	if u.start {
+		text += " and started printing"
+	}
+	return text + "."
+}
+
 type bambuOptions struct {
 	flashforgeIFS                                           *bool
 	ifsSlots                                                map[int]int
@@ -817,7 +734,7 @@ type bambuOptions struct {
 	amsMapping2                                             []bambuTrayAddress
 }
 
-func (s *Server) runSend(ctx context.Context, stopTimeout context.CancelFunc, j *Job, t *Transfer, p *PrinterConfig, f *os.File, client string, options bambuOptions, resend bool) {
+func (s *Server) runSend(ctx context.Context, stopTimeout context.CancelFunc, j *Job, t *Transfer, p *PrinterConfig, f storedFile, client string, options bambuOptions, resend bool) {
 	defer f.Close()
 	m := s.sends
 	began := time.Now()
@@ -840,20 +757,7 @@ func (s *Server) runSend(ctx context.Context, stopTimeout context.CancelFunc, j 
 		}
 	}
 	if err == nil {
-		switch p.Kind {
-		case "bambu-lan":
-			message, err = sendBambu(ctx, u)
-		case "duet":
-			message, err = sendDuet(ctx, u)
-		case "flashforge":
-			message, err = sendFlashforge(ctx, u)
-		case "creality":
-			message, err = sendCreality(ctx, u)
-		case "elegoolink":
-			message, err = sendElegoo(ctx, u)
-		default:
-			message, err = sendHTTP(ctx, u)
-		}
+		message, err = p.driver().send(ctx, u)
 	}
 	cancelled := false
 	if err != nil {

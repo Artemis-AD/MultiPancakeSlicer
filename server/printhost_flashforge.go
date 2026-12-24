@@ -24,6 +24,35 @@ type flashforgeConsole struct {
 	stop func() bool
 }
 
+type flashforgeDriver struct{ baseDriver }
+
+func (flashforgeDriver) capabilities() printerCapabilities {
+	return printerCapabilities{label: "Flashforge (LAN)", hostType: "flashforge", output: "gcode", accessCode: true, ifs: true}
+}
+
+func (flashforgeDriver) importProfile(edit *connectionEdit, config map[string]string) {
+	importHost(edit)
+	edit.Serial, edit.AccessCode = strings.ToUpper(strings.TrimSpace(config["flashforge_serial_number"])), strings.TrimSpace(config["printhost_apikey"])
+}
+
+func (flashforgeDriver) address(edit *connectionEdit, sp *storedPrinter) (*url.URL, error) {
+	sp.Host, sp.Serial = edit.Host, edit.Serial
+	return hostAddress(edit.Host, "8899"), nil
+}
+
+func (flashforgeDriver) validate(p *PrinterConfig, _ string) error {
+	if err := validateHost(p); err != nil {
+		return err
+	}
+	if p.Serial != "" && !bambuSerial.MatchString(p.Serial) {
+		return errors.New("Pop in your printer's serial number here.")
+	}
+	if p.URL != "" || p.TLS != "" {
+		return errors.New("Flashforge printers want the Host IP field instead of a URL.")
+	}
+	return nil
+}
+
 func flashforgeTarget(ctx context.Context, p *PrinterConfig, port string) (string, error) {
 	target, err := p.hosts.resolve(ctx, &url.URL{Scheme: "tcp", Host: net.JoinHostPort(p.Host, port)})
 	if err != nil {
@@ -101,7 +130,7 @@ func flashforgeFilename(name string) string {
 
 func flashforgeAPI(p *PrinterConfig, secret string) bool { return p.Serial != "" && secret != "" }
 
-func sendFlashforge(ctx context.Context, u *upload) (string, error) {
+func (flashforgeDriver) send(ctx context.Context, u *upload) (string, error) {
 	name := flashforgeFilename(u.filename)
 	if flashforgeAPI(u.printer, u.secret) {
 		return sendFlashforgeAPI(ctx, u, name)
@@ -154,21 +183,30 @@ func flashforgeReply(resp *http.Response) error {
 
 func flashforgeBody(resp *http.Response) ([]byte, error) {
 	var reply struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
+		Code    *replyCode     `json:"code"`
+		Message string         `json:"message"`
+		Detail  map[string]any `json:"detail"`
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, fmt.Errorf("The printer returned HTTP %d.", resp.StatusCode)
 	}
-	if json.Unmarshal(raw, &reply) != nil {
+	if decodeLoose(raw, &reply) != nil {
 		return nil, errors.New("Unreadable response from the printer.")
 	}
-	if reply.Code != 0 {
+	accepted := reply.Detail != nil || strings.EqualFold(reply.Message, "success")
+	if reply.Code != nil {
+		accepted = *reply.Code == 0
+	}
+	if !accepted {
 		if strings.Contains(strings.ToLower(reply.Message), "access code") {
 			return nil, &connError{"access_code", "Check code rejected — verify serial and check code in Connection settings."}
 		}
-		return nil, fmt.Errorf("The printer rejected that request: %s", cmpOr(reply.Message, fmt.Sprintf("code %d", reply.Code)))
+		reason := "it didn't confirm it"
+		if reply.Code != nil {
+			reason = fmt.Sprintf("code %d", *reply.Code)
+		}
+		return nil, fmt.Errorf("The printer rejected that request: %s", cmpOr(reply.Message, reason))
 	}
 	return raw, nil
 }
@@ -187,23 +225,19 @@ func flashforgeKey(m map[string]any, key string) any {
 }
 
 func flashforgeInt(v any) (int, bool) {
-	switch v := v.(type) {
-	case float64:
-		return int(v), true
-	case bool:
-		return map[bool]int{true: 1}[v], true
-	case string:
-		n, err := strconv.Atoi(strings.TrimSpace(v))
-		return n, err == nil
+	text, _ := scalarText(v)
+	if n, ok := looseInt(text); ok {
+		return int(n), true
 	}
-	return 0, false
+	b, err := strconv.ParseBool(strings.ToLower(text))
+	return boolInt(b), err == nil
 }
 
 func flashforgeSlots(raw []byte) []flashforgeSlot {
 	var reply struct {
 		Detail map[string]any `json:"detail"`
 	}
-	if json.Unmarshal(raw, &reply) != nil || reply.Detail == nil {
+	if decodeLoose(raw, &reply) != nil || reply.Detail == nil {
 		return nil
 	}
 	station, _ := flashforgeKey(reply.Detail, "matlStationInfo").(map[string]any)
@@ -451,30 +485,18 @@ func statusFlashforge(c *flashforgeConsole) (PrinterStatus, error) {
 	return st, nil
 }
 
-func pollFlashforge(ctx context.Context, p *PrinterConfig, publish func(PrinterStatus), poke chan struct{}) error {
-	for {
-		rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		c, err := flashforgeDial(rctx, p)
-		var st PrinterStatus
-		if err == nil {
-			st, err = statusFlashforge(c)
-			c.close()
-		}
-		cancel()
+func (flashforgeDriver) status(ctx context.Context, mon *monitor, _ string) error {
+	return mon.poll(ctx, 15*time.Second, func(ctx context.Context) (PrinterStatus, error) {
+		c, err := flashforgeDial(ctx, mon.cfg)
 		if err != nil {
-			return err
+			return PrinterStatus{}, err
 		}
-		publish(st)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-poke:
-		case <-time.After(pollInterval):
-		}
-	}
+		defer c.close()
+		return statusFlashforge(c)
+	})
 }
 
-func testFlashforge(ctx context.Context, p *PrinterConfig, secret string) PrinterTest {
+func (flashforgeDriver) test(ctx context.Context, p *PrinterConfig, secret string) PrinterTest {
 	c, err := flashforgeDial(ctx, p)
 	if err != nil {
 		return hostFailure(err)
@@ -511,12 +533,12 @@ func testFlashforge(ctx context.Context, p *PrinterConfig, secret string) Printe
 	return PrinterTest{OK: true, Stage: "ok", Message: "Connected to " + cmpOr(model, "the Flashforge printer"), Model: model}
 }
 
-func controlFlashforge(ctx context.Context, p *PrinterConfig, action string) error {
+func (flashforgeDriver) control(ctx context.Context, _ *Server, p *PrinterConfig, _, action string) (*commandResult, error) {
 	c, err := flashforgeDial(ctx, p)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer c.close()
 	_, err = c.command(map[string]string{"pause": "M25", "resume": "M24", "stop": "M26"}[action], 15*time.Second)
-	return err
+	return nil, err
 }

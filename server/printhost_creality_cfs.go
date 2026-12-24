@@ -13,16 +13,16 @@ import (
 )
 
 type crealityCFSBox struct {
-	ID        crealityInt `json:"id"`
-	State     crealityInt `json:"state"`
-	Type      crealityInt `json:"type"`
+	ID        int `json:"id"`
+	State     int `json:"state"`
+	Type      int `json:"type"`
 	Materials []struct {
-		ID     crealityInt `json:"id"`
-		State  crealityInt `json:"state"`
-		Vendor string      `json:"vendor"`
-		Name   string      `json:"name"`
-		Type   string      `json:"type"`
-		Color  string      `json:"color"`
+		ID     *int   `json:"id"`
+		State  int    `json:"state"`
+		Vendor string `json:"vendor"`
+		Name   string `json:"name"`
+		Type   string `json:"type"`
+		Color  string `json:"color"`
 	} `json:"materials"`
 }
 
@@ -54,7 +54,7 @@ func (c crealityCFS) loadedSlots() []crealityCFSSlot {
 			continue
 		}
 		for _, material := range box.Materials {
-			if material.State <= 0 || material.ID < 0 || material.ID >= 4 {
+			if material.State <= 0 || material.ID == nil || *material.ID < 0 || *material.ID >= 4 {
 				continue
 			}
 			colour := strings.TrimPrefix(strings.TrimSpace(material.Color), "#")
@@ -66,7 +66,7 @@ func (c crealityCFS) loadedSlots() []crealityCFSSlot {
 			} else {
 				colour = ""
 			}
-			slots = append(slots, crealityCFSSlot{int(box.ID), int(material.ID) + 1, strings.TrimSpace(material.Vendor),
+			slots = append(slots, crealityCFSSlot{box.ID, *material.ID + 1, strings.TrimSpace(material.Vendor),
 				strings.TrimSpace(material.Name), strings.TrimSpace(material.Type), colour})
 		}
 	}
@@ -100,7 +100,7 @@ func readCrealityCFS(ctx context.Context, p *PrinterConfig) ([]crealityCFSSlot, 
 		var report struct {
 			CFS *crealityCFS `json:"boxsInfo"`
 		}
-		if bambuDecode(raw, &report) == nil && report.CFS != nil && report.CFS.Boxes != nil {
+		if decodeLoose(raw, &report) == nil && report.CFS != nil && report.CFS.Boxes != nil {
 			return report.CFS.loadedSlots(), nil
 		}
 	}
@@ -108,7 +108,7 @@ func readCrealityCFS(ctx context.Context, p *PrinterConfig) ([]crealityCFSSlot, 
 
 func (s *Server) crealityFilaments(w http.ResponseWriter, r *http.Request) {
 	p := s.sends.printer(r.PathValue("printer"))
-	if p == nil || p.Kind != "creality" {
+	if p == nil || !p.capabilities().cfs {
 		fail(w, 404, "printer_doesnt_have_network")
 		return
 	}

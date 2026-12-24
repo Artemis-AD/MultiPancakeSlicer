@@ -582,8 +582,8 @@ func cliSlice(verb string, args []string) error {
 		if *printerProfile == "" {
 			spec.Printer = &ProfileRef{Name: connection}
 		}
-		if conn.Kind == "bambu-lan" && spec.Output == "" {
-			spec.Output = "gcode.3mf"
+		if output := kindCapabilities(conn.Kind).output; output == "gcode.3mf" && spec.Output == "" {
+			spec.Output = output
 		}
 	}
 	if *local {

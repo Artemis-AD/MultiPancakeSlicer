@@ -188,6 +188,7 @@ html.orca-parity, :where(.orca-parity) body, :where(.orca-parity) #root { margin
 :where(.orca-parity) .notifications { container-type: inline-size; }
 @media (min-width: 900px) {
   :where(.orca-parity) .canvas-area[data-viewport=prepare] .notifications { top: var(--cv-band); bottom: auto; right: var(--cv-inset); left: auto; margin-inline: 0; }
+  :where(.orca-parity) .canvas-area[data-viewport=prepare]:has(.plate-choice) .notifications { top: calc(var(--cv-band) + var(--h-control) + var(--s-3)); }
 }
 @container (max-width: 359px) {
   :where(.orca-parity) .notification.done > .notif-title, :where(.orca-parity) .notification.done > .notif-body { flex: 1 1 100%; }
@@ -265,8 +266,8 @@ html.orca-parity, :where(.orca-parity) body, :where(.orca-parity) #root { margin
 :where(.orca-parity) .ol-sinking:disabled { cursor: default; opacity: 1; }
 :where(.orca-parity) .ol-menu { position: fixed; z-index: 200; min-width: 170px; }
 
-:where(.orca-parity) .plate-choice { position: absolute; left: 16px; top: 110px; display: flex; gap: 6px; max-width: calc(100% - 32px); overflow-x: auto; z-index: 5; }
-:where(.orca-parity) .plate-choice.in-preview { left: 340px; top: 12px; }
+:where(.orca-parity) .plate-choice { --plates-left: calc(var(--cv-inset) + clamp(260px, 34cqw, 340px) + var(--s-3)); position: absolute; left: var(--plates-left); top: var(--cv-band); display: flex; gap: 6px; max-width: calc(100% - var(--plates-left) - var(--cv-inset)); overflow-x: auto; z-index: 5; }
+:where(.orca-parity) .plate-choice.in-preview { left: 340px; top: 12px; max-width: calc(100% - 32px); }
 :where(.orca-parity) .plate-choice button { min-height: var(--h-control); padding: 0 var(--s-4); border: 1px solid var(--border-control); border-radius: var(--control-radius); background: var(--control-bg); color: var(--ink); font: var(--t-body); white-space: normal; cursor: pointer; }
 :where(.orca-parity) .plate-choice button:hover:not(:disabled) { background: var(--hover); }
 :where(.orca-parity) .plate-choice button[aria-pressed="true"] { background: var(--segment-active); }

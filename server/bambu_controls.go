@@ -105,22 +105,7 @@ func (c *BambuControls) command(in bambuControlRequest) (map[string]any, error) 
 	return nil, errors.New("Unknown printer control.")
 }
 
-func (s *Server) deviceControl(w http.ResponseWriter, r *http.Request) {
-	p := s.sends.printer(r.PathValue("printer"))
-	if p == nil || p.Kind == "bambu-connect" {
-		fail(w, 404, "printer_doesnt_have_active")
-		return
-	}
-	var in bambuControlRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&in); err != nil {
-		fail(w, 400, "expected_printer_control_name")
-		return
-	}
-	status, ok := s.sends.hub.current(p.Printer)
-	if !ok || !status.Online {
-		fail(w, 409, "hang_second_waiting_live")
-		return
-	}
+func bambuDeviceCommand(status PrinterStatus, in bambuControlRequest) (string, map[string]any, error) {
 	command, err := status.Controls.command(in)
 	scope := "print"
 	if in.Value != nil {
@@ -158,6 +143,26 @@ func (s *Server) deviceControl(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	return scope, command, err
+}
+
+func (s *Server) deviceControl(w http.ResponseWriter, r *http.Request) {
+	p := s.sends.printer(r.PathValue("printer"))
+	if p == nil || p.capabilities().external {
+		fail(w, 404, "printer_doesnt_have_active")
+		return
+	}
+	var in bambuControlRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&in); err != nil {
+		fail(w, 400, "expected_printer_control_name")
+		return
+	}
+	status, ok := s.sends.hub.current(p.Printer)
+	if !ok || !status.Online {
+		fail(w, 409, "hang_second_waiting_live")
+		return
+	}
+	_, _, err := bambuDeviceCommand(status, in)
 	if err != nil {
 		fail(w, 422, "bambu_controls_unprocessable", err.Error())
 		return
@@ -174,14 +179,12 @@ func (s *Server) deviceControl(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), controlWait)
 	defer cancel()
-	if p.Kind == "bambu-lan" {
-		result := s.runBambuCommand(ctx, p, secret, bambuCommand{scope: scope, body: command, codes: "control", what: "the " + in.Control + " change",
-			judge: shownBy(in.shownBy)})
+	result, err := p.driver().controlDevice(ctx, s, p, secret, in, status)
+	if result != nil {
 		audit(map[string]any{"event": "printer_device_control", "printer": p.Printer, "control": in.Control, "fan": in.Fan, "value": *in.Value, "client": s.clientIP(r), "state": result.State, "error": result.Error})
 		writeJSON(w, result.status(), result)
 		return
 	}
-	err = controlHostDevice(ctx, p, secret, in, status)
 	audit(map[string]any{"event": "printer_device_control", "printer": p.Printer, "control": in.Control, "fan": in.Fan, "value": *in.Value, "client": s.clientIP(r), "error": fmt.Sprint(err)})
 	if err != nil {
 		fail(w, 502, "bambu_controls_upstream", redact(err.Error(), secret))

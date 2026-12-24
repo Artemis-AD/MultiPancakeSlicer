@@ -133,7 +133,7 @@ async function sealCurrent(signature: string): Promise<{ id: string; revision: n
 }
 let sealing: { signature: string; done: ReturnType<typeof sealCurrent> } | null = null;
 const finishedJob = (job: JobView = getState().job) =>
-  job.state === 'done' && job.id && !job.stale && !job.calib && job.plateSignature && job.plateSignature === plateSignature(getState()) ? job : null;
+  job.state === 'done' && job.id && !job.stale && !job.calib && job.plateSignature ? job : null;
 async function attachSlice(job: JobView | null) {
   if (!job?.id || !job.plateSignature || state.viewing) return;
   const seal = sealing?.signature === job.plateSignature ? await sealing.done.catch(() => null) : null;

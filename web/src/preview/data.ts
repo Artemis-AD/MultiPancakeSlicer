@@ -1,5 +1,5 @@
 import { timeInteraction } from '../interaction-metrics';
-import { MoveType, ROLE_COUNT, readStatistics, type Header, type LayerRec, type MoveChunk, type States, type StreamMeta } from './format';
+import { MoveType, ROLE_COUNT, putStates, readStatistics, type Header, type LayerRec, type MoveChunk, type States, type StreamMeta } from './format';
 import { updateCachedRanges } from './colors';
 import type { WorkerIn, WorkerOut } from './loader.worker';
 
@@ -67,6 +67,8 @@ export class PreviewData {
   }
 
   onHeader(h: Header, states: States, total: number) {
+    const restarted = !!this.header;
+    if (restarted) Object.assign(this, new PreviewData(), { sourceUrl: this.sourceUrl, meta: this.meta });
     this.header = h;
     this.states = states;
     this.n = h.moveCount;
@@ -91,6 +93,7 @@ export class PreviewData {
     this.state = new Uint32Array(n);
     this.gcode = new Uint32Array(n);
     this.layer = new Uint32Array(n);
+    if (restarted) updateCachedRanges(this);
   }
 
   onChunk(c: MoveChunk, layers: LayerRec[], lod: Uint32Array, lodBlocks: Uint32Array) {
@@ -251,7 +254,15 @@ export function loadMoves(src: WorkerIn, on: LoadHandlers, colours?: string[]): 
     return { data: d, cancel() {} };
   }
   let active = true;
-  const cancel = () => { active = false; worker.terminate(); };
+  const wake = (e: Event) => { if (e.type === 'online' || !document.hidden) worker.postMessage({ kind: 'wake' }); };
+  const cancel = () => {
+    active = false;
+    window.removeEventListener('online', wake);
+    document.removeEventListener('visibilitychange', wake);
+    worker.terminate();
+  };
+  window.addEventListener('online', wake);
+  document.addEventListener('visibilitychange', wake);
   const fail = (message: string) => {
     if (!active) return;
     d.error = message;
@@ -270,6 +281,7 @@ export function loadMoves(src: WorkerIn, on: LoadHandlers, colours?: string[]): 
         on.header(d);
       } else if (m.kind === 'chunk') {
         const t0 = performance.now();
+        if (m.states) putStates(d.states!, m.states, m.statesAt);
         d.onChunk(m.chunk, m.layers, m.lod, m.lodBlocks);
         d.bytes = m.bytes;
         on.chunk(d, m.chunk.start, m.chunk.count);

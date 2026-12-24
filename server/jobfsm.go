@@ -356,7 +356,7 @@ func (m *JobManager) restoreJobs() error {
 			} else if j.Request.Arrange || j.Request.WipeTower || overlayOutput(j.Request.Output) {
 				path = j.OutputPath("json")
 			}
-			if _, err := os.Stat(path); err != nil {
+			if _, err := storedSize(path); err != nil {
 				j.setState(StateStale, "persisted output is unavailable")
 			}
 		}

@@ -70,7 +70,7 @@ func (s *Server) catalogRoutes(mux *http.ServeMux) {
 		etag := `"` + s.catalog.Version + `"`
 		w.Header().Set("ETag", etag)
 		w.Header().Set("Cache-Control", catalogCache)
-		if match := r.Header.Get("If-None-Match"); match == etag {
+		if etagMatches(r, etag) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}

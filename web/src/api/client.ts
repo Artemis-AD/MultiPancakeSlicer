@@ -4,6 +4,7 @@ import { accessNotice, bootstrapAccessToken, failureCode, mutation, responseErro
 import { attachFiles, postJob, type SliceInput } from './blobs';
 import { readHealth } from './health';
 import { followJobStream, type JobStreamEvent } from './job-stream';
+import { backoffDelay, OUTAGE_MS, unreachable, whenReachable } from './reconnect';
 import type { Config, JobRequest, JobStatus, ProgressEvent } from './types';
 import { DEMO, NO_ENGINE } from '../demo/config';
 
@@ -59,30 +60,34 @@ const realApi: Api = {
   status(id) {
     let pending = statusRequests.get(id);
     if (!pending) {
-      pending = fetch(appUrl(`/api/jobs/${id}?request=0`)).then((r) => json<JobStatus>(r)).finally(() => statusRequests.delete(id));
+      pending = fetch(appUrl(`/api/jobs/${id}?request=0`), { signal: AbortSignal.timeout(15_000) }).then((r) => json<JobStatus>(r)).finally(() => statusRequests.delete(id));
       statusRequests.set(id, pending);
     }
     return pending;
   },
   events(id, on) {
     let finished = false, disposed = false, checking = false, resulted = false, last = -1;
-    let reason: string | undefined, reasonCode: string | undefined, stop = () => {}, retry: ReturnType<typeof setTimeout> | undefined;
-    const close = () => { finished = true; stop(); clearTimeout(retry); };
+    let reason: string | undefined, reasonCode: string | undefined, stop = () => {}, cancelRetry = () => {}, attempt = 0, lostAt = 0;
+    const close = () => { finished = true; stop(); cancelRetry(); };
     const finish = async (reconnect = false) => {
       if (finished || checking) return;
       checking = true;
       try {
         const s = await realApi.status(id);
         if (disposed) return;
+        attempt = lostAt = 0;
         if (s.state === 'queued' || s.state === 'running') {
-          retry = setTimeout(reconnect ? follow : () => void finish(), 1000);
+          cancelRetry = whenReachable(1000, reconnect ? follow : () => void finish());
           return;
         }
         close();
         if (s.state === 'done') on.done(s);
         else on.error(s.error ?? `job ${s.state}`, s.error_code ?? (s.state === 'canceled' ? 'job_canceled' : 'slice_failed'));
       } catch (e) {
-        if (!disposed) {
+        if (disposed) return;
+        lostAt ||= Date.now();
+        if (unreachable(e) && Date.now() - lostAt < OUTAGE_MS) cancelRetry = whenReachable(backoffDelay(attempt++), () => void finish(reconnect));
+        else {
           close();
           on.error(reason ?? String(e), reasonCode ?? failureCode(e));
         }
@@ -129,7 +134,7 @@ const realApi: Api = {
           void finish();
       }
     };
-    const follow = () => { if (!finished && !disposed) stop = followJobStream(id, last, receive, () => void finish(true)); };
+    const follow = () => { if (!finished && !disposed) stop = followJobStream(id, last, receive, () => void finish(true), !!on.log); };
     follow();
     return () => {
       disposed = true;

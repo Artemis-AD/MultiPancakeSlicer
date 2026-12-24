@@ -56,7 +56,7 @@ func nativeOutputHashes(raw []byte) (hashes map[string]bool, failed int) {
 }
 
 func nativeWaveResults(path string) []map[string]any {
-	f, err := os.Open(path)
+	f, err := openStored(path)
 	if err != nil {
 		return nil
 	}
@@ -376,14 +376,14 @@ func ductGrazedObjects(raw json.RawMessage, j *Job) (failures []map[string]any, 
 
 func gcodeSettings(path string, keys ...string) map[string]string {
 	out := map[string]string{}
-	f, err := os.Open(path)
+	f, err := openStored(path)
 	if err != nil {
 		return out
 	}
 	defer f.Close()
 	const tail = 4 << 20
-	if st, err := f.Stat(); err == nil && st.Size() > tail {
-		f.Seek(st.Size()-tail, 0)
+	if f.Size() > tail {
+		f.Seek(f.Size()-tail, 0)
 	}
 	b, _ := io.ReadAll(f)
 	want := map[string]bool{}
@@ -401,11 +401,12 @@ func gcodeSettings(path string, keys ...string) map[string]string {
 
 func (j *Job) morphClearance(c Config) clearanceVerdict {
 	j.clearanceOnce.Do(func() {
-		gcode := j.OutputPath("gcode")
-		if _, err := os.Stat(gcode); err != nil {
+		gcode, done, err := plainPath(j.OutputPath("gcode"), filepath.Join(j.Dir, "tmp"))
+		if err != nil {
 			j.log("server", "clearance verification found no G-code")
 			return
 		}
+		defer done()
 		ctx, cancel := context.WithTimeout(context.Background(), verifierTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, c.Tool, "--verify-gcode", gcode, "--profiles", filepath.Join(c.Resources, "profiles"))
