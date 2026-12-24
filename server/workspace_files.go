@@ -238,8 +238,7 @@ func (st *workspaceStore) remember(d *workspaceData, index []byte) {
 	}
 }
 
-func (st *workspaceStore) split(d *workspaceData, legacy []byte, stamp, backup string) error {
-	st.cached, st.index, st.views = nil, nil, nil
+func (st *workspaceStore) moveAside(stamp string) error {
 	for _, kind := range []string{projectFiles, draftFiles} {
 		dir := filepath.Join(st.root, kind)
 		if entries, err := os.ReadDir(dir); errors.Is(err, os.ErrNotExist) || err == nil && len(entries) == 0 {
@@ -252,6 +251,14 @@ func (st *workspaceStore) split(d *workspaceData, legacy []byte, stamp, backup s
 			return err
 		}
 		log.Printf("workspace: %s already held files %s does not know; kept as %s", kind, workspaceFile, aside)
+	}
+	return nil
+}
+
+func (st *workspaceStore) split(d *workspaceData, legacy []byte, stamp, backup string) error {
+	st.cached, st.index, st.views = nil, nil, nil
+	if err := st.moveAside(stamp); err != nil {
+		return errors.Join(err, os.Remove(backup))
 	}
 	err := st.writeRecords(d, sortedKeys(d.Projects), sortedKeys(d.Drafts), "", nil)
 	if err == nil {
