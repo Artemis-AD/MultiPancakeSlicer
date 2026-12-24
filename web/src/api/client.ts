@@ -156,8 +156,11 @@ export interface SurfaceArtifactManifest {
   wave_modes?: string[];
 }
 export let toolArtifactManifest: SurfaceArtifactManifest | undefined;
-export function applyHealth(health: { artifact_manifest?: SurfaceArtifactManifest }) {
+let accessTokens = false;
+export const serverUsesAccessTokens = () => accessTokens;
+export function applyHealth(health: { artifact_manifest?: SurfaceArtifactManifest; access_required?: boolean; access_tokens?: boolean }) {
   toolArtifactManifest = health.artifact_manifest;
+  accessTokens = health.access_tokens === true || health.access_required === true;
 }
 const validatedSurface = (feature: 'curved_tops' | 'nonplanar_wave') => (toolArtifactManifest?.preview_ready ?? toolArtifactManifest?.validated) === true
   && /^[a-f0-9]{64}$/i.test(toolArtifactManifest?.binary_sha256 ?? '')
