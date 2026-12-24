@@ -43,7 +43,9 @@ export async function openWire(url: URL, wire: Wire): Promise<{ body: ReadableSt
     if (received && r.status === 416 && Number(range?.[2]) === received) return false;
     if (!r.ok || !r.body) throw new Error(`${r.status} ${r.statusText} for ${url.pathname}`);
     const tag = r.headers.get('etag');
-    if (received && (!tag || tag !== etag || r.status === 206 && Number(range?.[1]) !== received)) {
+    const length = Number(r.headers.get('content-length') ?? 0);
+    const other = tag ? tag !== etag : r.status === 206 || etag !== null || !encoded && !!total && !!length && length !== total;
+    if (received && (other || r.status === 206 && Number(range?.[1]) !== received)) {
       wire.changed = true;
       r.body.cancel().catch(() => {});
       throw new Error('toolpaths changed while loading');
@@ -51,7 +53,7 @@ export async function openWire(url: URL, wire: Wire): Promise<{ body: ReadableSt
     etag = tag;
     encoded = !!r.headers.get('content-encoding');
     skip = r.status === 206 ? 0 : received;
-    total = r.status === 206 ? Number(range![2]) : encoded ? 0 : Number(r.headers.get('content-length') ?? 0);
+    total = r.status === 206 ? Number(range![2]) : encoded ? 0 : length;
     reader = r.body.getReader();
     return true;
   };

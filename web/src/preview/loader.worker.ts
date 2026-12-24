@@ -47,17 +47,28 @@ async function open(src: WorkerIn, wire: Wire): Promise<{ stream: ReadableStream
   }
   const reader = body.getReader();
   const first = await reader.read();
-  const head = first.value ?? new Uint8Array();
+  let head = first.value ?? new Uint8Array(), ended = first.done;
+  while (!ended && head.length < 2) {
+    const next = await reader.read();
+    ended = next.done;
+    if (next.value) {
+      const joined = new Uint8Array(head.length + next.value.length);
+      joined.set(head);
+      joined.set(next.value, head.length);
+      head = joined;
+    }
+  }
   const rest = new ReadableStream<Uint8Array>({
     start(c) {
       if (head.length) c.enqueue(head);
-      if (first.done) c.close();
+      if (ended) c.close();
     },
     async pull(c) {
       const { value, done } = await reader.read();
       if (done) c.close();
       else c.enqueue(value);
     },
+    cancel(reason) { return reader.cancel(reason); },
   });
   if (head[0] === 0x1f && head[1] === 0x8b) {
     if (typeof DecompressionStream === 'undefined')
@@ -381,10 +392,7 @@ async function run(src: WorkerIn, wire: Wire) {
       stage = 'end';
     }
     if (stage === 'end') break;
-    if (eof) {
-      if (stage === 'moves' || stage === 'header' || stage === 'states') throw new Error(`truncated move stream (${stage})`);
-      break;
-    }
+    if (eof) throw new Error(`truncated move stream (${stage})`);
   }
   const matches = fileLayers.length === layers.length &&
     fileLayers.every((l, i) => l.id === layers[i].id && l.first === layers[i].first);
