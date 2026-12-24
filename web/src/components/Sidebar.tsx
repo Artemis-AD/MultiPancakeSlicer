@@ -10,7 +10,7 @@ import { railWidthNow } from '../sidebar';
 import { SidebarSkeleton } from './SidebarSkeleton';
 import { toggleSidebar } from '../sidebar';
 import { SettingsSkeleton } from './SettingsSkeleton';
-import { feedOf, unitsOf } from '../printers/feeds';
+import { feedOf, nozzleFor, unitsOf } from '../printers/feeds';
 import { slotName, tileGroups } from './slot-tiles';
 import { inkOn } from './SlotChip';
 import { EMPTY_SLOT_COLOUR, slotColour } from '../profiles/filament-colour';
@@ -20,7 +20,7 @@ import { effectiveMode, getState, printerPreset, setState, toast, useStore, type
 import { profileInfo, recordOf, selectionValues } from '../profiles/view';
 import type { PrinterRecord } from '../profiles/records';
 import { valueAt } from '../multinozzle/config';
-import { printerShortName } from '../profiles/Pickers';
+import { libraryCached, printerShortName } from '../profiles/Pickers';
 import { filamentSlots as capacity } from '../profiles/machines';
 import { addFilament, FilamentMenu, PlateTypeField, removeSlot } from '../profiles/SetupRows';
 import { PresetCombo, requestPreset } from './PresetCombo';
@@ -40,6 +40,7 @@ import { urlProject } from '../flow/routes';
 import { noticeOf, projectSlots } from '../flow/project-slots';
 import { ProjectNoticeRow } from './ProjectNotice';
 import { RecordProblem } from '../profiles/RecordProblem';
+import { messageDialog } from './Ask';
 const SettingsTab = preloadable(() => import('./SettingsTab').then(m => ({default: m.SettingsTab})));
 
 function RailSection({title, summary, meta, actions, className = '', children}: {title: string; summary?: ReactNode; meta?: ReactNode; actions?: ReactNode; className?: string; children: ReactNode}) {
@@ -98,6 +99,18 @@ function ProjectSlotsChoice() {
 
 function SlotRows() {
   const printer = useStore(printerRecord), slots = (printer?.slots ?? []).map((slot) => slot.filament);
+  const cfs = useStore(s => {
+    const status = s.printerConnections.status[s.printer];
+    return s.printerConnections.live && status?.online === true && status.cfs_connected === true;
+  });
+  const [syncing, setSyncing] = useState(false);
+  const syncCFS = async () => {
+    if (!printer || syncing) return;
+    setSyncing(true);
+    try { await (await import('../printers/creality-cfs')).syncCrealityFilaments(printer.id); }
+    catch (error) { await messageDialog('Sync from CFS', error instanceof Error ? error.message : String(error)); }
+    finally { setSyncing(false); }
+  };
   const mixes = useStore(slotMixes), physical = Math.max(1, slots.length), total = physical + Object.keys(mixes).length;
   const [chosen, choose] = useState(0), at = Math.min(chosen, total - 1), mix = at >= physical ? mixes[at] : undefined;
   const connected = useStore(s => s.printerConnections.connections.some(c => c.printer === s.printer && c.kind === 'bambu-lan'));
@@ -155,6 +168,7 @@ function SlotRows() {
   const r = reportOf(at), note = mix ? null : noteOf(at), loaded = loadedColour(at), held = awaiting && !mix && (bootSlots ? bootSlots[at]?.report : true);
   const report = mix ? '' : r ? reportText(r).replace(/^Printer: /, '').replace(/^empty\b/, 'Empty') : 'Empty';
   return <div ref={group} className="rail-slots" role="group" aria-label="Slots" style={kept ? { minHeight: kept } : undefined} data-kept={kept ? '' : undefined}><ProjectSlotsChoice/>
+    {cfs && <div className="rail-edit-row"><button type="button" className="btn" style={{ gridColumn: '1 / -1', justifySelf: 'start' }} disabled={syncing} onClick={() => void syncCFS()}>{syncing ? 'Reading CFS…' : 'Sync from CFS'}</button></div>}
     <div className="rail-tiles" data-live={live ? '' : undefined} onKeyDown={move}>
       {groups.map((g, k) => <div key={k} className="rail-tile-group">
         {lanes && <span className="rail-tile-lane">{g.label || '\u00a0'}</span>}
@@ -192,12 +206,11 @@ function SlotMenu() {
   const connected = useStore(s => s.printerConnections.connections.some(c => c.printer === s.printer && c.kind === 'bambu-lan'));
   const max = capacity(machine), units = feed && record ? unitsOf(feed, record) : [];
   const attach = (next: { nozzle: number }[]) => record && feed && void import('../printers/device-slots').then(({ setUnits }) => setUnits(record.id, next, feed.unit)).catch((e: Error) => toast('sidebar_failed', { detail: e.message }));
-  const nozzleFor = () => feed?.external === 'perNozzle' ? [...Array((feed.nozzles ?? ['']).length).keys()].sort((a, b) => units.filter(u => u.nozzle === a).length - units.filter(u => u.nozzle === b).length)[0] : 0;
   const items: MenuEntry[] = !feed ? [
     ...(max > 1 && slots < max ? [{label: 'Add slot', action: addFilament}] : []),
     ...(slots > 1 ? [{label: `Remove slot ${slots}`, action: () => removeSlot(slots - 1)}] : []),
   ] : connected ? [] : [
-    ...(units.length < feed.maxUnits ? [{label: `Attach ${feed.unit} (${feed.slots} slots)`, action: () => attach([...units, {nozzle: nozzleFor()}])}] : []),
+    ...(units.length < feed.maxUnits ? [{label: `Attach ${feed.unit} (${feed.slots} slots)`, action: () => attach([...units, {nozzle: nozzleFor(feed, units)}])}] : []),
     ...(units.length > 0 ? [{label: units.length > 1 ? `Detach ${feed.unit} ${units.length}` : `Detach ${feed.unit}`, action: () => attach(units.slice(0, -1))}] : []),
   ];
   return <FilamentMenu extra={items}/>;
@@ -221,11 +234,12 @@ function SliceSummary() {
 export function Sidebar() {
   const ready = useStore(hasPrinter), process = useStore(s => s.process), processName = useStore(s => presetName('process', s.process));
   const loading = useStore(s => !s.api || s.profileLibraryLoad.state === 'loading');
+  const cached = useStore(libraryCached);
   const opening = useMachine(project, (p) => p.value === 'blank' || p.value === 'opening') && !!urlProject();
   const aside = useRef<HTMLElement>(null);
   useEffect(() => {
     const el = aside.current;
-    if (!el) return;
+    if (!el || cached) return;
     let timer = 0;
     const save = () => { clearTimeout(timer); timer = window.setTimeout(() => { if (el.querySelectorAll(':scope > section.rail-section').length > 1) rememberRailLayout(el, railWidthNow()); }, 500); };
     const sizes = new ResizeObserver(save);
@@ -233,16 +247,16 @@ export function Sidebar() {
     const sections = new MutationObserver(watch);
     sections.observe(el, { childList: true }); watch();
     return () => { clearTimeout(timer); sizes.disconnect(); sections.disconnect(); };
-  }, [ready, loading, opening]);
+  }, [ready, loading, opening, cached]);
   if ((!ready && loading) || opening) return <SidebarSkeleton/>;
-  return <aside ref={aside} className="sidebar scroll-fade">
+  return <aside ref={aside} className="sidebar scroll-fade" inert={cached} aria-busy={cached || undefined} data-library={cached ? 'cached' : undefined}>
     <ProfileLibraryNotice/>
     <PrinterSection/>
     {ready && <>
       <RailSection title="Print settings" summary={processName} className="process-section" meta={<ChangesMark type="process"/>} actions={<><ViewChoices/><RailAction glyph="settings" label="Edit print settings" disabled={!process} onClick={() => edit('process', process)}/><PresetActions type="process"/></>}>
         <div className="rail-row rail-row-wide"><PresetCombo type="process"/></div>
         <AutoInputs/>
-        <div className="process-panel"><Suspense fallback={<SettingsSkeleton/>}><SettingsTab type="process" compact hidePreset/></Suspense></div>
+        <div className="process-panel">{cached ? <SettingsSkeleton/> : <Suspense fallback={<SettingsSkeleton/>}><SettingsTab type="process" compact hidePreset/></Suspense>}</div>
       </RailSection>
       <SliceSummary/>
     </>}

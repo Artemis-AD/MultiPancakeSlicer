@@ -16,8 +16,6 @@ set(nonplanar_sources
     Nonplanar/BeadModel.hpp
     Nonplanar/Calibration.cpp
     Nonplanar/Calibration.hpp
-    Nonplanar/ClearanceTerms.cpp
-    Nonplanar/ClearanceTerms.hpp
     Nonplanar/ConformalBottom.cpp
     Nonplanar/ConformalBottom.hpp
     Nonplanar/ConformalIroning.cpp
@@ -47,16 +45,16 @@ set(nonplanar_sources
     Nonplanar/CurvedTopsSurface.hpp
     Nonplanar/DeformSlice.cpp
     Nonplanar/DeformSlice.hpp
-    Nonplanar/FieldObjective.cpp
-    Nonplanar/FieldObjective.hpp
     Nonplanar/FieldOrder.cpp
     Nonplanar/FieldOrder.hpp
-    Nonplanar/FieldTerm.cpp
-    Nonplanar/FieldTerm.hpp
+    Nonplanar/FieldProfile.cpp
+    Nonplanar/FieldProfile.hpp
     Nonplanar/FirmwareTime.cpp
     Nonplanar/FirmwareTime.hpp
     Nonplanar/FlowMod.cpp
     Nonplanar/FlowMod.hpp
+    Nonplanar/GrainField.cpp
+    Nonplanar/GrainField.hpp
     Nonplanar/HeadBoxLabel.hpp
     Nonplanar/HeadEnvelope.cpp
     Nonplanar/HeadEnvelope.hpp
@@ -71,6 +69,8 @@ set(nonplanar_sources
     Nonplanar/LayerSources.hpp
     Nonplanar/LeanVase.cpp
     Nonplanar/LeanVase.hpp
+    Nonplanar/LoopPile.cpp
+    Nonplanar/LoopPile.hpp
     Nonplanar/MaterialRules.cpp
     Nonplanar/MaterialRules.hpp
     Nonplanar/Multiplanar.cpp
@@ -83,8 +83,7 @@ set(nonplanar_sources
     Nonplanar/NativePrint.hpp
     Nonplanar/NpField.cpp
     Nonplanar/NpField.hpp
-    Nonplanar/OneShotField.cpp
-    Nonplanar/OneShotField.hpp
+    Nonplanar/OneShotState.hpp
     Nonplanar/OrientationField.cpp
     Nonplanar/OrientationField.hpp
     Nonplanar/PatchPreview.cpp
@@ -122,8 +121,6 @@ set(nonplanar_sources
     Nonplanar/StageCache.hpp
     Nonplanar/StrengthRoads.cpp
     Nonplanar/StrengthRoads.hpp
-    Nonplanar/StrengthTerm.cpp
-    Nonplanar/StrengthTerm.hpp
     Nonplanar/SubLayerWalls.cpp
     Nonplanar/SubLayerWalls.hpp
     Nonplanar/SurfaceClip.cpp
@@ -135,6 +132,8 @@ set(nonplanar_sources
     Nonplanar/Validate.cpp
     Nonplanar/Wave.cpp
     Nonplanar/Wave.hpp
+    Nonplanar/WaveVase.cpp
+    Nonplanar/WaveVase.hpp
 )
 
 set(nonplanar_utility_sources
@@ -144,6 +143,27 @@ set(nonplanar_utility_sources
     Nonplanar/Research.hpp
     Nonplanar/Sha256.cpp
     Nonplanar/Sha256.hpp
+)
+
+set(nonplanar_research_sources
+    Nonplanar/ClearanceTerms.cpp
+    Nonplanar/ClearanceTerms.hpp
+    Nonplanar/FieldObjective.cpp
+    Nonplanar/FieldObjective.hpp
+    Nonplanar/FieldTerm.cpp
+    Nonplanar/FieldTerm.hpp
+    Nonplanar/OneShotField.cpp
+    Nonplanar/OneShotField.hpp
+    Nonplanar/StrengthTerm.cpp
+    Nonplanar/StrengthTerm.hpp
+)
+
+set(nonplanar_research_utility_sources
     Nonplanar/StudentNet.cpp
     Nonplanar/StudentNet.hpp
 )
+
+if (PANCAKE_ENABLE_RESEARCH_OPTIMIZERS)
+    list(APPEND nonplanar_sources ${nonplanar_research_sources})
+    list(APPEND nonplanar_utility_sources ${nonplanar_research_utility_sources})
+endif ()

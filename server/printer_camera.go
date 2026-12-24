@@ -93,7 +93,7 @@ func (h *cameraHub) subscribe(p *PrinterConfig, camera cameraSource) (<-chan cam
 					f.cancel()
 				}
 			}
-			err := runCamera(ctx, p, camera, emit)
+			err := p.driver().stream(ctx, p, camera, emit)
 			if ctx.Err() == nil {
 				log.Printf("printer %s: camera %s stopped: %v", p.Printer, camera.ID, err)
 			}
@@ -141,7 +141,7 @@ func (s *Server) printerCameras(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	cameras, err := cameraSources(ctx, p)
+	cameras, err := p.driver().cameras(ctx, p)
 	if err != nil {
 		fail(w, 502, "couldnt_read_camera_settings")
 		return
@@ -155,7 +155,7 @@ func (s *Server) printerCamera(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	sources, err := cameraSources(ctx, p)
+	sources, err := p.driver().cameras(ctx, p)
 	cancel()
 	if err != nil {
 		fail(w, 502, "couldnt_read_camera_settings")
@@ -236,114 +236,26 @@ func (s *Server) printerCamera(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func cameraSources(ctx context.Context, p *PrinterConfig) ([]cameraSource, error) {
-	out := []cameraSource{}
-	add := func(name, format, upstream string) {
-		id := strconv.Itoa(len(out))
-		out = append(out, cameraSource{ID: id, Name: name, Format: format, URL: "/api/printer-connections/" + url.PathEscape(p.Printer) + "/camera/" + id, upstream: upstream})
-	}
-	if p.Kind == "bambu-lan" {
-		format := "mjpeg"
-		model := strings.ToUpper(p.model)
-		if model == "" && len(p.Serial) >= 3 {
-			model = strings.ToUpper(bambuModel("", p.Serial[:3]))
-		}
-		switch {
-		case strings.Contains(model, "A1"), strings.Contains(model, "P1"):
-		case strings.Contains(model, "X1"), strings.Contains(model, "H2"), strings.Contains(model, "P2"):
-			format = "mp4"
-		default:
-			return out, nil
-		}
-		add("Chamber camera", format, "")
-		return out, nil
-	}
-	if p.Kind != "moonraker" && p.Kind != "octoprint" {
-		return out, nil
-	}
-	secret, err := p.secret()
-	if err != nil {
-		return nil, err
-	}
-	h, base, err := httpSession(ctx, p, secret)
-	if err != nil {
-		return nil, err
-	}
-	addHTTP := func(name, typed string) {
-		u, err := url.Parse(typed)
-		if err != nil || typed == "" {
-			return
-		}
-		u = base.ResolveReference(u)
-		if u.Scheme != "http" && u.Scheme != "https" || u.User != nil || u.Fragment != "" {
-			return
-		}
-		if _, err = p.hosts.resolve(ctx, u); err != nil {
-			return
-		}
-		add(name, "mjpeg", u.String())
-	}
-	if p.Kind == "moonraker" {
-		var response struct {
-			Result struct {
-				Webcams []struct {
-					Name     string `json:"name"`
-					Enabled  bool   `json:"enabled"`
-					Stream   string `json:"stream_url"`
-					Snapshot string `json:"snapshot_url"`
-					Service  string `json:"service"`
-				} `json:"webcams"`
-			} `json:"result"`
-		}
-		_, err = h.call(ctx, "GET", base.JoinPath("server/webcams/list").String(), nil, &response)
-		if err != nil {
-			return nil, err
-		}
-		for _, cam := range response.Result.Webcams {
-			if cam.Enabled {
-				stream := cam.Stream
-				if strings.Contains(strings.ToLower(cam.Service), "webrtc") || strings.Contains(stream, "webrtc") {
-					stream = cam.Snapshot
-				}
-				addHTTP(cam.Name, stream)
-			}
-		}
-	} else {
-		var response struct {
-			Webcam struct {
-				Stream   string `json:"streamUrl"`
-				Snapshot string `json:"snapshotUrl"`
-			} `json:"webcam"`
-		}
-		_, err = h.call(ctx, "GET", base.JoinPath("api/settings").String(), nil, &response)
-		if err != nil {
-			return nil, err
-		}
-		addHTTP("Webcam", cmpOr(response.Webcam.Stream, response.Webcam.Snapshot))
-	}
-	return out, nil
+type cameraList []cameraSource
+
+func (l *cameraList) add(p *PrinterConfig, name, format, upstream string) {
+	id := strconv.Itoa(len(*l))
+	*l = append(*l, cameraSource{ID: id, Name: name, Format: format, URL: "/api/printer-connections/" + url.PathEscape(p.Printer) + "/camera/" + id, upstream: upstream})
 }
-func runCamera(ctx context.Context, p *PrinterConfig, camera cameraSource, emit func([]byte, bool)) error {
-	if p.Kind == "bambu-lan" {
-		secret, err := p.secret()
-		if err != nil {
-			return err
-		}
-		if camera.Format == "mp4" {
-			return rtspCamera(ctx, p, secret, emit)
-		}
-		return jpegCamera(ctx, p, secret, emit)
+
+func (l *cameraList) addHTTP(ctx context.Context, p *PrinterConfig, base *url.URL, name, typed string) {
+	u, err := url.Parse(typed)
+	if err != nil || typed == "" {
+		return
 	}
-	err := httpCamera(ctx, p, camera.upstream, emit)
-	var uerr *url.Error
-	if errors.As(err, &uerr) {
-		u, perr := url.Parse(uerr.URL)
-		if perr != nil {
-			u = &url.URL{}
-		}
-		uerr.URL = (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
+	u = base.ResolveReference(u)
+	if u.Scheme != "http" && u.Scheme != "https" || u.User != nil || u.Fragment != "" {
+		return
 	}
-	return err
+	if _, err = p.hosts.resolve(ctx, u); err != nil {
+		return
+	}
+	l.add(p, name, "mjpeg", u.String())
 }
 
 const cameraRTSPPort = 322

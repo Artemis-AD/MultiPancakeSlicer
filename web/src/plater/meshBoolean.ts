@@ -1,6 +1,6 @@
 import { beginBusy } from '../state/busy';
 import * as THREE from 'three';
-import { getState, markStale, setState, toast, type PlateObject, type Volume } from '../state/store';
+import { getState, setState, toast, type PlateObject, type Volume } from '../state/store';
 import { undoable } from '../state/history';
 import { bakeStl, instanceMatrix, volumeGeometry } from './geometry';
 import { meshJob } from './meshOps';
@@ -47,7 +47,7 @@ export async function meshBoolean(objectId: number, op: BooleanOp, a: PartKey, b
       next = { ...live, volumes: live.volumes!.map((x) => (x.id === src ? result : x)) };
     }
     if (remove) next = { ...next, volumes: next.volumes?.filter((x) => x.id !== tool) };
-    undoable('Mesh Boolean', () => setState((st) => ({ objects: st.objects.map((x) => (x.id === objectId ? next : x)), job: markStale(st.job) })));
+    undoable('Mesh Boolean', () => setState((st) => ({ objects: st.objects.map((x) => (x.id === objectId ? next : x)) })));
     if (record.best_effort) toast('mesh_boolean_finished_best', { value: (record.preflight_reasons as string[] | undefined)?.length ? ` (${(record.preflight_reasons as string[]).join(', ')})` : '' });
   } catch (e) {
     toast('meshboolean_failed', { warning: BOOLEAN_WARNING, detail: e instanceof Error ? e.message : String(e) });

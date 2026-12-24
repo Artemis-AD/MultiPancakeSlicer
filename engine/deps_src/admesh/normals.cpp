@@ -31,6 +31,10 @@
 
 #include "stl.h"
 
+#include <functional>
+#include <tbb/blocked_range.h>
+#include <tbb/parallel_reduce.h>
+
 static void reverse_facet(stl_file *stl, int facet_num)
 {
 	++ stl->stats.facets_reversed;
@@ -66,7 +70,7 @@ static void reverse_facet(stl_file *stl, int facet_num)
 }
 
 // Returns true if the normal was flipped.
-static bool check_normal_vector(stl_file *stl, int facet_num, int normal_fix_flag)
+static bool check_normal_vector(stl_file *stl, int facet_num, int normal_fix_flag, int &normals_fixed)
 {
 	stl_facet *facet = &stl->facet_start[facet_num];
 
@@ -89,7 +93,7 @@ static bool check_normal_vector(stl_file *stl, int facet_num, int normal_fix_fla
 		// The normal is not within tolerance, but direction is OK.
 		if (normal_fix_flag) {
 	  		facet->normal = normal;
-	  		++ stl->stats.normals_fixed;
+	  		++ normals_fixed;
 		}
 		return false;
 	}
@@ -100,13 +104,13 @@ static bool check_normal_vector(stl_file *stl, int facet_num, int normal_fix_fla
 		// The normal is not within tolerance and backwards.
 		if (normal_fix_flag) {
 	  		facet->normal = normal;
-	  		++ stl->stats.normals_fixed;
+	  		++ normals_fixed;
 		}
 		return true;
 	}
 	if (normal_fix_flag) {
 		facet->normal = normal;
-		++ stl->stats.normals_fixed;
+		++ normals_fixed;
 	}
 	// Status is unknown.
 	return false;
@@ -140,7 +144,7 @@ void stl_fix_normal_directions(stl_file *stl)
   	// If normal vector is not within tolerance and backwards:
     // Arbitrarily starts at face 0.  If this one is wrong, we're screwed. Thankfully, the chances
     // of it being wrong randomly are low if most of the triangles are right:
-  	if (check_normal_vector(stl, 0, 0)) {
+  	if (check_normal_vector(stl, 0, 0, stl->stats.normals_fixed)) {
     	reverse_facet(stl, 0);
       	reversed_ids.emplace_back(0);
   	}
@@ -206,7 +210,7 @@ void stl_fix_normal_directions(stl_file *stl)
       			if (norm_sw[i] == 0) {
         			// This is the first facet of the next part.
         			facet_num = i;
-        			if (check_normal_vector(stl, i, 0)) {
+        			if (check_normal_vector(stl, i, 0, stl->stats.normals_fixed)) {
             			reverse_facet(stl, i);
             			reversed_ids.emplace_back(i);
         			}
@@ -223,8 +227,12 @@ void stl_fix_normal_directions(stl_file *stl)
 
 void stl_fix_normal_values(stl_file *stl)
 {
-	for (uint32_t i = 0; i < stl->stats.number_of_facets; ++ i)
-    	check_normal_vector(stl, i, 1);
+	stl->stats.normals_fixed += tbb::parallel_reduce(tbb::blocked_range<uint32_t>(0, stl->stats.number_of_facets, 4096), 0,
+		[stl](const tbb::blocked_range<uint32_t> &range, int normals_fixed) {
+			for (uint32_t i = range.begin(); i < range.end(); ++ i)
+				check_normal_vector(stl, i, 1, normals_fixed);
+			return normals_fixed;
+		}, std::plus<int>());
 }
 
 void stl_reverse_all_facets(stl_file *stl)

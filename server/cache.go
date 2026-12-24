@@ -1,20 +1,23 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -133,19 +136,25 @@ func (c *cachedResponse) serve(w http.ResponseWriter, r *http.Request, name, con
 }
 
 const catalogCache = "public, max-age=300, must-revalidate"
+const jobOutputCache = "private, max-age=31536000, immutable"
+
+func etagMatches(r *http.Request, etag string) bool {
+	for _, tag := range strings.Split(r.Header.Get("If-None-Match"), ",") {
+		if tag = strings.TrimSpace(tag); tag == "*" || strings.TrimPrefix(tag, "W/") == strings.TrimPrefix(etag, "W/") {
+			return true
+		}
+	}
+	return false
+}
 
 func serveStream(w http.ResponseWriter, r *http.Request, f *os.File, st os.FileInfo, policy string) {
 	w.Header().Set("Vary", "Accept-Encoding")
 	w.Header().Set("Cache-Control", policy)
 	etag := fmt.Sprintf(`W/"%x-%x"`, st.ModTime().UnixNano(), st.Size())
 	w.Header().Set("ETag", etag)
-	if header := r.Header.Get("If-None-Match"); header != "" {
-		for _, tag := range strings.Split(header, ",") {
-			if strings.TrimSpace(tag) == "*" || strings.TrimPrefix(strings.TrimSpace(tag), "W/") == strings.TrimPrefix(etag, "W/") {
-				w.WriteHeader(http.StatusNotModified)
-				return
-			}
-		}
+	if etagMatches(r, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
 	}
 	if !acceptsGzip(r) {
 		http.ServeContent(w, r, st.Name(), st.ModTime(), f)
@@ -161,8 +170,52 @@ func serveStream(w http.ResponseWriter, r *http.Request, f *os.File, st os.FileI
 	io.Copy(z, f)
 }
 
-func serveGzipped(w http.ResponseWriter, r *http.Request, path string, st os.FileInfo, suffix, etag string, encode func(src io.Reader, dst io.Writer, flush func() error) error) {
+func serveGzipped(w http.ResponseWriter, r *http.Request, path string, st storedInfo, suffix, etag string, encode encodeFunc) {
 	tag := fmt.Sprintf(etag, st.ModTime().UnixNano(), st.Size())
+	h := w.Header()
+	h.Set("Cache-Control", jobOutputCache)
+	h.Set("ETag", tag)
+	h.Set("Vary", "Accept-Encoding")
+	if etagMatches(r, tag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	s, err := openSidecar(path, path+suffix, st, gzipped(encode))
+	if err != nil {
+		failUncached(w, "couldnt_compress_output_file", err.Error())
+		return
+	}
+	defer s.release()
+	if acceptsGzip(r) && r.Method != http.MethodHead && !s.finished() {
+		h.Set("Content-Encoding", "gzip")
+		s.follow(w, r)
+		return
+	}
+	body, err := s.whole(r.Context())
+	if err != nil {
+		failUncached(w, "couldnt_compress_output_file", err.Error())
+		return
+	}
+	if acceptsGzip(r) {
+		h.Set("Content-Encoding", "gzip")
+		h.Set("Content-Length", fmt.Sprint(body.Size()))
+		if r.Method != http.MethodHead {
+			copyOrAbort(w, body)
+		}
+		return
+	}
+	z, err := gzip.NewReader(body)
+	if err != nil {
+		failUncached(w, "couldnt_open_output_file")
+		return
+	}
+	if r.Method != http.MethodHead {
+		copyOrAbort(w, z)
+	}
+}
+
+func servePacked(w http.ResponseWriter, r *http.Request, f *packedFile) {
+	tag := fmt.Sprintf(`W/"%x-%x"`, f.ModTime().UnixNano(), f.Size())
 	h := w.Header()
 	h.Set("Cache-Control", "private, max-age=31536000, immutable")
 	h.Set("ETag", tag)
@@ -171,43 +224,77 @@ func serveGzipped(w http.ResponseWriter, r *http.Request, path string, st os.Fil
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	cached := path + suffix
-	if c, err := os.Stat(cached); err != nil || c.ModTime().Before(st.ModTime()) {
-		streamed, err := writeGzipped(w, r, path, cached, encode)
-		if streamed {
-			if err != nil {
+	switch {
+	case acceptsBrotli(r):
+		h.Set("Content-Encoding", "br")
+		h.Set("Content-Length", fmt.Sprint(f.wire))
+		if r.Method != http.MethodHead {
+			copyOrAbort(w, io.NewSectionReader(f.f, 0, f.wire))
+		}
+	case acceptsGzip(r):
+		h.Set("Content-Encoding", "gzip")
+		if r.Method != http.MethodHead {
+			if err := gzipBlocks(w, f); err != nil {
 				panic(http.ErrAbortHandler)
 			}
-			return
 		}
-		if err != nil {
-			failUncached(w, "couldnt_compress_output_file", err.Error())
-			return
-		}
-	}
-	f, err := os.Open(cached)
-	if err != nil {
-		failUncached(w, "couldnt_open_output_file")
-		return
-	}
-	defer f.Close()
-	if acceptsGzip(r) {
-		c, _ := f.Stat()
-		h.Set("Content-Encoding", "gzip")
-		h.Set("Content-Length", fmt.Sprint(c.Size()))
+	default:
+		h.Set("Content-Length", fmt.Sprint(f.Size()))
 		if r.Method != http.MethodHead {
 			copyOrAbort(w, f)
 		}
-		return
 	}
-	z, err := gzip.NewReader(f)
-	if err != nil {
-		failUncached(w, "couldnt_open_output_file")
-		return
+}
+
+type gzipBlock struct {
+	raw []byte
+	out bytes.Buffer
+	z   *flate.Writer
+}
+
+func gzipBlocks(w io.Writer, src io.Reader) error {
+	blocks := make([]gzipBlock, min(runtime.GOMAXPROCS(0), packWorkers))
+	sum, size := uint32(0), uint32(0)
+	if _, err := io.WriteString(w, "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"); err != nil {
+		return err
 	}
-	if r.Method != http.MethodHead {
-		copyOrAbort(w, z)
+	var readErr error
+	for readErr == nil {
+		var running sync.WaitGroup
+		n := 0
+		for ; n < len(blocks) && readErr == nil; n++ {
+			b := &blocks[n]
+			if b.raw == nil {
+				b.raw = make([]byte, 512<<10)
+				b.z, _ = flate.NewWriter(io.Discard, flate.DefaultCompression)
+			}
+			var k int
+			k, readErr = io.ReadFull(src, b.raw[:cap(b.raw)])
+			b.raw = b.raw[:k]
+			sum = crc32.Update(sum, crc32.IEEETable, b.raw)
+			size += uint32(k)
+			running.Add(1)
+			go func() {
+				defer running.Done()
+				b.out.Reset()
+				b.z.Reset(&b.out)
+				b.z.Write(b.raw)
+				b.z.Flush()
+			}()
+		}
+		running.Wait()
+		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+			return readErr
+		}
+		for i := range blocks[:n] {
+			if _, err := w.Write(blocks[i].out.Bytes()); err != nil {
+				return err
+			}
+		}
 	}
+	le := binary.LittleEndian
+	_, err := w.Write(le.AppendUint32(le.AppendUint32([]byte{3, 0}, sum), size))
+	return err
 }
 
 func copyOrAbort(w io.Writer, src io.Reader) {
@@ -221,52 +308,6 @@ func failUncached(w http.ResponseWriter, code string, args ...any) {
 		w.Header().Del(h)
 	}
 	fail(w, 500, code, args...)
-}
-
-func writeGzipped(w http.ResponseWriter, r *http.Request, path, cached string, encode func(io.Reader, io.Writer, func() error) error) (streamed bool, err error) {
-	in, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer in.Close()
-	tmp, err := os.CreateTemp(filepath.Dir(cached), filepath.Base(cached)+".*.tmp")
-	if err != nil {
-		return false, err
-	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-	file := bufio.NewWriterSize(tmp, 1<<20)
-	streamed = acceptsGzip(r) && r.Method != http.MethodHead
-	out := io.Writer(file)
-	if streamed {
-		w.Header().Set("Content-Encoding", "gzip")
-		out = io.MultiWriter(file, w)
-	}
-	z := gzip.NewWriter(out)
-	controller := http.NewResponseController(w)
-	flush := func() error {
-		if !streamed {
-			return nil
-		}
-		if err := z.Flush(); err != nil {
-			return err
-		}
-		return controller.Flush()
-	}
-	err = encode(in, z, flush)
-	if err == nil {
-		err = z.Close()
-	}
-	if err == nil {
-		err = file.Flush()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), cached)
-	}
-	return streamed, err
 }
 
 type staticEntry struct {
@@ -294,7 +335,7 @@ func (c *staticCache) serve(w http.ResponseWriter, r *http.Request, path string,
 	policy := "public, max-age=300, must-revalidate"
 	if filepath.Base(path) == "index.html" {
 		policy = "no-cache"
-	} else if hashedAsset.MatchString(filepath.Base(path)) {
+	} else if filepath.Base(filepath.Dir(path)) == "assets" && hashedAsset.MatchString(filepath.Base(path)) {
 		policy = "public, max-age=31536000, immutable"
 	}
 	contentType := mimeType(path)

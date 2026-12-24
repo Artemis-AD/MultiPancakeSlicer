@@ -67,7 +67,7 @@
 #include "Nonplanar/Validate.hpp"
 #include "Nonplanar/ConformalShells.hpp"
 #include "Nonplanar/DeformSlice.hpp"
-#include "Nonplanar/OneShotField.hpp"
+#include "Nonplanar/OneShotState.hpp"
 #include "Nonplanar/PatchTools.hpp"
 #include "LifecycleEvents.hpp"
 #include "ShortestPath.hpp"
@@ -82,7 +82,9 @@
 #include "Nonplanar/CurvedTopsAccess.hpp"
 #include "Nonplanar/CurvedTopsSchedule.hpp"
 #include "GCode/ClearanceVerifier.hpp"
+#include "GCode/SeamOcclusion.hpp"
 #include "Nonplanar/HeadEnvelope.hpp"
+#include "Nonplanar/LoopPile.hpp"
 #include "Nonplanar/Report.hpp"
 #include "GCode/WipeTower2.hpp"
 #include "GCode/WipeTowerEstimate.hpp"
@@ -111,6 +113,7 @@
 
 #include <tbb/blocked_range.h>
 #include <tbb/parallel_for.h>
+#include <tbb/task_arena.h>
 
 #include "nlohmann/json.hpp"
 
@@ -748,7 +751,7 @@ std::vector<size_t> Print::layers_sorted_for_object(float start, float end, std:
         object->get_certain_layers(start, end, layers_of_objects, boundingBox_for_objects);
     }
     std::sort(idx_of_object_sorted.begin(), idx_of_object_sorted.end(),
-              [boundingBox_for_objects](auto left, auto right) { return boundingBox_for_objects[left].area() > boundingBox_for_objects[right].area(); });
+              [&boundingBox_for_objects](auto left, auto right) { return boundingBox_for_objects[left].area() > boundingBox_for_objects[right].area(); });
 
     objects_instances_shift.clear();
     objects_instances_shift.reserve(m_objects.size());
@@ -914,7 +917,7 @@ StringObjectException Print::sequential_print_clearance_valid(const Print &print
                             { 0.0, 0.0, instance.model_instance->get_offset().z() }, instance.model_instance->get_rotation(), instance.model_instance->get_scaling_factor(), instance.model_instance->get_mirror()));
 
                 Polygon convex_hull_no_offset = convex_hull0, convex_hull;
-                auto tmp = offset(convex_hull_no_offset, obj_distance, jtRound, scale_(0.1));
+                auto tmp = offset(convex_hull_no_offset, obj_distance + float(scale_(Nonplanar::loop_pile_reach(*print_object))), jtRound, scale_(0.1));
                 if (!tmp.empty()) {
                     convex_hull = tmp.front();
                     convex_hull.translate(instance.shift - print_object->center_offset());
@@ -1646,7 +1649,7 @@ StringObjectException Print::check_multi_filament_valid(const Print& print)
     auto print_config = print.config();
     const std::string incompatible_temp_msg = L("Selected nozzle temperatures are incompatible. Each filament's nozzle temperature must fall within the recommended nozzle temperature range of the other filaments. Otherwise, nozzle clogging or printer damage may occur.");
     const std::string invalid_temp_range_msg = L("Invalid recommended nozzle temperature range. The lower bound must be lower than the upper bound.");
-    const std::string incompatible_temp_msg_preferences_enable = L("If you still want to print, you can enable the option in Preferences / Control / Slicing / Remove mixed temperature restriction.");
+    const std::string incompatible_temp_msg_preferences_enable = L("If you still want to print, turn on \"Allow mixed filament temperatures\" in Preferences.");
     if(print_config.print_sequence == PrintSequence::ByObject) {
         bool has_incompatible_object = false;
         bool enable_mix_printing = !print.need_check_multi_filaments_compatibility();
@@ -2973,6 +2976,29 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
 
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": total object counts %1% in current print, need to slice %2%")%m_objects.size()%need_slicing_objects.size();
     BOOST_LOG_TRIVIAL(info) << "Starting the slicing process." << log_memory_info();
+    const std::future<void> seam_occlusion = prepare_seam_occlusion(*this, [this]() { this->throw_if_canceled(); });
+    std::set<const ModelObject*> models;
+    for (const PrintObject *obj : m_objects)
+        models.insert(obj->model_object());
+    const bool independent_objects = m_objects.size() > 1 && models.size() == m_objects.size() && !m_pipeline_plugin_active;
+    const auto for_each_object = [this, independent_objects](const auto &step) {
+        if (!independent_objects) {
+            for (PrintObject *obj : m_objects)
+                step(obj);
+            return;
+        }
+        std::vector<std::exception_ptr> failures(m_objects.size());
+        tbb::parallel_for(size_t(0), m_objects.size(), [this, &step, &failures](size_t i) {
+            try {
+                tbb::this_task_arena::isolate([this, &step, i]() { step(m_objects[i]); });
+            } catch (...) {
+                failures[i] = std::current_exception();
+            }
+        }, tbb::simple_partitioner());
+        for (const std::exception_ptr &failure : failures)
+            if (failure)
+                std::rethrow_exception(failure);
+    };
     if (!use_cache) {
         auto hook_after = [this](PrintObject* obj, bool was_done, PrintObjectStep pstep, SlicingPipelineStepPlugin sstep) {
             if (m_pipeline_plugin_active && !was_done && obj->is_step_done(pstep))
@@ -2991,7 +3017,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                 if (obj->set_started(posSlice)) obj->set_done(posSlice);
             }
         }
-        for (PrintObject *obj : m_objects) {
+        for_each_object([&](PrintObject *obj) {
             if (need_slicing_objects.count(obj) != 0) {
                 const bool was_done = obj->is_step_done(posPerimeters);
                 obj->make_perimeters();
@@ -2999,7 +3025,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
             } else {
                 if (obj->set_started(posPerimeters)) obj->set_done(posPerimeters);
             }
-        }
+        });
         for (PrintObject *obj : m_objects) {
             if (need_slicing_objects.count(obj) != 0) {
                 const bool was_done = obj->is_step_done(posEstimateCurledExtrusions);
@@ -3011,7 +3037,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                     obj->set_done(posEstimateCurledExtrusions);
             }
         }
-        for (PrintObject *obj : m_objects) {
+        for_each_object([&](PrintObject *obj) {
             if (need_slicing_objects.count(obj) != 0) {
                 const bool prepare_was_done = obj->is_step_done(posPrepareInfill);
                 obj->prepare_infill();
@@ -3026,7 +3052,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                 if (obj->set_started(posInfill))
                     obj->set_done(posInfill);
             }
-        }
+        });
         for (PrintObject *obj : m_objects) {
             if (need_slicing_objects.count(obj) != 0) {
                 const bool was_done = obj->is_step_done(posIroning);
@@ -3133,7 +3159,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                     && m_objects[i]->is_step_done(posSupportMaterial))
                     run_pipeline_hook(SlicingPipelineStepPlugin::posSupportMaterial, m_objects[i]);
 
-        for (PrintObject* obj : m_objects) {
+        for_each_object([&](PrintObject *obj) {
             if (need_slicing_objects.count(obj) != 0) {
                 const bool was_done = obj->is_step_done(posDetectOverhangsForLift);
                 obj->detect_overhangs_for_lift();
@@ -3143,7 +3169,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                 if (obj->set_started(posDetectOverhangsForLift))
                     obj->set_done(posDetectOverhangsForLift);
             }
-        }
+        });
     }
     else {
         for (PrintObject *obj : m_objects) {
@@ -3447,7 +3473,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
             *time_cost_with_cache = *time_cost_with_cache + end_time - start_time;
         }
     }
-    for (PrintObject *obj : m_objects) {
+    for_each_object([&](PrintObject *obj) {
         if (((!use_cache)&&(need_slicing_objects.count(obj) != 0))
             || (use_cache &&(re_slicing_objects.count(obj) != 0))){
             const bool was_done = obj->is_step_done(posSimplifyPath);
@@ -3463,7 +3489,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
             if (obj->set_started(posSimplifySupportPath))
                 obj->set_done(posSimplifySupportPath);
         }
-    }
+    });
 
     bool has_adaptive_layer_height = false;
     for (PrintObject* obj : m_objects) {

@@ -41,7 +41,8 @@
 #include "Nonplanar/Slant.hpp"
 #include "Nonplanar/MultiplanarConfirm.hpp"
 #include "Nonplanar/NpField.hpp"
-#include "Nonplanar/OneShotField.hpp"
+#include "Nonplanar/FieldProfile.hpp"
+#include "Nonplanar/OneShotState.hpp"
 #include "Nonplanar/OrientationField.hpp"
 #include "MultiMaterialSegmentation.hpp"
 #include "ObjectID.hpp"
@@ -821,6 +822,8 @@ void PrintObject::slice()
     }
     if (Nonplanar::wave_enabled(*this))
         m_config.nonplanar_mode.value = NonplanarMode::Off;
+    if (!Nonplanar::OneShotBuilt && m_config.nonplanar_mode.value == NonplanarMode::OneShot)
+        throw Slic3r::SlicingError(Nonplanar::OneShotUnavailable);
     bool oneshot = !Nonplanar::wave_enabled(*this) && Nonplanar::oneshot_requested(*this);
     const int raft_before = m_config.raft_layers.value;
     if (m_oneshot && m_oneshot->plinth_applied) {
@@ -860,7 +863,7 @@ void PrintObject::slice()
         try {
             auto f = std::make_shared<const Nonplanar::NpField>(
                 Nonplanar::load_npfield_for(m_config.nonplanar_field_file.value, box, Nonplanar::plate_offset(*this)));
-            if (Nonplanar::in_plane_spread(*f) < Nonplanar::OneShotState::ZOnlySpread) {
+            if (Nonplanar::in_plane_spread(*f) < Nonplanar::PlanarFieldSpread) {
                 zonly_field                   = std::move(f);
                 m_field_zonly                 = true;
                 m_config.nonplanar_mode.value = NonplanarMode::Off;

@@ -112,6 +112,7 @@
 #include <iterator>
 #include <mutex>
 #include <new>
+#include <future>
 #include <optional>
 #include <tuple>
 #include <ostream>
@@ -130,6 +131,41 @@
 #include <windows.h>
 #else
 #include <unistd.h>
+#endif
+#ifdef __linux__
+#include <oneapi/tbb/scalable_allocator.h>
+
+static void *scalable_new(std::size_t size, std::size_t alignment = 0) noexcept
+{
+    const std::size_t bytes = std::max<std::size_t>(size, 1);
+    return alignment == 0 ? scalable_malloc(bytes) : scalable_aligned_malloc(bytes, alignment);
+}
+static void *checked_new(void *block)
+{
+    if (block == nullptr)
+        throw std::bad_alloc();
+    return block;
+}
+void *operator new(std::size_t size) { return checked_new(scalable_new(size)); }
+void *operator new[](std::size_t size) { return checked_new(scalable_new(size)); }
+void *operator new(std::size_t size, const std::nothrow_t &) noexcept { return scalable_new(size); }
+void *operator new[](std::size_t size, const std::nothrow_t &) noexcept { return scalable_new(size); }
+void *operator new(std::size_t size, std::align_val_t align) { return checked_new(scalable_new(size, std::size_t(align))); }
+void *operator new[](std::size_t size, std::align_val_t align) { return checked_new(scalable_new(size, std::size_t(align))); }
+void *operator new(std::size_t size, std::align_val_t align, const std::nothrow_t &) noexcept { return scalable_new(size, std::size_t(align)); }
+void *operator new[](std::size_t size, std::align_val_t align, const std::nothrow_t &) noexcept { return scalable_new(size, std::size_t(align)); }
+void operator delete(void *block) noexcept { scalable_free(block); }
+void operator delete[](void *block) noexcept { scalable_free(block); }
+void operator delete(void *block, std::size_t) noexcept { scalable_free(block); }
+void operator delete[](void *block, std::size_t) noexcept { scalable_free(block); }
+void operator delete(void *block, const std::nothrow_t &) noexcept { scalable_free(block); }
+void operator delete[](void *block, const std::nothrow_t &) noexcept { scalable_free(block); }
+void operator delete(void *block, std::align_val_t) noexcept { scalable_aligned_free(block); }
+void operator delete[](void *block, std::align_val_t) noexcept { scalable_aligned_free(block); }
+void operator delete(void *block, std::size_t, std::align_val_t) noexcept { scalable_aligned_free(block); }
+void operator delete[](void *block, std::size_t, std::align_val_t) noexcept { scalable_aligned_free(block); }
+void operator delete(void *block, std::align_val_t, const std::nothrow_t &) noexcept { scalable_aligned_free(block); }
+void operator delete[](void *block, std::align_val_t, const std::nothrow_t &) noexcept { scalable_aligned_free(block); }
 #endif
 
 using namespace Slic3r;
@@ -754,11 +790,13 @@ DynamicPrintConfig resolve(const Args &a, Preset::Type type, const std::string &
             preset_name = fs::path(name).stem().string();
         filament_id = key_values[BBL_JSON_KEY_FILAMENT_ID];
     } else if (type == Preset::TYPE_PRINTER) {
-        const auto [printer, variant] = catalog_variant(a.catalog, name);
+        const auto        loaded             = catalog_variant(a.catalog, name);
+        const auto &[printer, variant] = loaded.get();
         apply_record_values(config, printer.at("base"));
         apply_record_values(config, variant.at("values"));
     } else {
-        const nlohmann::json product = catalog_product(a.catalog, type == Preset::TYPE_PRINT ? "prints" : "filaments", name);
+        const auto            loaded  = catalog_product(a.catalog, type == Preset::TYPE_PRINT ? "prints" : "filaments", name);
+        const nlohmann::json &product = loaded.get();
         apply_record_values(config, product.at("base"));
         for (const nlohmann::json &tuning : product.at("tunings")) {
             const auto &fits = tuning.at("fits");
@@ -887,7 +925,7 @@ nlohmann::json catalog_printer(const Args &args)
 {
     if (fs::path(args.printer).extension() == ".json" && fs::is_regular_file(args.printer))
         return nlohmann::json::object();
-    return catalog_variant(args.catalog, args.printer).first;
+    return catalog_variant(args.catalog, args.printer).get().first;
 }
 std::string printer_model_value(const Args &args, const std::string &key)
 {
@@ -3073,7 +3111,8 @@ void cut_only(const Args &args, Model &model, DynamicPrintConfig &config)
         usage("--cut-only expects Z or X,Y,Z,NX,NY,NZ with a nonzero normal");
     ModelObject *object = model.objects.front();
     const Transform3d rotation(Eigen::Quaterniond::FromTwoVectors(Vec3d::UnitZ(), normal.normalized()));
-    const Transform3d cut_matrix = Geometry::translation_transform(point - object->instances.front()->get_offset()) * rotation;
+    const Vec3d origin = object->instances.front()->get_offset();
+    const Transform3d cut_matrix = Geometry::translation_transform(point - origin) * rotation;
     const bool upper = args.cut_keep != "lower", lower = args.cut_keep != "upper";
     const bool dovetail = args.cut_mode == "dovetail";
     const bool connectors = !args.cut_connectors.empty() && !nlohmann::json::parse(args.cut_connectors).empty();
@@ -3087,6 +3126,7 @@ void cut_only(const Args &args, Model &model, DynamicPrintConfig &config)
     const ModelObjectCutAttributes attributes = only_if(upper, ModelObjectCutAttribute::KeepUpper) |
                                                 only_if(lower, ModelObjectCutAttribute::KeepLower) |
                                                 ModelObjectCutAttribute::PlaceOnCutUpper |
+                                                ModelObjectCutAttribute::KeepPaint |
                                                 only_if(args.cut_place_lower, ModelObjectCutAttribute::PlaceOnCutLower) |
                                                 only_if(dowels > 0, ModelObjectCutAttribute::CreateDowels) |
                                                 only_if(!connectors && !dovetail, ModelObjectCutAttribute::InvalidateCutInfo);
@@ -3136,8 +3176,10 @@ void cut_only(const Args &args, Model &model, DynamicPrintConfig &config)
                     TriangleMesh mesh(volume->mesh());
                     MeshBoolean::self_union(mesh);
                     clean_dovetail_mesh(mesh);
+                    const auto painting = volume->save_painting();
                     volume->set_mesh(std::move(mesh));
                     volume->calculate_convex_hull();
+                    volume->restore_painting(painting);
                 }
             added->invalidate_bounding_box();
         }
@@ -3156,6 +3198,18 @@ void cut_only(const Args &args, Model &model, DynamicPrintConfig &config)
         std::cout << "cut_piece " << names[i] << " triangles " << mesh.facets_count() << " open_edges "
                   << its_num_open_edges(mesh.its) << " volume_mm3 " << mesh.volume() << "\n";
     }
+    const auto print_frames = [&] {
+        const auto precision = std::cout.precision(10);
+        for (size_t i = 0; i < result.objects.size(); ++i) {
+            const Transform3d frame = Geometry::translation_transform(origin) * result.objects[i]->instances.front()->get_matrix().inverse();
+            std::cout << "cut_frame " << names[i];
+            for (int row = 0; row < 3; ++row)
+                for (int column = 0; column < 4; ++column)
+                    std::cout << " " << frame(row, column);
+            std::cout << "\n";
+        }
+        std::cout.precision(precision);
+    };
     if (boost::algorithm::iends_with(args.output, ".3mf")) {
         double x = 0.;
         for (ModelObject *piece : result.objects) {
@@ -3174,9 +3228,11 @@ void cut_only(const Args &args, Model &model, DynamicPrintConfig &config)
         Args written = args;
         written.save_3mf = args.output;
         save_project(written, result, config, false, plates);
+        print_frames();
         std::cout << "cut_project " << args.output << "\n";
         return;
     }
+    print_frames();
     std::string stem = args.output;
     if (boost::algorithm::iends_with(stem, ".stl"))
         stem.resize(stem.size() - 4);
@@ -3478,7 +3534,19 @@ int main(int argc, char **argv)
         fs::create_directories(datadir);
         set_data_dir(datadir.string());
         set_temporary_dir(datadir.string());
-        Nonplanar::HeadLibrary::instance().reload();
+        std::future<void> heads = std::async(std::launch::async, []() { Nonplanar::HeadLibrary::instance().reload(); });
+        const auto is_preset_file = [](const std::string &name) { return fs::path(name).extension() == ".json" && fs::is_regular_file(name); };
+        if (args.detect_regions.empty() && args.explode_3mf.empty() && !args.text_fonts && args.mesh_operation.empty() &&
+            args.verify_gcode.empty() && args.flatten_catalog.empty()) {
+            if (!is_preset_file(args.printer))
+                catalog_variant(args.catalog, args.printer);
+            if (!is_preset_file(args.process))
+                catalog_product(args.catalog, "prints", args.process);
+            for (const std::string &filament : args.filaments)
+                if (!is_preset_file(filament))
+                    catalog_product(args.catalog, "filaments", filament);
+        } else
+            heads.get();
         if (!args.detect_regions.empty()) {
             PrintConfig printer_config;
             if (!args.printer.empty())
@@ -3585,6 +3653,8 @@ int main(int argc, char **argv)
         apply_filaments(args, config);
         Model model;
         const bool project_input = boost::algorithm::iequals(fs::path(args.model).extension().string(), ".3mf");
+        if (heads.valid() && (project_input || !args.plate.empty() || !args.project.empty() || !args.calib.empty()))
+            heads.get();
         if (args.plate_index && !project_input && args.plate.empty())
             throw std::runtime_error("--plate-index requires a saved .3mf project or a plate JSON");
         if (!args.edit.empty() && !project_input)
@@ -3695,6 +3765,8 @@ int main(int argc, char **argv)
             else if (args.plate_index > 1)
                 throw std::runtime_error("--plate-index does not name a plate in this plate JSON");
         }
+        if (heads.valid())
+            heads.get();
         if (!args.json.empty())
             record["model_context"]["presets"] = context_presets(config, project_settings);
         for (const auto &[key, value] : args.overrides) {
@@ -3830,7 +3902,8 @@ int main(int argc, char **argv)
 
         std::mutex progress_mutex;
         int last_percent = 0, export_percent = 0;
-        Print print;
+        Print *const print_until_exit = new Print;
+        Print &print = *print_until_exit;
         if (classic_params)
             print.set_calib_params(*classic_params);
         print.is_BBL_printer() = config.opt_string("printer_model").rfind("Bambu Lab", 0) == 0;
@@ -4020,9 +4093,14 @@ int main(int argc, char **argv)
         if (! args.json.empty() && !np_kind.empty())
             record["text_summary"]["nonplanar_other_kind_s"] = text_value(np_kind.begin()->second) + " " + np_kind.begin()->first;
         std::map<std::string, double> role_time;
-        for (const auto &m : result.moves)
-            role_time[m.type == EMoveType::Extrude ? ExtrusionEntity::role_to_string(m.extrusion_role) : std::string("Travel and other")] +=
-                m.time[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
+        std::array<double *, 257> role_slots{};
+        for (const auto &m : result.moves) {
+            const bool extrude = m.type == EMoveType::Extrude;
+            double *&slot = role_slots[extrude ? 1 + size_t(uint8_t(m.extrusion_role)) : 0];
+            if (slot == nullptr)
+                slot = &role_time[extrude ? ExtrusionEntity::role_to_string(m.extrusion_role) : std::string("Travel and other")];
+            *slot += m.time[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
+        }
         for (const auto &[role, t] : role_time)
             std::cout << "role_time_s " << t << " " << role << "\n";
         if (! args.json.empty() && !role_time.empty())
@@ -4034,22 +4112,23 @@ int main(int argc, char **argv)
                    << m.time[size_t(PrintEstimatedStatistics::ETimeMode::Normal)] << ' ' << int(result.state(m).nonplanar_patch_shell != 0xFF) << '\n';
         }
         std::map<std::string, double> feature_time;
+        std::array<std::array<double *, 261>, 2> feature_slots{};
+        static constexpr std::array<const char *, 5> move_kinds = { "retract", "move xyz", "move xy", "move z", "other" };
         for (size_t i = 0; i < result.moves.size(); ++i) {
             const auto &m  = result.moves[i];
             const bool  np = result.state(m).nonplanar_patch_shell != 0xFF;
-            std::string kind;
+            size_t kind;
             if (m.type == EMoveType::Extrude)
-                kind = ExtrusionEntity::role_to_string(m.extrusion_role);
+                kind = move_kinds.size() + size_t(uint8_t(m.extrusion_role));
             else {
                 const Vec3f d  = i > 0 ? Vec3f(m.position - result.moves[i - 1].position) : Vec3f::Zero();
                 const bool  xy = std::abs(d.x()) + std::abs(d.y()) > 1e-4f, z = std::abs(d.z()) > 1e-4f;
-                kind = m.type == EMoveType::Retract || m.type == EMoveType::Unretract ? "retract" :
-                       xy && z                                                       ? "move xyz" :
-                       xy                                                            ? "move xy" :
-                       z                                                             ? "move z" :
-                                                                                       "other";
+                kind = m.type == EMoveType::Retract || m.type == EMoveType::Unretract ? 0 : xy && z ? 1 : xy ? 2 : z ? 3 : 4;
             }
-            feature_time[(np ? "np " : "planar ") + kind] += m.time[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
+            double *&slot = feature_slots[np][kind];
+            if (slot == nullptr)
+                slot = &feature_time[(np ? "np " : "planar ") + (kind < move_kinds.size() ? std::string(move_kinds[kind]) : ExtrusionEntity::role_to_string(m.extrusion_role))];
+            *slot += m.time[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
         }
         for (const auto &[kind, t] : feature_time)
             std::cout << "feature_time_s " << t << " " << kind << "\n";
@@ -4156,8 +4235,11 @@ int main(int argc, char **argv)
             const ClearanceParams params = clearance_params(print.config(), print_clearance_mode(print), true);
             result.clearance_report   = verify_clearance(result, params, *make_tool_kinematics(print.config()));
         }
+        std::future<void> moves_written;
         if (!args.moves_out.empty() && args.moves_extended)
-            write_moves(args.moves_out, result, args.filaments, print_statistics_json(print, result), true);
+            moves_written = std::async(std::launch::async, [&args, &result = std::as_const(result), statistics = print_statistics_json(print, result)]() {
+                write_moves(args.moves_out, result, args.filaments, statistics, true);
+            });
         if (!args.tip_out.empty()) {
             const auto       kinematics = make_tool_kinematics(print.config());
             const bool       rotary     = kinematics->rotary_count() > 0;
@@ -4323,10 +4405,14 @@ int main(int argc, char **argv)
                                                 {"seconds", std::chrono::duration<double>(std::chrono::steady_clock::now() - t_floating).count()}};
             }
             slice_model_context(record, print, config, saved_instances);
+            if (moves_written.valid())
+                moves_written.get();
             record["status"] = "sliced";
             write_slice_json(args.json, record);
             progress("json", 100);
         }
+        if (moves_written.valid())
+            moves_written.get();
         if (! args.gcode_3mf.empty()) {
             progress("package", 0);
             write_gcode_3mf(args, model, print, config, result, source_plate.get());

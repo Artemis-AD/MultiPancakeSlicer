@@ -11,6 +11,10 @@
 #include "../libslic3r.h"
 #include <utility>
 #include <algorithm>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <tuple>
 #include <vector>
 
 namespace Slic3r { class Fill; }
@@ -42,7 +46,13 @@ private:
         Points shifts;
         std::vector<LayerFootprint> layers;
     };
+    struct Outline {
+        std::once_flag once;
+        Polygons polygons;
+    };
     std::vector<ObjectFootprint> m_objects;
+    mutable std::mutex m_outlines_mutex;
+    mutable std::map<std::tuple<size_t, size_t, size_t, coord_t>, std::shared_ptr<Outline>> m_outlines;
 };
 
 std::pair<SupportGeneratorLayersPtr, SupportGeneratorLayersPtr> generate_interface_layers(

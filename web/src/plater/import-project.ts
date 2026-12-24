@@ -3,16 +3,15 @@ import { currentPlate } from '../settings/common';
 import { plateLabel, plateSetup } from '../profiles/plate-setup';
 import type * as THREE from 'three';
 import type { PlateObject, State } from '../state/store';
-import { T3 } from '../three-runtime';
 import type { ProjectItem } from './threemf';
 import { archivePainting } from './paint';
-import { getState, markStale, newId, selectPrinter, setState, toast } from '../state/store';
+import { getState, newId, selectPrinter, setState, toast } from '../state/store';
 import { documentGeneration, undoable } from '../state/history';
 import { beginBusy } from '../state/busy';
 import { importing } from '../flow/import';
 import { importObjectsDialog } from '../components/Ask';
 import { newProject, printerBed } from '../actions';
-import { bakeStl, bedBounds, centred, instanceBox, loadProject, nextFreeSpot, outsideBed } from './geometry';
+import { bakeStl, bedBounds, instanceBox, loadProject, nextFreeSpot, outsideBed, partMatrix } from './geometry';
 import { listedPlates } from './plates';
 import { slotFilaments } from '../profiles/slots';
 import { OPTIONS } from '../options';
@@ -56,7 +55,7 @@ function objectsPatch(state: State, imported: ImportedPlate[], area: THREE.Vecto
   const last = active.objects.at(-1);
   return { objects: active.objects, projectPlates: plates.length > 1 || state.projectPlates.length ? plates : [],
     selected: last ? { object: last.id, instance: last.instances[0].id, allInstances: true } : null,
-    tab: 'prepare', job: markStale(state.job) };
+    tab: 'prepare' };
 }
 
 export async function importObjects(file: File, allowNew = false, sourceUrl?: string, canImport = () => true): Promise<number> {
@@ -79,12 +78,8 @@ export async function importObjects(file: File, allowNew = false, sourceUrl?: st
         const paint = item.paint ? archivePainting(item.paint) ?? undefined : undefined;
         if (item.part) {
           const parent = parents.get(item.part.parent)!;
-          const origin = parent.instances[0];
-          const [mesh, back] = centred(geometry);
-          geometry.dispose();
-          const matrix = new T3.Matrix4().makeTranslation(centre.x - origin.x, centre.y - origin.y, centre.z - (origin.z ?? 0)).multiply(back);
           (parent.volumes ??= []).push({ id: newId(), name: item.name, type: item.part.type, seamMode: item.part.seamMode,
-            geometry: mesh, matrix: matrix.elements, extruder: item.extruder, settings: {}, paint });
+            ...partMatrix(parent.instances[0], geometry, centre), extruder: item.extruder, settings: {}, paint });
           return;
         }
         const triangles = (geometry.index?.count ?? geometry.attributes.position.count) / 3;
@@ -157,11 +152,12 @@ function applyProjectProfiles(project: import('../profiles/library-io').ProjectS
   const report: string[] = [];
   if (project.settings && project.printer.library && project.printer.library !== getState().printer) {
     try { selectPrinter(project.printer.library); } catch (e) { report.push(e instanceof Error ? e.message : String(e)); }
-  } else if (project.settings && !project.printer.library) report.push(`Your library has no ${project.printer.variant ?? project.printer.name}; add it to use this project's printer settings.`);
-  if (project.settings && !project.print.library) report.push(`Your library has no ${project.print.product ?? project.print.name} print profile; its values were applied to ${getState().process ? 'your current one' : 'no print profile'}.`);
+  } else if (project.settings && !project.printer.library) report.push(`No ${project.printer.variant ?? project.printer.name} in your library — add it to use this project's printer settings.`);
+  if (project.settings && !project.print.library) report.push(`No ${project.print.product ?? project.print.name} print profile — applied to ${getState().process ? 'your current one' : 'no profile'}.`);
+  const onPrinter = !!project.printer.library && getState().printer === project.printer.library;
   undoable('Import project settings', () => setState((s) => ({ process: project.print.library || s.process,
-    dirty: { machine: { ...s.dirty.machine, ...project.machine }, process: { ...s.dirty.process, ...project.process } },
-    projectSlotValues: project.slots.map((v) => Object.keys(v).length ? v : null), job: markStale(s.job) })));
+    dirty: { machine: onPrinter ? { ...s.dirty.machine, ...project.machine } : s.dirty.machine, process: { ...s.dirty.process, ...project.process } },
+    projectSlotValues: project.slots.map((v) => Object.keys(v).length ? v : null) })));
   for (const [item, list] of byItem) {
     const values = project.objects.find((p) => p.id === item)?.values;
     if (values) for (const o of list) o.settings = { ...o.settings, ...values };

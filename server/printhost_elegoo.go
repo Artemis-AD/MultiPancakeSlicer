@@ -34,7 +34,28 @@ const elegooChunk = 1 << 20
 
 func elegooCC2(p *PrinterConfig) bool { return strings.HasSuffix(strings.TrimSpace(p.model), "2") }
 
-func (p *PrinterConfig) limitedControls() bool { return p.Kind == "elegoolink" && elegooCC2(p) }
+type elegooDriver struct{ baseDriver }
+
+func (elegooDriver) capabilities() printerCapabilities {
+	return printerCapabilities{label: "Elegoo Link", hostType: "elegoolink", output: "gcode", keepsModel: true, limited: elegooCC2}
+}
+
+func (d elegooDriver) importProfile(edit *connectionEdit, config map[string]string) {
+	if edit.Model = config["printer_model"]; !strings.HasPrefix(edit.Model, "Elegoo Centauri") {
+		edit.Kind, edit.Model = "octoprint", ""
+	}
+	d.baseDriver.importProfile(edit, config)
+}
+
+func (d elegooDriver) validate(p *PrinterConfig, resources string) error {
+	if err := d.baseDriver.validate(p, resources); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(p.model, "Elegoo Centauri") {
+		return errors.New("Elegoo Link is just for Elegoo Centauri printers — try OctoPrint or Klipper (Moonraker) for other Elegoo models.")
+	}
+	return nil
+}
 
 // elegooPlate reads the plate the file was sliced for from the config block G-code ends with: the smooth
 // side for a Cool Plate, the textured side otherwise, like upstream.
@@ -57,7 +78,7 @@ func elegooUUID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-func testElegoo(ctx context.Context, p *PrinterConfig, secret string) PrinterTest {
+func (elegooDriver) test(ctx context.Context, p *PrinterConfig, secret string) PrinterTest {
 	h, base, err := httpSession(ctx, p, "")
 	if err == nil {
 		if elegooCC2(p) {
@@ -111,7 +132,7 @@ func elegooCC2Info(ctx context.Context, h *hostSession, base *url.URL, secret st
 	}
 	defer resp.Body.Close()
 	var info struct {
-		ErrorCode  int `json:"error_code"`
+		ErrorCode  replyCode `json:"error_code"`
 		SystemInfo struct {
 			SN string `json:"sn"`
 		} `json:"system_info"`
@@ -135,14 +156,15 @@ func elegooReply(resp *http.Response, out any) error {
 	case resp.StatusCode < 200 || resp.StatusCode > 299:
 		return fmt.Errorf("The printer returned HTTP %d%s", resp.StatusCode, printerMessage(resp))
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(out) != nil {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if decodeLoose(raw, out) != nil {
 		return errors.New("The printer returned an unexpected response format.")
 	}
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	return nil
 }
 
-func sendElegoo(ctx context.Context, u *upload) (string, error) {
+func (elegooDriver) send(ctx context.Context, u *upload) (string, error) {
 	h, base, err := httpSession(ctx, u.printer, "")
 	if err != nil {
 		return "", err
@@ -204,8 +226,8 @@ func sendElegooSession(ctx context.Context, h *hostSession, base *url.URL, u *up
 			return "", err
 		}
 		var reply struct {
-			Code      string `json:"code"`
-			ErrorCode int    `json:"error_code"`
+			Code      string    `json:"code"`
+			ErrorCode replyCode `json:"error_code"`
 			Messages  []struct {
 				Message string `json:"message"`
 			} `json:"messages"`
@@ -219,7 +241,7 @@ func sendElegooSession(ctx context.Context, h *hostSession, base *url.URL, u *up
 			return "", fmt.Errorf("The printer rejected the upload (error %d).", reply.ErrorCode)
 		case cc2 && offset+n < u.size && resp.Close:
 			return "", errors.New("The printer closed the upload connection before the transfer finished.")
-		case !cc2 && reply.Code != "000000":
+		case !cc2 && (reply.Code == "" || strings.Trim(reply.Code, "0") != ""):
 			detail := ""
 			if len(reply.Messages) > 0 && reply.Messages[0].Message != "" {
 				detail = ": " + reply.Messages[0].Message
@@ -325,7 +347,7 @@ type sdcpMessage struct {
 	Data   *struct {
 		Cmd  int `json:"Cmd"`
 		Data struct {
-			Ack *int `json:"Ack"`
+			Ack *replyCode `json:"Ack"`
 		} `json:"Data"`
 	} `json:"Data"`
 }
@@ -480,7 +502,7 @@ func (c *sdcpConn) next(timeout time.Duration, want func(sdcpMessage) bool) (sdc
 			return sdcpMessage{}, netError(err, "the printer")
 		}
 		var msg sdcpMessage
-		if json.Unmarshal(raw, &msg) == nil && want(msg) {
+		if decodeLoose(raw, &msg) == nil && want(msg) {
 			return msg, nil
 		}
 	}
@@ -502,10 +524,11 @@ func (c *sdcpConn) request(cmd int, data any) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return *msg.Data.Data.Ack, nil
+	return int(*msg.Data.Data.Ack), nil
 }
 
-func pollElegoo(ctx context.Context, p *PrinterConfig, secret string, publish func(PrinterStatus), poke chan struct{}) error {
+func (elegooDriver) status(ctx context.Context, mon *monitor, secret string) error {
+	p := mon.cfg
 	var next func() (PrinterStatus, error)
 	if elegooCC2(p) {
 		poll, done, err := pollCC2(ctx, p, secret)
@@ -528,22 +551,7 @@ func pollElegoo(ctx context.Context, p *PrinterConfig, secret string, publish fu
 			return elegooStatus(s), nil
 		}
 	}
-	for {
-		st, err := next()
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return err
-		}
-		publish(st)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-poke:
-		case <-time.After(pollInterval):
-		}
-	}
+	return mon.poll(ctx, 10*time.Second, func(context.Context) (PrinterStatus, error) { return next() })
 }
 
 // elegooStatus maps SDCP status. CurrentStatus 1 means a print job is running (paused included); PrintInfo.Status
@@ -605,31 +613,31 @@ func elegooCommand(ctx context.Context, p *PrinterConfig, cmd int, data any) err
 	return err
 }
 
-func controlElegoo(ctx context.Context, p *PrinterConfig, secret, action string) error {
+func (elegooDriver) control(ctx context.Context, _ *Server, p *PrinterConfig, secret, action string) (*commandResult, error) {
 	if elegooCC2(p) {
-		return controlCC2(ctx, p, secret, action)
+		return nil, controlCC2(ctx, p, secret, action)
 	}
 	cmd := map[string]int{"pause": 129, "stop": 130, "resume": 131}[action]
 	if cmd == 0 {
-		return errors.New("This printer connection only supports pause, resume and stop.")
+		return nil, errors.New("This connection only speaks pause, resume, and stop.")
 	}
-	return elegooCommand(ctx, p, cmd, nil)
+	return nil, elegooCommand(ctx, p, cmd, nil)
 }
 
-func controlElegooDevice(ctx context.Context, p *PrinterConfig, in bambuControlRequest) error {
+func (elegooDriver) controlDevice(ctx context.Context, _ *Server, p *PrinterConfig, _ string, in bambuControlRequest, _ PrinterStatus) (*commandResult, error) {
 	if in.Value == nil {
-		return errors.New("Please provide a valid printer control and a whole-number value.")
+		return nil, errors.New("Pick a real printer control and a whole-number value!")
 	}
 	v := *in.Value
 	switch {
 	case in.Control == "nozzle" && v >= 0 && v <= 320:
-		return elegooCommand(ctx, p, 403, map[string]any{"TempTargetNozzle": v})
+		return nil, elegooCommand(ctx, p, 403, map[string]any{"TempTargetNozzle": v})
 	case in.Control == "bed" && v >= 0 && v <= 110:
-		return elegooCommand(ctx, p, 403, map[string]any{"TempTargetHotbed": v})
+		return nil, elegooCommand(ctx, p, 403, map[string]any{"TempTargetHotbed": v})
 	case in.Control == "light" && (v == 0 || v == 1):
-		return elegooCommand(ctx, p, 403, map[string]any{"LightStatus": map[string]any{"SecondLight": v, "RgbLight": []int{0, 0, 0}}})
+		return nil, elegooCommand(ctx, p, 403, map[string]any{"LightStatus": map[string]any{"SecondLight": v, "RgbLight": []int{0, 0, 0}}})
 	case in.Control == "nozzle" || in.Control == "bed":
-		return errors.New("That target temperature is outside your printer's supported range.")
+		return nil, errors.New("Whoa, that target temp is outside what this printer supports.")
 	}
-	return errors.New("This printer connection supports nozzle temperature, bed temperature, and light controls.")
+	return nil, errors.New("This connection only lets you adjust nozzle temp, bed temp, and the light.")
 }

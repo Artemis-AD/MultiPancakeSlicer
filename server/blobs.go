@@ -21,9 +21,10 @@ import (
 )
 
 type blobStore struct {
-	root  string
-	limit int64
-	mu    sync.Mutex
+	root   string
+	limit  int64
+	mu     sync.Mutex
+	assets *workspaceStore
 }
 
 var blobDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -59,7 +60,62 @@ func renameRetry(from, to string) error {
 	return err
 }
 
-func (b *blobStore) missing(w http.ResponseWriter, r *http.Request) {
+func fileDigest(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func linkOrCopy(from, to string) error {
+	if runtime.GOOS != "windows" && os.Chmod(from, 0400) == nil {
+		if err := os.Link(from, to); err == nil || errors.Is(err, fs.ErrExist) {
+			return nil
+		}
+	}
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.CreateTemp(filepath.Dir(to), ".copy-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(out.Name())
+	_, err = io.Copy(out, in)
+	if err = errors.Join(err, out.Sync(), out.Close()); err != nil {
+		return err
+	}
+	return renameRetry(out.Name(), to)
+}
+
+func (b *blobStore) adopt(sum string) bool {
+	if b.assets == nil {
+		return false
+	}
+	path := b.assets.assetPath("sha256-" + sum)
+	if digest, err := fileDigest(path); err != nil || digest != sum {
+		return false
+	}
+	if err := os.MkdirAll(filepath.Dir(b.path(sum)), 0700); err != nil {
+		return false
+	}
+	if err := linkOrCopy(path, b.path(sum)); err != nil {
+		log.Printf("blob storage: %v", err)
+		return false
+	}
+	go b.evict()
+	return b.has(sum)
+}
+
+func missingDigests(w http.ResponseWriter, r *http.Request, has func(string) bool) {
 	var body struct {
 		SHA256 []string `json:"sha256"`
 	}
@@ -73,11 +129,15 @@ func (b *blobStore) missing(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "digests_must_lowercase_hex")
 			return
 		}
-		if !b.has(sum) {
+		if !has(sum) {
 			missing = append(missing, sum)
 		}
 	}
 	writeJSON(w, 200, map[string]any{"missing": missing})
+}
+
+func (b *blobStore) missing(w http.ResponseWriter, r *http.Request) {
+	missingDigests(w, r, func(sum string) bool { return b.has(sum) || b.adopt(sum) })
 }
 
 func (b *blobStore) put(w http.ResponseWriter, r *http.Request, maxUpload int64) {

@@ -2604,27 +2604,24 @@ bool GCodeProcessor::check_multi_extruder_gcode_valid(const int                 
 
     struct GCodePosInfo
     {
-        Points pos;
-        Points pos_custom;
-        float  max_print_z;
-        float  max_print_z_custom;
+        BoundingBox extents;
+        float       max_print_z{ 0.f };
     };
     std::map<int, std::map<int, GCodePosInfo>> gcode_path_pos;
+    GCodePosInfo *info = nullptr;
+    int           info_object = 0, info_extruder = 0;
     for (const GCodeProcessorResult::MoveVertex &move : m_result.moves) {
-        const int object_label_id = m_result.state(move).object_label_id;
-        if (move.type == EMoveType::Extrude ) {
-            const Vec3d cp = compare_pos(move);
-            const float z_for_height = machine_frame_active ? float(cp.z()) : m_result.state(move).print_z;
-            if (move.extrusion_role == ExtrusionRole::erCustom) {
-                gcode_path_pos[object_label_id][int(move.extruder_id)].pos_custom.emplace_back(to_2d(cp));
-                gcode_path_pos[object_label_id][int(move.extruder_id)].max_print_z_custom =
-                    std::max(gcode_path_pos[object_label_id][int(move.extruder_id)].max_print_z_custom, z_for_height);
-            } else {
-                gcode_path_pos[object_label_id][int(move.extruder_id)].pos.emplace_back(to_2d(cp));
-                gcode_path_pos[object_label_id][int(move.extruder_id)].max_print_z = std::max(gcode_path_pos[object_label_id][int(move.extruder_id)].max_print_z,
-                                                                                                   z_for_height);
-            }
+        if (move.type != EMoveType::Extrude || move.extrusion_role == ExtrusionRole::erCustom)
+            continue;
+        const GCodeProcessorResult::MoveState &state = m_result.state(move);
+        if (info == nullptr || info_object != state.object_label_id || info_extruder != int(move.extruder_id)) {
+            info_object   = state.object_label_id;
+            info_extruder = int(move.extruder_id);
+            info          = &gcode_path_pos[info_object][info_extruder];
         }
+        const Vec3d cp = compare_pos(move);
+        info->extents.merge(to_2d(cp));
+        info->max_print_z = std::max(info->max_print_z, machine_frame_active ? float(cp.z()) : state.print_z);
     }
 
     bool valid = true;
@@ -2641,11 +2638,7 @@ bool GCodeProcessor::check_multi_extruder_gcode_valid(const int                 
         const std::map<int, GCodePosInfo> &path_pos        = obj_iter->second;
         for (auto iter = path_pos.begin(); iter != path_pos.end(); ++iter) {
             int extruder_id = filament_map[iter->first] - 1;
-            Points iter_points;
-            iter_points.insert(iter_points.end(), iter->second.pos.begin(), iter->second.pos.end());
-            Polygon     path_poly(iter_points);
-            if (path_poly.empty()) continue;
-            BoundingBox bbox = path_poly.bounding_box();
+            const BoundingBox &bbox = iter->second.extents;
             if (plate_printable_bbox.defined) {
                 if (!plate_printable_bbox.contains(bbox)) {
                     m_result.gcode_check_result.error_code |= (1<<2);

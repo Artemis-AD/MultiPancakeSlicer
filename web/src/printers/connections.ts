@@ -15,6 +15,7 @@ export interface PrinterConnection {
 export interface Temp { actual: number; target: number }
 export interface NozzleStatus { id: number; extruder: number; diameter: number; type?: string; flow?: string; rack?: boolean; abnormal?: boolean; legacy?: boolean }
 export interface Tray { kind?: string; extruder?: number; id: number; ams: number; slot: number; type: string; color: string; name?: string; filament_id?: string; remaining?: number; active?: boolean }
+export interface PrintObject { id: string; name?: string }
 export type LinkState = 'connecting' | 'online' | 'retrying' | 'stopped';
 export interface PrinterStatus {
   printer: string; link: LinkState; online: boolean;
@@ -23,6 +24,8 @@ export interface PrinterStatus {
   detail?: string; file?: string; progress?: number; elapsed_s?: number; file_estimate_s?: number; slicer_estimate_s?: number; remaining_s?: number; layer?: number; layers?: number;
   nozzle_temps?: (Temp & { id: number })[]; nozzle?: Temp; bed?: Temp; chamber?: Temp; nozzles?: NozzleStatus[]; fans?: Record<string, number>; trays?: Tray[]; at: string;
   controls?: { fans?: Record<string, { index: number; min: number; max: number; modern?: boolean }>; chamber?: { min: number; max: number } };
+  cfs_connected?: boolean;
+  objects?: PrintObject[]; skipped_objects?: string[]; current_object?: string;
 }
 export interface PrinterConnections {
   enabled: boolean | null;
@@ -54,6 +57,10 @@ export function followConnections() {
     setState({ printerConnections: { enabled: snap.enabled, live: true, connections: snap.connections, transfers: snap.transfers,
       status: Object.fromEntries(snap.status.map((s) => [s.printer, s])) } });
   });
+  onLiveEvent('up', () => {
+    const c = getState().printerConnections;
+    if (!c.live && c.enabled !== null) setState({ printerConnections: { ...c, live: true } });
+  });
   onLiveEvent('down', () => {
     const c = getState().printerConnections;
     if (c.live) setState({ printerConnections: { ...c, live: false } });
@@ -84,6 +91,7 @@ export const adoptConnection = (printer: string, id: string, name: string) => ca
 export const testConnection = (printer: string, edit: ConnectionEdit) => call<ConnectionTest>(appUrl('/api/printer-connections/test'), json('POST', { ...edit, printer }));
 export const discoverPrinters = () => call<{ printers: Discovered[]; notes: string[] }>(appUrl('/api/printer-connections/discover'), json('POST'));
 export const controlPrinter = (printer: string, action: 'stop' | 'pause' | 'resume') => call<void>(path(printer, '/control'), json('POST', { action }));
+export const skipObjects = (printer: string, objects: string[]) => call<void>(path(printer, '/skip'), json('POST', { objects }), true);
 export const controlDevice = (printer: string, command: { control: 'fan' | 'chamber' | 'nozzle' | 'bed' | 'speed' | 'light'; fan?: string; extruder?: number; value: number }) => call<void>(path(printer, '/device'), json('POST', command), true);
 export const readTrays = (printer: string) => call<{ trays: Tray[] }>(path(printer, '/ams'), json('POST'), true).then((r) => r.trays ?? []);
 export const writeTrayFilament = (printer: string, tray: { slot: string; colour: string; filament: string }) => call<void>(path(printer, '/tray'), json('POST', tray));
@@ -104,9 +112,9 @@ export const LEGACY_HOST_KEYS = ['host_type', 'print_host', 'printhost_apikey', 
 export async function migrateLegacyHost(printer: string, name: string, config: Record<string, unknown>): Promise<string | null> {
   const legacy = Object.fromEntries(LEGACY_HOST_KEYS.flatMap((k) => (config[k] == null || config[k] === '' ? [] : [[k, String([config[k]].flat()[0])]])));
   if (!legacy.print_host) return null;
-  const r = await mutation(path(printer, '/legacy'), json('POST', { name, config: { ...legacy, printer_model: printerModel(getState(), printer) } }));
-  if (r.ok) return null;
-  return `${name}: ${(await responseError(r)).message}`;
+  try { await mutation(path(printer, '/legacy'), json('POST', { name, config: { ...legacy, printer_model: printerModel(getState(), printer) } }), false, undefined, undefined, true); }
+  catch (e) { return `${name}: ${e instanceof Error ? e.message : String(e)}`; }
+  return null;
 }
 
 export function deviceWebUi(connection: PrinterConnection): string | undefined {

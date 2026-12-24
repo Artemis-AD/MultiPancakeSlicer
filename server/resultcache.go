@@ -277,32 +277,29 @@ var resultCaches = struct {
 	managers map[*JobManager]*managerResultCache
 }{managers: make(map[*JobManager]*managerResultCache)}
 
-func init() {
-	jobResultGet = restoreJobResult
-	jobResultPut = storeJobResult
-	jobResultWarm = func(m *JobManager) {
-		if _, err := cacheForManager(m); err != nil {
-			log.Printf("result cache unavailable: %v", err)
-		}
-		_ = os.RemoveAll(filepath.Join(m.cfg.JobRoot, "preset-cache"))
-		if current := stageCacheDir(m); current != "" {
-			entries, _ := os.ReadDir(filepath.Dir(current))
-			for _, e := range entries {
-				if e.Name() != filepath.Base(current) {
-					_ = os.RemoveAll(filepath.Join(filepath.Dir(current), e.Name()))
-				}
+func warmJobResults(m *JobManager) {
+	if _, err := cacheForManager(m); err != nil {
+		log.Printf("result cache unavailable: %v", err)
+	}
+	_ = os.RemoveAll(filepath.Join(m.cfg.JobRoot, "preset-cache"))
+	if current := stageCacheDir(m); current != "" {
+		entries, _ := os.ReadDir(filepath.Dir(current))
+		for _, e := range entries {
+			if e.Name() != filepath.Base(current) {
+				_ = os.RemoveAll(filepath.Join(filepath.Dir(current), e.Name()))
 			}
 		}
 	}
-	jobResultStats = func(m *JobManager) any {
-		resultCaches.Lock()
-		state := resultCaches.managers[m]
-		resultCaches.Unlock()
-		if state == nil {
-			return map[string]any{"enabled": envInt("ORCA_WEB_RESULT_CACHE_BYTES", 512<<20) > 0, "entries": 0, "hits": 0, "misses": 0}
-		}
-		return state.cache.Stats()
+}
+
+func jobResultStats(m *JobManager) any {
+	resultCaches.Lock()
+	state := resultCaches.managers[m]
+	resultCaches.Unlock()
+	if state == nil {
+		return map[string]any{"enabled": envInt("ORCA_WEB_RESULT_CACHE_BYTES", 512<<20) > 0, "entries": 0, "hits": 0, "misses": 0}
 	}
+	return state.cache.Stats()
 }
 
 func cacheForManager(m *JobManager) (*managerResultCache, error) {

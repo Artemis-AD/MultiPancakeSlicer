@@ -52,7 +52,7 @@ export function createPrinterSend() {
   const follow = (jobId: string, target: string, id: string) => {
     const mine = epoch;
     let last = '', live = getState().printerConnections.live;
-    unfollow = subscribeStore(() => {
+    const observe = () => {
       if (mine !== epoch) return;
       const c = getState().printerConnections, t = c.transfers.find((x) => x.id === id);
       if (c.live && !live) void connect(jobId, target);
@@ -61,7 +61,9 @@ export function createPrinterSend() {
       last = JSON.stringify(t);
       machine.send({ type: 'STATUS', transfer: t });
       if (machine.get().value !== 'sending') { unfollow(); if (machine.get().value === 'sent') rememberRecovery({ send: undefined }); }
-    });
+    };
+    unfollow = subscribeStore(observe);
+    observe();
   };
   const connect = async (jobId: string, target: string, body?: Record<string, unknown>) => {
     if (body !== undefined && !machine.can({ type: 'START', jobId, target })) return;
@@ -87,8 +89,8 @@ export function createPrinterSend() {
   transferEffects.set(machine, {
     cancel: () => {
       const { jobId } = machine.get().context, mine = epoch;
-      if (jobId) void mutation(appUrl(`/api/jobs/${encodeURIComponent(jobId)}/send/cancel`), { method: 'POST' }).then(async (r) => {
-        if (!r.ok && r.status !== 409) { const error = (await responseError(r)).message; if (mine === epoch) machine.send({ type: 'FAIL', error }); }
+      if (jobId) void mutation(appUrl(`/api/jobs/${encodeURIComponent(jobId)}/send/cancel`), { method: 'POST' }, false, undefined, undefined, true).catch((e: unknown) => {
+        if ((e as { status?: number }).status !== 409 && mine === epoch) machine.send({ type: 'FAIL', error: e instanceof Error ? e.message : String(e) });
       });
     },
     reset: () => { stop(); rememberRecovery({ send: undefined }); },

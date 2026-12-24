@@ -146,6 +146,7 @@ option(SLIC3R_BUILD_SANDBOXES   "Build development sandboxes" OFF)
 option(BUILD_TESTS       "Build unit tests" OFF)
 option(SLIC3R_BUILD_SLICE_TOOL "Build nonplanar_slice_tool without requiring unit tests" OFF)
 option(ORCA_TOOLS       "Build Orca tools" OFF)
+option(PANCAKE_ENABLE_RESEARCH_OPTIMIZERS "Build the One-shot field solver and other research optimizers" OFF)
 
 if (IS_CROSS_COMPILE)
     message("Detected cross compilation setup. Tests and encoding checks will be forcedly disabled!")

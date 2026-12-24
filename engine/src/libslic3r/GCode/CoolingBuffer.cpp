@@ -6,6 +6,7 @@
 #include "libslic3r/Circle.hpp"
 #include "CoolingBuffer.hpp"
 #include "ConformalCooling.hpp"
+#include "libslic3r/Nonplanar/LoopPile.hpp"
 #include <algorithm>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/replace.hpp>
@@ -96,6 +97,8 @@ struct CoolingLine
         TYPE_NP_FAN_END                = 1 << 25,
         TYPE_NP_PASS_BEGIN             = 1 << 26,
         TYPE_NP_PASS_HOLD              = 1 << 27,
+        TYPE_LOOP_FAN                  = 1 << 28,
+        TYPE_LOOP_FAN_END              = 1 << 29,
     };
 
     CoolingLine(unsigned int type, size_t  line_start, size_t  line_end) :
@@ -569,6 +572,11 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
             line.value = float(atof_decimal_point(std::string_view(sline).substr(std::char_traits<char>::length(Nonplanar::NpFanTag))));
         } else if (boost::starts_with(sline, Nonplanar::NpFanEndTag)) {
             line.type = CoolingLine::TYPE_NP_FAN_END;
+        } else if (boost::starts_with(sline, Nonplanar::LoopFanTag)) {
+            line.type  = CoolingLine::TYPE_LOOP_FAN;
+            line.value = float(atof_decimal_point(std::string_view(sline).substr(std::char_traits<char>::length(Nonplanar::LoopFanTag))));
+        } else if (boost::starts_with(sline, Nonplanar::LoopFanEndTag)) {
+            line.type = CoolingLine::TYPE_LOOP_FAN_END;
         } else if (boost::starts_with(sline, ";_NONPLANAR_BEGIN")) {
             line.type = CoolingLine::TYPE_NP_PASS_BEGIN;
         } else if (boost::starts_with(sline, Nonplanar::NpPassHoldTag)) {
@@ -916,6 +924,7 @@ std::string CoolingBuffer::apply_layer_cooldown(
     bool need_set_fan = m_belt_band_active;
     float np_level       = -1.f;
     int   np_aux_current = -1;
+    int   loop_fan       = -1;
     auto  np_part_fan    = [&](int speed) {
         if (np_level <= 0.f || np_fan_target <= m_fan_speed)
             return speed;
@@ -1016,6 +1025,11 @@ std::string CoolingBuffer::apply_layer_cooldown(
             np_level     = -1.f;
             need_set_fan = true;
             np_set_aux(0.f);
+        } else if (line->type & (CoolingLine::TYPE_LOOP_FAN | CoolingLine::TYPE_LOOP_FAN_END)) {
+            loop_fan     = line->type & CoolingLine::TYPE_LOOP_FAN ? int(line->value) : -1;
+            need_set_fan = true;
+            if (m_config.auxiliary_fan.value && m_additional_fan_speed > std::max(0, int(line->value)))
+                new_gcode += GCodeWriter::set_additional_fan(loop_fan >= 0 ? loop_fan : m_additional_fan_speed);
         } else if (line->type & CoolingLine::TYPE_NP_PASS_HOLD) {
             char buf[96];
             std::snprintf(buf, sizeof(buf), "G1 Z%.3f F%d ; hold for the minimum pass time\n", line->value, int(line->value2));
@@ -1107,6 +1121,8 @@ std::string CoolingBuffer::apply_layer_cooldown(
             if (m_belt_band_active) {
                 set_fan(0);
                 fan_speed_change_requests[CoolingLine::TYPE_FORCE_RESUME_FAN] = false;
+            } else if (loop_fan >= 0) {
+                set_fan(loop_fan);
             } else if (fan_speed_change_requests[CoolingLine::TYPE_OVERHANG_FAN_START]){
                 set_fan(overhang_fan_speed);
             } else if (fan_speed_change_requests[CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START]){

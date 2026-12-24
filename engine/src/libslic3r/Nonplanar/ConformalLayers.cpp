@@ -14,19 +14,25 @@
 #include "libslic3r/GCode/ClearanceRepair.hpp"
 
 #include <boost/log/trivial.hpp>
+#include <tbb/blocked_range.h>
+#include <tbb/parallel_for.h>
+#include <tbb/task_arena.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
-#include <deque>
 #include <limits>
 #include <array>
+#include <list>
 #include <map>
+#include <mutex>
+#include <numeric>
 #include <set>
 #include <iterator>
 #include <unordered_map>
 #include <sstream>
+#include <tuple>
 
 namespace Slic3r::Nonplanar {
 
@@ -170,28 +176,41 @@ void top_envelope(const indexed_triangle_set &mesh, const Vec2d &origin, double 
 
 void nearest_source(const std::vector<char> &source, size_t nx, size_t ny, double g, std::vector<size_t> &nearest, std::vector<double> &dist)
 {
+    constexpr long Near = 128;
+    static const std::vector<double> near_steps = [] {
+        std::vector<double> out(size_t(Near * Near));
+        for (long i = 0; i < Near; ++i)
+            for (long j = 0; j < Near; ++j)
+                out[size_t(i * Near + j)] = std::hypot(double(i), double(j));
+        return out;
+    }();
+    const auto steps = [](long i, long j) {
+        i = std::abs(i), j = std::abs(j);
+        return i < Near && j < Near ? near_steps[size_t(i * Near + j)] : std::hypot(double(i), double(j));
+    };
     nearest.assign(nx * ny, size_t(-1));
     dist.assign(nx * ny, std::numeric_limits<double>::infinity());
-    std::deque<size_t> queue;
+    std::vector<uint32_t> queue;
+    queue.reserve(nx * ny);
     for (size_t k = 0; k < nx * ny; ++k)
         if (source[k])
-            nearest[k] = k, dist[k] = 0., queue.push_back(k);
-    while (!queue.empty()) {
-        const size_t k = queue.front();
-        queue.pop_front();
-        const long i = long(k / ny), j = long(k % ny);
+            nearest[k] = k, dist[k] = 0., queue.push_back(uint32_t(k));
+    const uint32_t row = uint32_t(ny);
+    for (size_t next = 0; next < queue.size(); ++next) {
+        const uint32_t k = queue[next];
+        const long i = long(k / row), j = long(k % row);
         const size_t s = nearest[k];
-        const long   si = long(s / ny), sj = long(s % ny);
+        const long   si = long(uint32_t(s) / row), sj = long(uint32_t(s) % row);
         for (long di = -1; di <= 1; ++di)
             for (long dj = -1; dj <= 1; ++dj) {
                 const long ii = i + di, jj = j + dj;
                 if ((di == 0 && dj == 0) || ii < 0 || jj < 0 || ii >= long(nx) || jj >= long(ny))
                     continue;
                 const size_t q = size_t(ii) * ny + size_t(jj);
-                const double dd = g * std::hypot(double(ii - si), double(jj - sj));
+                const double dd = g * steps(ii - si, jj - sj);
                 if (dd + 1e-9 < dist[q]) {
                     dist[q] = dd, nearest[q] = s;
-                    queue.push_back(q);
+                    queue.push_back(uint32_t(q));
                 }
             }
     }
@@ -282,6 +301,12 @@ std::shared_ptr<const ConformalLayerField> build_conformal_layer_field(const ind
             if (follow[k] && dist[k] > 0.5 * MinWidth + g)
                 follow[k] = 0;
     }
+    double reach_of[3][3], step_of[3][3];
+    for (long di = -1; di <= 1; ++di)
+        for (long dj = -1; dj <= 1; ++dj) {
+            reach_of[di + 1][dj + 1] = g * std::hypot(double(di), double(dj)) * tan_max + 0.05;
+            step_of[di + 1][dj + 1]  = Gamma * g * std::hypot(double(di), double(dj));
+        }
     auto label = [&](std::vector<int> &comp, std::vector<std::vector<size_t>> &comps) {
         comp.assign(N, -1);
         comps.clear();
@@ -302,7 +327,7 @@ std::shared_ptr<const ConformalLayerField> build_conformal_layer_field(const ind
                         if (ii < 0 || jj < 0 || ii >= long(nx) || jj >= long(ny))
                             continue;
                         const size_t q = size_t(ii) * ny + size_t(jj);
-                        if (follow[q] && comp[q] < 0 && std::abs(T[q] - T[k]) <= g * std::hypot(double(di), double(dj)) * tan_max + 0.05)
+                        if (follow[q] && comp[q] < 0 && std::abs(T[q] - T[k]) <= reach_of[di + 1][dj + 1])
                             comp[q] = comp[k], stack.push_back(q);
                     }
             }
@@ -373,7 +398,7 @@ std::shared_ptr<const ConformalLayerField> build_conformal_layer_field(const ind
                             const size_t q = size_t(ii) * ny + size_t(jj);
                             if (comp[q] != ci)
                                 continue;
-                            const double step = Gamma * g * std::hypot(double(di), double(dj));
+                            const double step = step_of[di + 1][dj + 1];
                             if (up[q] + step < up[k] - 1e-9)
                                 up[k] = up[q] + step, changed = true;
                             if (dn[q] - step > dn[k] + 1e-9)
@@ -611,18 +636,19 @@ std::shared_ptr<const ConformalLayerField> build_conformal_layer_field(const ind
                     sum[k] = own ? F->m_cols[k].*field : 0., wsum[k] = own ? 1. : 0.;
                 }
             for (int axis = 0; axis < 2; ++axis) {
-                for (long i = i0; i <= i1; ++i)
-                    for (long j = j0; j <= j1; ++j) {
-                        double a = 0., b = 0.;
-                        for (long d = -r; d <= r; ++d) {
-                            const long ii = i + (axis == 0 ? d : 0), jj = j + (axis == 1 ? d : 0);
-                            if (ii < i0 || jj < j0 || ii > i1 || jj > j1)
-                                continue;
-                            const size_t q = size_t(ii) * ny + size_t(jj);
-                            a += w[size_t(d + r)] * sum[q], b += w[size_t(d + r)] * wsum[q];
+                tbb::parallel_for(tbb::blocked_range<long>(i0, i1 + 1, 8), [&](const tbb::blocked_range<long> &range) {
+                    for (long i = range.begin(); i < range.end(); ++i)
+                        for (long j = j0; j <= j1; ++j) {
+                            const long at = axis == 0 ? i : j, from = std::max(-r, (axis == 0 ? i0 : j0) - at), to = std::min(r, (axis == 0 ? i1 : j1) - at);
+                            const size_t k = size_t(i) * ny + size_t(j), stride = axis == 0 ? ny : 1;
+                            double a = 0., b = 0.;
+                            for (long d = from; d <= to; ++d) {
+                                const size_t q = k + size_t(d * long(stride));
+                                a += w[size_t(d + r)] * sum[q], b += w[size_t(d + r)] * wsum[q];
+                            }
+                            tmp[k] = a, wtmp[k] = b;
                         }
-                        tmp[size_t(i) * ny + size_t(j)] = a, wtmp[size_t(i) * ny + size_t(j)] = b;
-                    }
+                });
                 for (long i = i0; i <= i1; ++i)
                     for (long j = j0; j <= j1; ++j) {
                         const size_t k = size_t(i) * ny + size_t(j);
@@ -708,23 +734,32 @@ std::shared_ptr<const ConformalLayerField> build_conformal_layer_field(const ind
         for (size_t k = 0; k < N; ++k)
             if (!core[k] && F->m_cols[k].omega > 0.)
                 free.push_back(k);
-        for (int it = 0; it < 80 && !free.empty(); ++it)
-            for (size_t k : free) {
-                const long i = long(k / ny), j = long(k % ny);
-                ConformalLayerField::Column sum;
-                sum.T = sum.c = sum.L = sum.zb = sum.d = sum.tf = 0.;
-                int n = 0;
+        struct Links { std::array<uint32_t, 8> to; int n = 0; };
+        std::vector<Links> links(free.size());
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, free.size(), 256), [&](const tbb::blocked_range<size_t> &range) {
+            for (size_t f = range.begin(); f < range.end(); ++f) {
+                const long i = long(free[f] / ny), j = long(free[f] % ny);
                 for (long di = -1; di <= 1; ++di)
                     for (long dj = -1; dj <= 1; ++dj) {
                         const long ii = i + di, jj = j + dj;
                         if ((di == 0 && dj == 0) || ii < 0 || jj < 0 || ii >= long(nx) || jj >= long(ny))
                             continue;
                         const size_t q = size_t(ii) * ny + size_t(jj);
-                        if (nearest[q] == size_t(-1) || !joins(k, q))
-                            continue;
-                        const ConformalLayerField::Column &o = F->m_cols[q];
-                        sum.T += o.T, sum.c += o.c, sum.L += o.L, sum.zb += o.zb, sum.d += o.d, sum.tf += o.tf, ++n;
+                        if (nearest[q] != size_t(-1) && joins(free[f], q))
+                            links[f].to[size_t(links[f].n++)] = uint32_t(q);
                     }
+            }
+        });
+        for (int it = 0; it < 80 && !free.empty(); ++it)
+            for (size_t f = 0; f < free.size(); ++f) {
+                const size_t k = free[f];
+                const int    n = links[f].n;
+                ConformalLayerField::Column sum;
+                sum.T = sum.c = sum.L = sum.zb = sum.d = sum.tf = 0.;
+                for (int l = 0; l < n; ++l) {
+                    const ConformalLayerField::Column &o = F->m_cols[links[f].to[size_t(l)]];
+                    sum.T += o.T, sum.c += o.c, sum.L += o.L, sum.zb += o.zb, sum.d += o.d, sum.tf += o.tf;
+                }
                 if (n == 0)
                     continue;
                 ConformalLayerField::Column &col = F->m_cols[k];
@@ -780,6 +815,38 @@ std::string conformal_variant_text(const ConformalVariant &v)
            (v.cap_deg > 0. ? ", " + float_to_string_decimal_point(v.cap_deg) + " degree cap" : std::string());
 }
 
+static std::shared_ptr<const ConformalLayerField> shared_layer_field(const indexed_triangle_set &mesh, const ConformalLayersParams &asked)
+{
+    struct Entry { ConformalLayersParams params; indexed_triangle_set mesh; std::weak_ptr<const ConformalLayerField> field; };
+    static std::mutex       mutex;
+    static std::list<Entry> cache;
+    const auto key = [](const ConformalLayersParams &p) {
+        return std::tie(p.max_angle, p.shells, p.min_ramp, p.layer_height, p.first_layer, p.body_height, p.level_anchor, p.flat_layers, p.pitch,
+                        p.min_area, p.round_sigma, p.max_thickness, p.struck);
+    };
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        cache.remove_if([](const Entry &entry) { return entry.field.expired(); });
+        for (const Entry &entry : cache)
+            if (key(entry.params) == key(asked) && entry.mesh.vertices == mesh.vertices && entry.mesh.indices == mesh.indices)
+                if (auto field = entry.field.lock())
+                    return field;
+    }
+    ConformalLayersParams                      P     = asked;
+    std::shared_ptr<const ConformalLayerField> field = build_conformal_layer_field(mesh, P);
+    if (field && P.body_height > 0.) {
+        if (const double floor_min = field->lowest_ramp_floor(); std::isfinite(floor_min)) {
+            P.level_anchor = P.first_layer + std::floor((floor_min - P.first_layer) / P.body_height + 1e-9) * P.body_height;
+            field          = build_conformal_layer_field(mesh, P);
+        }
+    }
+    if (field) {
+        std::lock_guard<std::mutex> lock(mutex);
+        cache.push_front({ asked, mesh, field });
+    }
+    return field;
+}
+
 std::shared_ptr<const ConformalLayerField> conformal_layers_field(const PrintObject &object, std::string *summary)
 {
     const PrintObjectConfig &oc = object.config();
@@ -809,13 +876,7 @@ std::shared_ptr<const ConformalLayerField> conformal_layers_field(const PrintObj
         P.layer_height = FineBand;
     }
     P.min_ramp = std::max(1, oc.nonplanar_conformal_ramp_layers.value) * P.layer_height;
-    std::shared_ptr<const ConformalLayerField> field = build_conformal_layer_field(mesh, P);
-    if (field && P.body_height > 0.) {
-        if (const double floor_min = field->lowest_ramp_floor(); std::isfinite(floor_min)) {
-            P.level_anchor = P.first_layer + std::floor((floor_min - P.first_layer) / P.body_height + 1e-9) * P.body_height;
-            field          = build_conformal_layer_field(mesh, P);
-        }
-    }
+    const std::shared_ptr<const ConformalLayerField> field = shared_layer_field(mesh, P);
     std::ostringstream out;
     size_t followed = 0;
     double area     = 0.;
@@ -880,9 +941,10 @@ std::string contour_solid_angles(const LayerField &field, const std::vector<ExPo
     std::array<double, 18> votes {};
     constexpr double Step = 2., Eps = 0.25, MinSlope = 0.035;
     std::ostringstream out;
-    for (size_t k = 0; k < domains.size() && k < levels.size(); ++k) {
-        double sxx = 0., sxy = 0., syy = 0., slope = 0.;
-        size_t n = 0;
+    struct Slopes { double sxx = 0., sxy = 0., syy = 0., slope = 0.; size_t n = 0; };
+    std::vector<Slopes> sums(std::min(domains.size(), levels.size()));
+    tbb::parallel_for(size_t(0), sums.size(), [&](size_t k) {
+        auto &[sxx, sxy, syy, slope, n] = sums[k];
         const BoundingBox bb = get_extents(domains[k]);
         if (bb.defined)
             for (double x = unscale<double>(bb.min.x()) + 0.5 * Step; x < unscale<double>(bb.max.x()); x += Step)
@@ -894,6 +956,9 @@ std::string contour_solid_angles(const LayerField &field, const std::vector<ExPo
                     const double gy = (field.z_at(Vec2d(x, y + Eps), levels[k]) - field.z_at(Vec2d(x, y - Eps), levels[k])) / (2. * Eps);
                     sxx += gx * gx, sxy += gx * gy, syy += gy * gy, slope += std::hypot(gx, gy), ++n;
                 }
+    });
+    for (size_t k = 0; k < sums.size(); ++k) {
+        const auto &[sxx, sxy, syy, slope, n] = sums[k];
         double angle = flat_angle + 90. * double(k % 2);
         if (n > 0 && slope / double(n) > MinSlope) {
             const double steepest = 0.5 * std::atan2(2. * sxy, sxx - syy) * 180. / M_PI;
@@ -948,45 +1013,71 @@ size_t layer_order_head_conflicts(const std::vector<FieldRoad> &roads, size_t la
         }
     if (kernel.empty())
         return 0;
-    std::vector<std::vector<std::pair<size_t, double>>> lowest(layers);
-    std::vector<std::vector<std::pair<size_t, double>>> highest(layers);
-    {
-        std::vector<std::map<size_t, std::pair<double, double>>> by(layers);
-        for (const FieldRoad &rd : roads)
-            if (rd.path)
-                for (const Vec3d &t : rd.tip) {
-                    auto [it, fresh] = by[std::min(rd.layer, layers - 1)].try_emplace(cell(t), t.z(), t.z());
-                    if (!fresh)
-                        it->second.first = std::min(it->second.first, t.z()), it->second.second = std::max(it->second.second, t.z());
-                }
-        for (size_t k = 0; k < layers; ++k)
-            for (const auto &[c, mm] : by[k])
-                lowest[k].emplace_back(c, mm.first), highest[k].emplace_back(c, mm.second);
-    }
-    std::vector<double> top(nx * ny, -std::numeric_limits<double>::infinity());
-    size_t conflicts = 0;
-    for (size_t k = 0; k < layers; ++k) {
-        for (const auto &[c, z] : highest[k])
-            top[c] = std::max(top[c], z);
-        for (const auto &[c, z] : lowest[k]) {
-            const long i = long(c / ny), j = long(c % ny);
-            for (const Reach &q : kernel) {
-                const long ii = i + q.di, jj = j + q.dj;
-                if (ii < 0 || jj < 0 || ii >= long(nx) || jj >= long(ny))
-                    continue;
-                if (top[size_t(ii) * ny + size_t(jj)] - q.h > z + head.contact_tolerance) {
-                    ++conflicts;
-                    break;
+    struct Spot { size_t cell; double low, high; };
+    std::vector<std::vector<const FieldRoad *>> laid(layers);
+    for (const FieldRoad &rd : roads)
+        if (rd.path)
+            laid[std::min(rd.layer, layers - 1)].push_back(&rd);
+    std::vector<std::vector<Spot>> spots(layers);
+    const size_t chunks = std::min(layers, size_t(4 * tbb::this_task_arena::max_concurrency()));
+    const auto   chunk_begin = [&](size_t c) { return c * layers / chunks; };
+    const double none = -std::numeric_limits<double>::infinity();
+    std::vector<std::vector<double>> tops(chunks + 1);
+    tops[0].assign(nx * ny, none);
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, chunks, 1), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t c = range.begin(); c < range.end(); ++c) {
+            std::vector<double> &top = tops[c + 1];
+            top.assign(nx * ny, none);
+            for (size_t k = chunk_begin(c); k < chunk_begin(c + 1); ++k) {
+                std::vector<Spot> &at = spots[k];
+                for (const FieldRoad *rd : laid[k])
+                    for (const Vec3d &t : rd->tip)
+                        at.push_back({ cell(t), t.z(), t.z() });
+                std::sort(at.begin(), at.end(), [](const Spot &a, const Spot &b) { return a.cell < b.cell; });
+                size_t kept = 0;
+                for (size_t i = 0; i < at.size(); ++i)
+                    if (kept > 0 && at[kept - 1].cell == at[i].cell)
+                        at[kept - 1].low = std::min(at[kept - 1].low, at[i].low), at[kept - 1].high = std::max(at[kept - 1].high, at[i].high);
+                    else
+                        at[kept++] = at[i];
+                at.resize(kept);
+                for (const Spot &s : at)
+                    top[s.cell] = std::max(top[s.cell], s.high);
+            }
+        }
+    });
+    for (size_t c = 1; c < chunks; ++c)
+        for (size_t i = 0; i < tops[c].size(); ++i)
+            tops[c][i] = std::max(tops[c][i], tops[c - 1][i]);
+    std::vector<size_t> conflicts(chunks, 0);
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, chunks, 1), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t c = range.begin(); c < range.end(); ++c) {
+            std::vector<double> &top = tops[c];
+            for (size_t k = chunk_begin(c); k < chunk_begin(c + 1); ++k) {
+                for (const Spot &s : spots[k])
+                    top[s.cell] = std::max(top[s.cell], s.high);
+                for (const Spot &s : spots[k]) {
+                    const long i = long(s.cell / ny), j = long(s.cell % ny);
+                    for (const Reach &q : kernel) {
+                        const long ii = i + q.di, jj = j + q.dj;
+                        if (ii < 0 || jj < 0 || ii >= long(nx) || jj >= long(ny))
+                            continue;
+                        if (top[size_t(ii) * ny + size_t(jj)] - q.h > s.low + head.contact_tolerance) {
+                            ++conflicts[c];
+                            break;
+                        }
+                    }
                 }
             }
         }
-    }
-    return conflicts;
+    });
+    return std::accumulate(conflicts.begin(), conflicts.end(), size_t(0));
 }
 
-void link_roads(ExtrusionEntitiesPtr &roads, const ExPolygons *area, double fill_reach)
+void link_roads(ExtrusionEntitiesPtr &roads, const ExPolygons *area, double fill_reach,
+                const std::function<double(const Vec2d &)> &surface)
 {
-    constexpr double LinkMax = 1.5, LinkWalls = 3.5, LinkRise = 0.3;
+    constexpr double LinkMax = 1.5, LinkWalls = 3.5, LinkRise = 0.3, LinkStep = 0.6, LinkBow = 0.05;
     for (size_t i = 1; i < roads.size(); ++i) {
         auto *prev = static_cast<ExtrusionPathConformal *>(roads[i - 1]);
         auto *next = static_cast<ExtrusionPathConformal *>(roads[i]);
@@ -1007,13 +1098,29 @@ void link_roads(ExtrusionEntitiesPtr &roads, const ExPolygons *area, double fill
             if (!over)
                 continue;
         }
-        next->polyline.points.insert(next->polyline.points.begin(), a);
-        if (!next->bead_height.empty())
-            next->bead_height.insert(next->bead_height.begin(), next->bead_height.front());
-        if (!next->tool_axis.empty())
-            next->tool_axis.insert(next->tool_axis.begin(), next->tool_axis.front());
-        if (!next->bead_width.empty())
-            next->bead_width.insert(next->bead_width.begin(), next->bead_width.front());
+        Points3 link{ a };
+        if (surface) {
+            const int n   = int(std::ceil(d.head<2>().norm() / LinkStep));
+            double    bow = 0.;
+            for (int k = 1; k < n; ++k) {
+                const Vec3d  p = unscale(a) + d * (double(k) / n);
+                const double z = surface(p.head<2>());
+                bow            = std::max(bow, std::abs(z - p.z()));
+                link.push_back(Point3::new_scale(p.x(), p.y(), z));
+            }
+            if (bow < LinkBow)
+                link.resize(1);
+        }
+        next->polyline.points.insert(next->polyline.points.begin(), link.begin(), link.end());
+        const auto extend = [&link](auto &values) {
+            if (!values.empty()) {
+                const auto front = values.front();
+                values.insert(values.begin(), link.size(), front);
+            }
+        };
+        extend(next->bead_height);
+        extend(next->tool_axis);
+        extend(next->bead_width);
     }
 }
 
@@ -1051,17 +1158,15 @@ FieldOrder band_order_roads(std::vector<FieldRoad> &roads, size_t layers, double
     const bool banded = std::isfinite(band) && band > 0.;
     double offset = 0.;
     if (banded) {
-        size_t best = std::numeric_limits<size_t>::max();
-        for (int s = 0; s < 24; ++s) {
+        std::array<size_t, 24> cuts {};
+        tbb::parallel_for(size_t(0), cuts.size(), [&](size_t s) {
             const double o = band * double(s) / 24.;
-            size_t       cuts = 0;
             for (const FieldRoad &r : roads)
                 if (r.path)
                     for (size_t i = 1; i < r.tip.size(); ++i)
-                        cuts += std::floor((r.tip[i].z() - o) / band) != std::floor((r.tip[i - 1].z() - o) / band);
-            if (cuts < best)
-                best = cuts, offset = o;
-        }
+                        cuts[s] += std::floor((r.tip[i].z() - o) / band) != std::floor((r.tip[i - 1].z() - o) / band);
+        });
+        offset = band * double(std::min_element(cuts.begin(), cuts.end()) - cuts.begin()) / 24.;
     }
     const auto band_of = [&](double z) { return banded ? long(std::floor((z - offset) / band)) : 0L; };
     std::map<std::pair<long, size_t>, ExtrusionEntitiesPtr> groups;
@@ -1140,70 +1245,92 @@ FieldOrder band_order_roads(std::vector<FieldRoad> &roads, size_t layers, double
     bool   placed = false;
     long   last_band = std::numeric_limits<long>::min();
     size_t bands = 0;
-    for (auto &[key, entities] : groups) {
+    struct Parts
+    {
+        size_t                              layer;
+        const ExtrusionEntitiesPtr         *entities;
+        std::array<ExtrusionEntitiesPtr, 4> sets;
+        std::array<size_t, 4>               chosen { 0, 1, 2, 3 };
+        std::vector<double>                 z;
+    };
+    std::vector<Parts> parts;
+    parts.reserve(groups.size());
+    for (const auto &[key, entities] : groups) {
         if (key.first != last_band)
             ++bands, last_band = key.first;
-        ExtrusionEntitiesPtr outer, inner, solid, rest;
-        for (ExtrusionEntity *e : entities)
-            (e->role() == erExternalPerimeter ? outer : is_perimeter(e->role()) ? inner : is_solid_infill(e->role()) ? solid : rest).push_back(e);
-        const std::array<ExtrusionEntitiesPtr *, 4> sets { &outer, &inner, &solid, &rest };
-        std::array<ExtrusionEntitiesPtr *, 4>       chosen = sets;
-        if (std::count_if(sets.begin(), sets.end(), [](const ExtrusionEntitiesPtr *p) { return !p->empty(); }) > 1) {
-            constexpr double Reach = 0.55, Rise = 0.03;
-            const auto key = [](double x, double y) { return (int64_t(std::floor(x / Reach)) << 32) ^ (int64_t(std::floor(y / Reach)) & 0xffffffff); };
-            std::array<std::unordered_map<int64_t, std::vector<Vec3d>>, 4> pts;
-            for (size_t si = 0; si < 4; ++si)
-                for (const ExtrusionEntity *e : *sets[si]) {
-                    const auto &pl = static_cast<const ExtrusionPathConformal *>(e)->polyline.points;
-                    for (size_t i = 1; i < pl.size(); ++i) {
-                        const Vec3d a = unscale(pl[i - 1]), b = unscale(pl[i]);
-                        const int   m = std::max(1, int(std::ceil((b - a).head<2>().norm() / 0.25)));
-                        for (int j = 0; j <= m; ++j) {
-                            const Vec3d q = a + (b - a) * (double(j) / m);
-                            pts[si][key(q.x(), q.y())].push_back(q);
+        parts.push_back({ key.second, &entities });
+    }
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, parts.size(), 1), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t g = range.begin(); g < range.end(); ++g) {
+            std::array<ExtrusionEntitiesPtr, 4> &sets = parts[g].sets;
+            for (ExtrusionEntity *e : *parts[g].entities)
+                sets[e->role() == erExternalPerimeter ? 0 : is_perimeter(e->role()) ? 1 : is_solid_infill(e->role()) ? 2 : 3].push_back(e);
+            for (const ExtrusionEntitiesPtr &set : sets)
+                for (const ExtrusionEntity *e : set)
+                    parts[g].z.push_back(mean_z(e));
+            if (std::count_if(sets.begin(), sets.end(), [](const ExtrusionEntitiesPtr &p) { return !p.empty(); }) > 1) {
+                constexpr double Reach = 0.55, Rise = 0.03;
+                const auto key = [](double x, double y) { return (int64_t(std::floor(x / Reach)) << 32) ^ (int64_t(std::floor(y / Reach)) & 0xffffffff); };
+                std::array<std::unordered_map<int64_t, std::vector<Vec3d>>, 4> pts;
+                for (size_t si = 0; si < 4; ++si)
+                    for (const ExtrusionEntity *e : sets[si]) {
+                        const auto &pl = static_cast<const ExtrusionPathConformal *>(e)->polyline.points;
+                        for (size_t i = 1; i < pl.size(); ++i) {
+                            const Vec3d a = unscale(pl[i - 1]), b = unscale(pl[i]);
+                            const int   m = std::max(1, int(std::ceil((b - a).head<2>().norm() / 0.25)));
+                            for (int j = 0; j <= m; ++j) {
+                                const Vec3d q = a + (b - a) * (double(j) / m);
+                                pts[si][key(q.x(), q.y())].push_back(q);
+                            }
                         }
                     }
-                }
-            const auto conflicts = [&](size_t a, size_t b) {
-                size_t n = 0;
-                for (const auto &[k, list] : pts[b])
-                    for (const Vec3d &q : list) {
-                        bool hit = false;
-                        for (int dx = -1; dx <= 1 && !hit; ++dx)
-                            for (int dy = -1; dy <= 1 && !hit; ++dy)
-                                if (auto it = pts[a].find(key(q.x() + dx * Reach, q.y() + dy * Reach)); it != pts[a].end())
-                                    for (const Vec3d &p : it->second)
-                                        if ((p - q).head<2>().squaredNorm() < Reach * Reach && p.z() > q.z() + Rise) {
-                                            hit = true;
-                                            break;
-                                        }
-                        n += hit;
-                    }
-                return n;
-            };
-            std::array<std::array<size_t, 4>, 4> c {};
-            for (size_t x = 0; x < 4; ++x)
-                for (size_t y = 0; y < 4; ++y)
-                    if (x != y && !sets[x]->empty() && !sets[y]->empty())
-                        c[x][y] = conflicts(x, y);
-            std::array<size_t, 4> perm { 0, 1, 2, 3 }, best_perm = perm;
-            size_t best = std::numeric_limits<size_t>::max();
-            do {
-                size_t n = 0;
+                const auto conflicts = [&](size_t a, size_t b) {
+                    size_t n = 0;
+                    for (const auto &[k, list] : pts[b])
+                        for (const Vec3d &q : list) {
+                            bool hit = false;
+                            for (int dx = -1; dx <= 1 && !hit; ++dx)
+                                for (int dy = -1; dy <= 1 && !hit; ++dy)
+                                    if (auto it = pts[a].find(key(q.x() + dx * Reach, q.y() + dy * Reach)); it != pts[a].end())
+                                        for (const Vec3d &p : it->second)
+                                            if ((p - q).head<2>().squaredNorm() < Reach * Reach && p.z() > q.z() + Rise) {
+                                                hit = true;
+                                                break;
+                                            }
+                            n += hit;
+                        }
+                    return n;
+                };
+                std::array<std::array<size_t, 4>, 4> c {};
                 for (size_t x = 0; x < 4; ++x)
-                    for (size_t y = x + 1; y < 4; ++y)
-                        n += c[perm[x]][perm[y]];
-                if (n < best)
-                    best = n, best_perm = perm;
-            } while (std::next_permutation(perm.begin(), perm.end()));
-            for (size_t x = 0; x < 4; ++x)
-                chosen[x] = sets[best_perm[x]];
+                    for (size_t y = 0; y < 4; ++y)
+                        if (x != y && !sets[x].empty() && !sets[y].empty())
+                            c[x][y] = conflicts(x, y);
+                std::array<size_t, 4> perm { 0, 1, 2, 3 }, best_perm = perm;
+                size_t best = std::numeric_limits<size_t>::max();
+                do {
+                    size_t n = 0;
+                    for (size_t x = 0; x < 4; ++x)
+                        for (size_t y = x + 1; y < 4; ++y)
+                            n += c[perm[x]][perm[y]];
+                    if (n < best)
+                        best = n, best_perm = perm;
+                } while (std::next_permutation(perm.begin(), perm.end()));
+                parts[g].chosen = best_perm;
+            }
         }
-        ExtrusionEntityCollection group;
-        for (ExtrusionEntitiesPtr *part : chosen) {
+    });
+    out.groups.resize(parts.size());
+    for (size_t g = 0; g < parts.size(); ++g) {
+        ExtrusionEntityCollection &group = out.groups[g];
+        out.group_layers.push_back(parts[g].layer);
+        std::array<size_t, 5> set_begin {};
+        for (size_t x = 0; x < 4; ++x)
+            set_begin[x + 1] = set_begin[x] + parts[g].sets[x].size();
+        for (const size_t part : parts[g].chosen) {
             std::vector<std::pair<double, ExtrusionEntity *>> left;
-            for (ExtrusionEntity *e : *part)
-                left.emplace_back(mean_z(e), e);
+            for (size_t i = 0; i < parts[g].sets[part].size(); ++i)
+                left.emplace_back(parts[g].z[set_begin[part] + i], parts[g].sets[part][i]);
             std::stable_sort(left.begin(), left.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
             for (size_t s = 0; s < left.size();) {
                 size_t e = s + 1;
@@ -1243,26 +1370,30 @@ FieldOrder band_order_roads(std::vector<FieldRoad> &roads, size_t layers, double
                 s = e;
             }
         }
-        for (const auto &[h, s] : before) {
-            auto &v = group.entities;
-            const auto road_is = [&](size_t r) { return [&road_of, r](const ExtrusionEntity *e) { auto it = road_of.find(e); return it != road_of.end() && it->second == r; }; };
-            const auto first_s = std::find_if(v.begin(), v.end(), road_is(s));
-            if (first_s == v.end())
-                continue;
-            ExtrusionEntitiesPtr moved;
-            std::copy_if(first_s, v.end(), std::back_inserter(moved), road_is(h));
-            if (moved.empty())
-                continue;
-            v.erase(std::remove_if(first_s, v.end(), road_is(h)), v.end());
-            v.insert(std::find_if(v.begin(), v.end(), road_is(s)), moved.begin(), moved.end());
-        }
-        constexpr double SimplifyTolerance = 0.01;
-        for (ExtrusionEntity *e : group.entities)
-            static_cast<ExtrusionPathConformal *>(e)->simplify(SimplifyTolerance);
-        link_roads(group.entities, domains != nullptr && key.second < domains->size() ? &(*domains)[key.second] : nullptr);
-        out.groups.push_back(std::move(group));
-        out.group_layers.push_back(key.second);
     }
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, parts.size(), 1), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t g = range.begin(); g < range.end(); ++g) {
+            ExtrusionEntityCollection &group = out.groups[g];
+            for (const auto &[h, s] : before) {
+                auto &v = group.entities;
+                const auto road_is = [&](size_t r) { return [&road_of, r](const ExtrusionEntity *e) { auto it = road_of.find(e); return it != road_of.end() && it->second == r; }; };
+                const auto first_s = std::find_if(v.begin(), v.end(), road_is(s));
+                if (first_s == v.end())
+                    continue;
+                ExtrusionEntitiesPtr moved;
+                std::copy_if(first_s, v.end(), std::back_inserter(moved), road_is(h));
+                if (moved.empty())
+                    continue;
+                v.erase(std::remove_if(first_s, v.end(), road_is(h)), v.end());
+                v.insert(std::find_if(v.begin(), v.end(), road_is(s)), moved.begin(), moved.end());
+            }
+            constexpr double SimplifyTolerance = 0.01;
+            for (ExtrusionEntity *e : group.entities)
+                static_cast<ExtrusionPathConformal *>(e)->simplify(SimplifyTolerance);
+            const size_t layer = parts[g].layer;
+            link_roads(group.entities, domains != nullptr && layer < domains->size() ? &(*domains)[layer] : nullptr);
+        }
+    });
     if (stats) {
         stats->band      = band;
         stats->offset    = offset;

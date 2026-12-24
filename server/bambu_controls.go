@@ -15,6 +15,7 @@ type BambuControl struct {
 	Min    int  `json:"min"`
 	Max    int  `json:"max"`
 	Modern bool `json:"modern,omitempty"`
+	script func(int) string
 }
 
 type BambuControls struct {
@@ -77,19 +78,22 @@ type bambuControlRequest struct {
 
 func (c *BambuControls) command(in bambuControlRequest) (map[string]any, error) {
 	if c == nil || in.Value == nil {
-		return nil, errors.New("Please provide a valid printer control and a whole-number value.")
+		return nil, errors.New("Pick a valid control and a whole-number value.")
 	}
 	value := *in.Value
 	switch in.Control {
 	case "chamber":
 		if c.Chamber == nil || value < c.Chamber.Min || value > c.Chamber.Max {
-			return nil, errors.New("That chamber temperature is outside your printer's supported range.")
+			if c.Chamber != nil {
+				return nil, fmt.Errorf("%d °C is outside the chamber range (%d–%d °C).", value, c.Chamber.Min, c.Chamber.Max)
+			}
+			return nil, errors.New("No controllable chamber heater on this printer.")
 		}
 		return map[string]any{"command": "set_ctt", "ctt_val": value}, nil
 	case "fan":
 		fan, ok := c.Fans[in.Fan]
 		if !ok || value < fan.Min || value > fan.Max || value < 0 || value > 100 {
-			return nil, errors.New("The fan speed can't be adjusted to that level in the current air-duct mode.")
+			return nil, errors.New("That fan speed isn't allowed in the current air-duct mode.")
 		}
 		if fan.Modern {
 			return map[string]any{"command": "set_fan", "fan_index": fan.Index, "speed": value}, nil
@@ -98,25 +102,10 @@ func (c *BambuControls) command(in bambuControlRequest) (map[string]any, error) 
 		gear := (3*step + 1) / 2
 		return map[string]any{"command": "gcode_line", "param": fmt.Sprintf("M106 P%d S%d\n", fan.Index, gear*17)}, nil
 	}
-	return nil, errors.New("Unrecognized printer control.")
+	return nil, errors.New("Unknown printer control.")
 }
 
-func (s *Server) deviceControl(w http.ResponseWriter, r *http.Request) {
-	p := s.sends.printer(r.PathValue("printer"))
-	if p == nil || p.Kind == "bambu-connect" {
-		fail(w, 404, "printer_doesnt_have_active")
-		return
-	}
-	var in bambuControlRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&in); err != nil {
-		fail(w, 400, "expected_printer_control_name")
-		return
-	}
-	status, ok := s.sends.hub.current(p.Printer)
-	if !ok || !status.Online {
-		fail(w, 409, "hang_second_waiting_live")
-		return
-	}
+func bambuDeviceCommand(status PrinterStatus, in bambuControlRequest) (string, map[string]any, error) {
 	command, err := status.Controls.command(in)
 	scope := "print"
 	if in.Value != nil {
@@ -137,7 +126,7 @@ func (s *Server) deviceControl(w http.ResponseWriter, r *http.Request) {
 			} else if value >= 0 && value <= maxTemp {
 				command, err = map[string]any{"command": "gcode_line", "param": fmt.Sprintf("%s S%d\n", gcode, value)}, nil
 			} else {
-				err = errors.New("That target temperature is outside your printer's supported range.")
+				err = fmt.Errorf("%d °C is outside the supported range (0–%d °C).", value, maxTemp)
 			}
 		case "speed":
 			if value >= 1 && value <= 4 {
@@ -154,6 +143,26 @@ func (s *Server) deviceControl(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	return scope, command, err
+}
+
+func (s *Server) deviceControl(w http.ResponseWriter, r *http.Request) {
+	p := s.sends.printer(r.PathValue("printer"))
+	if p == nil || p.capabilities().external {
+		fail(w, 404, "printer_doesnt_have_active")
+		return
+	}
+	var in bambuControlRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&in); err != nil {
+		fail(w, 400, "expected_printer_control_name")
+		return
+	}
+	status, ok := s.sends.hub.current(p.Printer)
+	if !ok || !status.Online {
+		fail(w, 409, "hang_second_waiting_live")
+		return
+	}
+	_, _, err := bambuDeviceCommand(status, in)
 	if err != nil {
 		fail(w, 422, "bambu_controls_unprocessable", err.Error())
 		return
@@ -170,14 +179,12 @@ func (s *Server) deviceControl(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), controlWait)
 	defer cancel()
-	if p.Kind == "bambu-lan" {
-		result := s.runBambuCommand(ctx, p, secret, bambuCommand{scope: scope, body: command, codes: "control", what: "the " + in.Control + " change",
-			judge: shownBy(in.shownBy)})
+	result, err := p.driver().controlDevice(ctx, s, p, secret, in, status)
+	if result != nil {
 		audit(map[string]any{"event": "printer_device_control", "printer": p.Printer, "control": in.Control, "fan": in.Fan, "value": *in.Value, "client": s.clientIP(r), "state": result.State, "error": result.Error})
 		writeJSON(w, result.status(), result)
 		return
 	}
-	err = controlHostDevice(ctx, p, secret, in)
 	audit(map[string]any{"event": "printer_device_control", "printer": p.Printer, "control": in.Control, "fan": in.Fan, "value": *in.Value, "client": s.clientIP(r), "error": fmt.Sprint(err)})
 	if err != nil {
 		fail(w, 502, "bambu_controls_upstream", redact(err.Error(), secret))

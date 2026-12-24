@@ -1,9 +1,9 @@
-import { IDLE_JOB, effectiveConfig, getState, markStale, newId, setState, subscribeStore, toast, type JobView, type PlateObject, type State } from '../state/store';
+import { IDLE_JOB, effectiveConfig, getState, newId, setState, subscribeStore, toast, type JobView, type PlateObject, type State } from '../state/store';
 import { documentGeneration, undoable } from '../state/history';
 import { bedArea, canExport, exportFilename, slice } from '../actions';
 import { arrange, nextFreeSpot } from './geometry';
 import { confirmDialog, numberDialog, promptDialog } from '../components/Ask';
-import { hasPrintableObjects, outputKind } from '../slice-input';
+import { hasPrintableObjects, outputKind, plateSignature } from '../slice-input';
 import { appUrl } from '../app-url';
 import { mutation, responseError } from '../api/access';
 import { output } from '../flow/output';
@@ -91,7 +91,6 @@ export function setPlateSettings(name: string, settings: Record<string, string>)
     const plates = listedPlates(st);
     return {
       projectPlates: plates.map((p) => (p.index === st.plateIndex ? { ...p, name, settings: { ...Object.fromEntries(Object.entries(p.settings).filter(([k]) => !(PLATE_KEYS as readonly string[]).includes(k))), ...settings } } : p)),
-      job: markStale(st.job),
     };
   }));
 }
@@ -152,7 +151,7 @@ export function moveToPlate(ids: number[], index: number, shift?: [number, numbe
     return {
       objects: st.objects.filter((o) => !ids.includes(o.id)),
       projectPlates: st.projectPlates.map((p) => (p.index === index ? { ...p, objects: placed } : p)),
-      selected: null, job: markStale(st.job),
+      selected: null,
     };
   }));
 }
@@ -171,9 +170,20 @@ export function setPlateJob(index: number, job: JobView) {
 
 export const clearPlateJobs = () => plateJobs.clear();
 
+const judged = new WeakMap<JobView, { revision: number; job: JobView }>();
+function judgedJob(s: State): JobView {
+  const { job, docRevision: revision } = s;
+  if (!job.plateSignature || job.stale) return job;
+  let known = judged.get(job);
+  if (known?.revision !== revision) judged.set(job, known = { revision, job: job.plateSignature === plateSignature(s) ? job : { ...job, stale: true } });
+  return known.job;
+}
+
 function asPlate(s: State, index: number): State | null {
   const plate = currentPlates(s).find((p) => p.index === index);
-  return plate ? { ...s, projectPlates: currentPlates(s), objects: plate.objects, events: plate.events ?? [], plateIndex: index, job: plateJob(s, index) } : null;
+  if (!plate) return null;
+  const at = { ...s, projectPlates: currentPlates(s), objects: plate.objects, events: plate.events ?? [], plateIndex: index, job: plateJob(s, index) };
+  return index === s.plateIndex ? at : { ...at, job: judgedJob(at) };
 }
 
 const settled = (generation: number, index: number) => new Promise<void>((resolve) => {

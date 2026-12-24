@@ -60,6 +60,9 @@ type SliceSpec struct {
 	SimplifyMaxError       float64                    `json:"simplify_max_error,omitempty"`
 	DracoBits              int                        `json:"draco_bits,omitempty"`
 	SimplifyTriangles      int                        `json:"simplify_triangles,omitempty"`
+	StepLinearDeflection   *float64                   `json:"step_linear_deflection,omitempty"`
+	StepAngleDeflection    *float64                   `json:"step_angle_deflection,omitempty"`
+	StepSplitCompound      bool                       `json:"step_split_compound,omitempty"`
 	Budget                 *float64                   `json:"budget,omitempty"`
 	Angle                  *float64                   `json:"angle,omitempty"`
 	DepthValue             *float64                   `json:"depth,omitempty"`
@@ -106,14 +109,13 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	controller := http.NewResponseController(w)
-	deadline := time.Now().Add(uploadIdleTimeout)
-	if err := controller.SetReadDeadline(deadline); err != nil {
+	body, err := newUploadBody(http.MaxBytesReader(w, r.Body, maxSpecBytes), controller, s.cfg.UploadMinRate)
+	if err != nil {
 		fail(w, 500, "couldnt_set_upload_timeout")
 		return
 	}
 	defer controller.SetReadDeadline(time.Time{})
-	r.Body = &uploadBody{ReadCloser: http.MaxBytesReader(w, r.Body, maxSpecBytes),
-		controller: controller, rate: s.cfg.UploadMinRate, rateDeadline: deadline}
+	r.Body = body
 	var spec SliceSpec
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -275,6 +277,15 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 			return nil
 		}
 	}
+	if slices.ContainsFunc(spec.Files, func(f SpecFile) bool { return strings.EqualFold(filepath.Ext(f.Name), ".3mf") }) {
+		select {
+		case projectReads <- struct{}{}:
+			defer func() { <-projectReads }()
+		case <-r.Context().Done():
+			return nil
+		}
+	}
+	spec.Plate, spec.ProjectEdits = cleanNames(spec.Plate, 3), cleanNames(spec.ProjectEdits, 3)
 	req := JobRequest{Orient: spec.Operation == "orient" || spec.Operation == "orient-scores", AutoOrient: spec.Orient, Output: spec.Output, Filename: spec.Filename}
 	if v := r.Header.Get(sessionHeader); len(v) <= 256 {
 		req.Session = v
@@ -511,7 +522,7 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 			fail(w, 400, "calibration_takes_no_files")
 		default:
 			req.Calib, req.CalibParams, req.CalibHead = kind, params, spec.CalibHead
-			started = s.startJob(w, j, req, presets)
+			started = s.startJob(w, r, j, req, presets)
 			if started {
 				return j
 			}
@@ -523,7 +534,7 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 			fail(w, 400, "text_takes_no_files")
 			return nil
 		}
-		started = s.startJob(w, j, req, presets)
+		started = s.startJob(w, r, j, req, presets)
 		if started {
 			return j
 		}
@@ -556,7 +567,28 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 		} else if err != nil {
 			fail(w, 500, "http_internal", err.Error())
 			return nil
+		} else if ext == ".3mf" {
+			if err := cleanProjectNames(r.Context(), filepath.Join(j.Dir, "input", name)); err != nil {
+				fail(w, projectFailureStatus(err), "http_invalid", err.Error())
+				return nil
+			}
 		}
+	}
+	if spec.StepLinearDeflection != nil || spec.StepAngleDeflection != nil || spec.StepSplitCompound {
+		if !slices.ContainsFunc(req.Files, isStep) {
+			fail(w, 400, "step_options_need_step")
+			return nil
+		}
+		if v := spec.StepLinearDeflection; v != nil && !(*v >= 0.001 && *v <= 0.1) {
+			fail(w, 400, "must_v_v", "step_linear_deflection", 0.001, 0.1)
+			return nil
+		}
+		if v := spec.StepAngleDeflection; v != nil && !(*v >= 0.01 && *v <= 1) {
+			fail(w, 400, "must_v_v", "step_angle_deflection", 0.01, 1.0)
+			return nil
+		}
+		req.StepLinearDeflection, req.StepAngleDeflection = numberValue(spec.StepLinearDeflection), numberValue(spec.StepAngleDeflection)
+		req.StepSplitCompound = spec.StepSplitCompound
 	}
 	if len(missing) > 0 {
 		writeJSON(w, 409, map[string]any{"error": "Re-syncing your model files with the slicing service…", "code": "blob_missing", "missing": missing})
@@ -619,9 +651,9 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 		return nil
 	}
 	if !req.Plate && !req.Explode && strings.EqualFold(filepath.Ext(req.Files[0]), ".3mf") {
-		layout, layoutErr := readProjectLayout(filepath.Join(j.Dir, "input", req.Files[0]))
+		layout, layoutErr := readProjectLayout(r.Context(), filepath.Join(j.Dir, "input", req.Files[0]))
 		if layoutErr != nil {
-			fail(w, 400, "http_invalid", layoutErr.Error())
+			fail(w, projectFailureStatus(layoutErr), "http_invalid", layoutErr.Error())
 			return nil
 		}
 		if req.PlateIndex > 0 && req.Output != "3mf" {
@@ -655,8 +687,8 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 			fail(w, 400, "project_instances_needs_non")
 			return nil
 		}
-		if err := projectTransformsWorkaround(filepath.Join(j.Dir, "input", req.Files[0]), instances); err != nil {
-			fail(w, 400, "http_invalid", err.Error())
+		if err := projectTransformsWorkaround(r.Context(), filepath.Join(j.Dir, "input", req.Files[0]), instances); err != nil {
+			fail(w, projectFailureStatus(err), "http_invalid", err.Error())
 			return nil
 		}
 	}
@@ -671,7 +703,7 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 			return nil
 		}
 		if err := patchProjectSettings(filepath.Join(j.Dir, "input", req.Files[0]), settings); err != nil {
-			fail(w, 400, "http_invalid", err.Error())
+			fail(w, projectFailureStatus(err), "http_invalid", err.Error())
 			return nil
 		}
 		req.ProjectSettings = settings
@@ -702,8 +734,8 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 		fail(w, 400, "mesh_operation_takes_v", want)
 		return nil
 	}
-	if req.Cut != "" && (req.Output != "gcode" || req.Plate || len(req.Files) != 1 || !strings.EqualFold(filepath.Ext(req.Files[0]), ".stl")) {
-		fail(w, 400, "cut_requires_one_stl")
+	if req.Cut != "" && (req.Output != "gcode" && req.Output != "3mf" || req.Plate || len(req.Files) != 1 || !allSTL(req.Files) && !strings.EqualFold(filepath.Ext(req.Files[0]), ".3mf")) {
+		fail(w, 400, "cut_requires_one_model")
 		return nil
 	}
 	if (req.Arrange || req.WipeTower) && (!req.Plate || req.Output != "gcode") {
@@ -719,17 +751,17 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 		return nil
 	}
 	if !req.SupportFins && !req.Orient && !req.Arrange && !req.WipeTower && !req.Explode && req.Cut == "" && req.MeshOp == "" && req.Output != "3mf" && !overlayOutput(req.Output) {
-		if err := validatePlateBounds(filepath.Join(j.Dir, "input"), req, presets.machine, rawPlate); err != nil {
+		if err := validatePlateBounds(r.Context(), filepath.Join(j.Dir, "input"), req, presets.machine, rawPlate); err != nil {
 			var outside outsideBedError
 			if errors.As(err, &outside) {
 				fail(w, 400, "outside_build_plate", outside.name, outside.extent)
 			} else {
-				fail(w, 400, "http_invalid", err.Error())
+				fail(w, projectFailureStatus(err), "http_invalid", err.Error())
 			}
 			return nil
 		}
 	}
-	started = s.startJob(w, j, req, presets)
+	started = s.startJob(w, r, j, req, presets)
 	if started {
 		return j
 	}
@@ -742,8 +774,8 @@ var calibKinds = map[string]bool{"cornering": true, "flow-rate": true, "input-sh
 var calibHead = regexp.MustCompile(`^[a-z0-9_-]{0,64}$`)
 var calibParams = regexp.MustCompile(`^([a-z_]+=[A-Za-z0-9_.;-]*(,[a-z_]+=[A-Za-z0-9_.;-]*)*)?$`)
 
-func (s *Server) startJob(w http.ResponseWriter, j *Job, req JobRequest, presets *jobPresets) bool {
-	if problem := s.validateJobMethods(j, req, presets); problem != nil {
+func (s *Server) startJob(w http.ResponseWriter, r *http.Request, j *Job, req JobRequest, presets *jobPresets) bool {
+	if problem := s.validateJobMethods(r.Context(), j, req, presets); problem != nil {
 		writeJSON(w, 409, problem)
 		return false
 	}

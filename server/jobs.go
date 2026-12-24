@@ -59,6 +59,9 @@ type JobRequest struct {
 	TextSurface            []string         `json:"text_surface,omitempty"`
 	ExportFormat           string           `json:"export_format,omitempty"`
 	DracoBits              int              `json:"draco_bits,omitempty"`
+	StepLinearDeflection   float64          `json:"step_linear_deflection,omitempty"`
+	StepAngleDeflection    float64          `json:"step_angle_deflection,omitempty"`
+	StepSplitCompound      bool             `json:"step_split_compound,omitempty"`
 	Printer                string           `json:"printer"`
 	Process                string           `json:"process"`
 	Filaments              []string         `json:"filaments"`
@@ -121,6 +124,9 @@ type Job struct {
 
 	clearanceOnce sync.Once
 	clearance     clearanceVerdict
+
+	objectsOnce sync.Once
+	objects     []PrintObject
 
 	mu            sync.Mutex
 	transitions   []JobTransition
@@ -439,9 +445,7 @@ func NewJobManager(cfg Config) (*JobManager, error) {
 	m.dispatchLocked()
 	m.mu.Unlock()
 	go m.reap()
-	if jobResultWarm != nil {
-		go jobResultWarm(m)
-	}
+	go warmJobResults(m)
 	return m, nil
 }
 
@@ -742,6 +746,15 @@ func (m *JobManager) toolArgs(j *Job) []string {
 		"--process", r.Process,
 	}
 	args = append(args, stageCacheArgs(m)...)
+	if r.StepLinearDeflection > 0 {
+		args = append(args, "--step-linear-deflection", strconv.FormatFloat(r.StepLinearDeflection, 'f', -1, 64))
+	}
+	if r.StepAngleDeflection > 0 {
+		args = append(args, "--step-angle-deflection", strconv.FormatFloat(r.StepAngleDeflection, 'f', -1, 64))
+	}
+	if r.StepSplitCompound {
+		args = append(args, "--step-split-compound")
+	}
 	if r.AutoOrient {
 		args = append(args, "--auto-orient")
 	}
@@ -762,7 +775,11 @@ func (m *JobManager) toolArgs(j *Job) []string {
 		return append(args, flag, filepath.Join(in, r.Files[0]))
 	}
 	if r.Cut != "" {
-		args = append(args, "--cut-only", r.Cut, "--cut-keep", r.CutKeep, "-o", j.OutputPath("stl"))
+		output := "stl"
+		if r.Output == "3mf" {
+			output = "3mf"
+		}
+		args = append(args, "--cut-only", r.Cut, "--cut-keep", r.CutKeep, "-o", j.OutputPath(output))
 		if r.CutPlaceLower {
 			args = append(args, "--cut-place-lower")
 		}
@@ -867,7 +884,7 @@ func (m *JobManager) run(ctx context.Context, j *Job) {
 	args := m.toolArgs(j)
 	j.log("server", "nonplanar_slice_tool "+quoteArgs(args))
 	j.log("server", fmt.Sprintf("argv_chars %d", len(m.cfg.Tool)+1+len(quoteArgs(args))))
-	if jobResultGet != nil && jobResultGet(m, j, args) {
+	if restoreJobResult(m, j, args) {
 		return
 	}
 	if overlayOutput(j.Request.Output) && m.previewCached(j, args) {
@@ -959,6 +976,20 @@ func (m *JobManager) run(ctx context.Context, j *Job) {
 				if e1 == nil && e2 == nil && e3 == nil && validPiece(f[1]) && !math.IsNaN(volume) && !math.IsInf(volume, 0) {
 					pieces = append(pieces, map[string]any{"side": f[1], "triangles": triangles, "open_edges": open, "volume_mm3": volume})
 				}
+			} else if j.Request.Cut != "" && len(f) == 14 && f[0] == "cut_frame" {
+				frame := make([]float64, 12)
+				for i := range frame {
+					value, err := strconv.ParseFloat(f[i+2], 64)
+					if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+						return
+					}
+					frame[i] = value
+				}
+				for _, p := range pieces {
+					if p["side"] == f[1] {
+						p["frame"] = frame
+					}
+				}
 			}
 		})
 	}()
@@ -1003,7 +1034,11 @@ func (m *JobManager) run(ctx context.Context, j *Job) {
 	if j.Request.Cut != "" {
 		raw, recordErr = json.Marshal(map[string]any{"pieces": pieces})
 		for _, p := range pieces {
-			if _, err := os.Stat(j.PiecePath(p["side"].(string))); err != nil {
+			path := j.PiecePath(p["side"].(string))
+			if j.Request.Output == "3mf" {
+				path = j.OutputPath("3mf")
+			}
+			if _, err := os.Stat(path); err != nil {
 				recordErr = errors.New("missing cut piece " + p["side"].(string))
 			}
 		}
@@ -1072,8 +1107,13 @@ func (m *JobManager) run(ctx context.Context, j *Job) {
 				return
 			}
 		}
-		if jobResultPut != nil && ctx.Err() == nil {
-			jobResultPut(m, j, args, raw)
+		if previewableRequest(j.Request) {
+			if err := packFile(j.OutputPath("gcode")); err != nil {
+				log.Printf("job %s G-code left uncompressed: %v", j.ID, err)
+			}
+		}
+		if ctx.Err() == nil {
+			storeJobResult(m, j, args, raw)
 		}
 		j.setState(StateDone, "")
 	}

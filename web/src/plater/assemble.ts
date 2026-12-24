@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { getState, markStale, newId, setState, type PlateObject, type Volume } from '../state/store';
+import { getState, newId, setState, type PlateObject, type Volume } from '../state/store';
 import { undoable } from '../state/history';
 import { bakeStl, instanceMatrix, volumeGeometry } from './geometry';
 
@@ -45,6 +45,6 @@ export async function assemble(ids: number[]) {
   undoable('Assemble', () => setState((s) => {
     const at = s.objects.findIndex((o) => o.id === o0.id);
     const rest = s.objects.filter((o) => !ids.includes(o.id));
-    return { objects: [...rest.slice(0, at), merged, ...rest.slice(at)], selected: { object: merged.id, instance: merged.instances[0].id }, job: markStale(s.job) };
+    return { objects: [...rest.slice(0, at), merged, ...rest.slice(at)], selected: { object: merged.id, instance: merged.instances[0].id } };
   }));
 }

@@ -107,6 +107,7 @@ type Filament struct {
 	Product  string                     `json:"product"`
 	Settings map[string]json.RawMessage `json:"settings,omitempty"`
 	Aliases []string `json:"aliases,omitempty"`
+	Printers []string `json:"printers,omitempty"`
 	Problem *Problem `json:"-"`
 }
 
@@ -134,6 +135,7 @@ type Process struct {
 	HeightRule      string                     `json:"heightRule,omitempty"`
 	SpeedModel      *SpeedModel                `json:"speedModel,omitempty"`
 	Product string `json:"product,omitempty"`
+	Printers []string `json:"printers,omitempty"`
 	Problem           *Problem `json:"-"`
 }
 

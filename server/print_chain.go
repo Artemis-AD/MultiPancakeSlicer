@@ -55,7 +55,7 @@ type printChainSource struct {
 func openPrintChainSource(job *Job) (printChainSource, error) {
 	path := job.OutputPath(job.Request.Output)
 	if job.Request.Output == "gcode" {
-		return printChainSource{open: func() (io.ReadCloser, error) { return os.Open(path) }}, nil
+		return printChainSource{open: func() (io.ReadCloser, error) { return openStored(path) }}, nil
 	}
 	archive, err := zip.OpenReader(path)
 	if err != nil {

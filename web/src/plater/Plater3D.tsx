@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { CameraViews } from './CameraViews';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { selectionValues } from '../profiles/view';
-import { effectiveConfig, getState, isSelected, markStale, selectionOf, toggleSelection, printerPreset, setPaint, setState, subscribeStore, updateInstance, updateObject, updateVolume, useStore, type CutConnector, type Instance, type PlateObject, type SeamMode, type State, type Volume, type VolumeType } from '../state/store';
+import { effectiveConfig, getState, isSelected, selectionOf, toggleSelection, printerPreset, setPaint, setState, subscribeStore, updateInstance, updateObject, updateVolume, useStore, type CutConnector, type Instance, type PlateObject, type SeamMode, type State, type Volume, type VolumeType } from '../state/store';
 import { HOVER_COLOR, SELECTION_COLOR, SelectionBounds, selectedSurface } from './selectionVisual';
 import { PaintView } from './paintView';
 import { viewOptions, subscribeViewOptions } from './viewOptions';
@@ -378,7 +378,7 @@ export default function Plater3D() {
     selectionColours();
     const tint = (s: State) => {
       const xray = viewOptions().xray && !isPaint(s.gizmo) && s.gizmo !== 'layers';
-      const link = hoverLink();
+      const linked = hoverLink(), link = s.objects.some((o) => o.id === linked?.object) ? linked : null;
       const over = (object: number, instance: number, volume?: number) => link?.source === 'list'
         ? link.object === object && (link.instance === undefined || link.instance === instance)
         : hovered === instance && hoveredVolume === volume;
@@ -606,6 +606,7 @@ void main() {
       if (cutInstance !== null && (!show || cutInstance !== t!.inst.id)) {
         const m = meshes.get(cutInstance);
         if (m) m.visible = true;
+        for (const [key, v] of volumeMeshes) if (key.startsWith(`${cutInstance}:`)) v.visible = true;
         cutInstance = null;
       }
       for (const o of [cutPlane, ...cutParts, jointMarks]) {
@@ -615,6 +616,10 @@ void main() {
       if (!t) return;
       const mesh = meshes.get(t.inst.id);
       if (mesh) mesh.visible = false;
+      for (const v of t.o.volumes ?? []) {
+        const part = v.type === 'part' && volumeMeshes.get(`${t.inst.id}:${v.id}`);
+        if (part) part.visible = false;
+      }
       cutInstance = t.inst.id;
       const n = cutNormal(s.cut!), p = cutPoint(s, s.cut!)!;
       const size = instanceBox(t.o, t.inst).getSize(new THREE.Vector3());
@@ -623,6 +628,18 @@ void main() {
       cutPlane.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
       cutPlane.scale.set(side, side, 1);
       cutParts.forEach((m, k) => {
+        const solids = (t.o.volumes ?? []).filter((v) => v.type === 'part');
+        while (m.children.length > solids.length) m.remove(m.children[m.children.length - 1]);
+        while (m.children.length < solids.length) {
+          const child = new THREE.Mesh(undefined, m.material);
+          child.matrixAutoUpdate = false;
+          m.add(child);
+        }
+        solids.forEach((v, i) => {
+          const child = m.children[i] as THREE.Mesh;
+          child.geometry = v.geometry;
+          child.matrix.fromArray(v.matrix);
+        });
         m.geometry = t.o.geometry;
         m.matrix.copy(instanceMatrix(t.o, t.inst));
         m.matrixWorldNeedsUpdate = true;
@@ -1194,7 +1211,7 @@ void main() {
       clearTimeout(settle);
       setState((s) => ({ objects: s.objects.map((o) => o.instances.some((i) => positions.has(i.id)) ? { ...o,
         instances: o.instances.map((i) => positions.has(i.id) ? { ...i, ...positions.get(i.id)! } : i),
-      } : o), job: markStale(s.job) }));
+      } : o) }));
     };
     const onUp = (ev: PointerEvent) => {
       if (rect) {
@@ -1233,7 +1250,7 @@ void main() {
       }
       if (towerDrag?.moved && tower.dragAt) {
         const t = getState().wipeTower, at = t ? TowerView.inBed(tower.dragAt, t, parsePoints(printerPreset(getState())?.config.printable_area)) : tower.dragAt;
-        undoable('Move', () => setState((st) => ({ wipeTowerPos: { ...st.wipeTowerPos, [st.plateIndex]: at }, job: markStale(st.job) })));
+        undoable('Move', () => setState((st) => ({ wipeTowerPos: { ...st.wipeTowerPos, [st.plateIndex]: at } })));
       }
       tower.dragAt = null;
       towerDrag = null;

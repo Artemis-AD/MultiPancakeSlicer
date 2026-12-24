@@ -27,6 +27,9 @@ const WARNING_TEXTS: Record<string, ((p: Record<string, unknown>) => string) | n
   multiplanar_auto: () => 'Auto printed it in several planes',
   rotary_planar: () => 'Printed with flat layers on the rotary axis',
   sublayer_walls_skipped: () => 'Sub-layer walls were skipped',
+  loop_pile_skipped: () => 'Loop pile skipped',
+  vase_waves_skipped: () => 'Rim waves skipped',
+  vase_waves_limited: (p) => `Rim height lowered to ${p.height} mm`,
   atom_toolpath_note: () => 'Note from the imported toolpath',
   head_profile_fallback: () => "This printer's head shape isn't known, so a generic one was used for clearance",
   object_path_conflict: (p) => `Toolpaths for ${p.first} and ${p.second} overlap near Z ${n(p.height)} mm—move them farther apart or merge them.`,
@@ -62,7 +65,7 @@ const WARNING_TEXTS: Record<string, ((p: Record<string, unknown>) => string) | n
   object_warning: null,
 };
 const WITH_DETAIL = new Set(['curved_top_flat_share', 'curved_shells_only', 'smooth_morph_limited', 'auto_printed_curved', 'auto_switched_flat',
-  'slant_flat', 'multiplanar_auto', 'rotary_planar', 'sublayer_walls_skipped', 'atom_toolpath_note', 'may_need_support', 'settings_warning',
+  'slant_flat', 'multiplanar_auto', 'rotary_planar', 'sublayer_walls_skipped', 'loop_pile_skipped', 'vase_waves_skipped', 'vase_waves_limited', 'atom_toolpath_note', 'may_need_support', 'settings_warning',
   'precise_seam', 'imex_mode_fallback', 'settings_warning', 'clearance_hits', 'clearance_repair_summary', 'clearance_residual_hits', 'head_profile_fallback']);
 
 export function warningText(w: EngineWarning): string | null {

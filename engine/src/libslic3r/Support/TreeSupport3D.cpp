@@ -2476,7 +2476,7 @@ static void organic_smooth_branches_avoid_collisions(
 
     throw_on_cancel();
 
-    for (LayerIndex layer_idx = 0; layer_idx < LayerIndex(layer_collision_cache.size()); ++layer_idx)
+    tbb::parallel_for(LayerIndex(0), LayerIndex(layer_collision_cache.size()), [&layer_collision_cache, &volumes, &throw_on_cancel](LayerIndex layer_idx) {
         if (LayerCollisionCache& l = layer_collision_cache[layer_idx]; !l.min_element_radius_known())
             l.min_element_radius = 0;
         else {
@@ -2491,6 +2491,7 @@ static void organic_smooth_branches_avoid_collisions(
             l.aabbtree_lines = AABBTreeLines::build_aabb_tree_over_indexed_lines(l.lines);
             throw_on_cancel();
         }
+    });
 
     struct CollisionSphere {
         const SupportElement& element;
@@ -3184,14 +3185,29 @@ void organic_draw_branches(
     MeshSlicingParams mesh_slicing_params;
     mesh_slicing_params.mode = MeshSlicingParams::SlicingMode::Positive;
 
-    tbb::parallel_for(tbb::blocked_range<size_t>(0, trees.size(), 1),
-        [&trees, &volumes, &config, &slicing_params, &move_bounds, &mesh_slicing_params, &interface_placer, &throw_on_cancel](const tbb::blocked_range<size_t> &range) {
+    struct DrawnBranch {
+        const Branch         *branch;
+        LayerIndex            layer_begin{ 0 };
+        std::vector<Polygons> slices;
+        std::vector<Polygons> bottom_contacts;
+    };
+
+    std::vector<DrawnBranch> drawn_branches;
+    std::vector<size_t>      tree_first_branch{ 0 };
+    for (const Tree &tree : trees) {
+        for (const Branch &branch : tree.branches)
+            drawn_branches.push_back({ &branch });
+        tree_first_branch.emplace_back(drawn_branches.size());
+    }
+
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, drawn_branches.size(), 1),
+        [&drawn_branches, &volumes, &config, &slicing_params, &move_bounds, &mesh_slicing_params, &throw_on_cancel](const tbb::blocked_range<size_t> &range) {
             indexed_triangle_set    partial_mesh;
             std::vector<float>      slice_z;
-            std::vector<Polygons>   bottom_contacts;
-            for (size_t tree_id = range.begin(); tree_id < range.end(); ++ tree_id) {
-                Tree &tree = trees[tree_id];
-                for (const Branch &branch : tree.branches) {
+            for (size_t branch_id = range.begin(); branch_id < range.end(); ++ branch_id) {
+                    DrawnBranch           &drawn           = drawn_branches[branch_id];
+                    const Branch          &branch          = *drawn.branch;
+                    std::vector<Polygons> &bottom_contacts = drawn.bottom_contacts;
                     partial_mesh.clear();
                     std::pair<float, float> zspan = extrude_branch(branch.path, config, slicing_params, move_bounds, branch.has_root, partial_mesh);
                     LayerIndex layer_begin = branch.has_root ?
@@ -3212,7 +3228,6 @@ void organic_draw_branches(
                     if (slices.empty())
                         continue;
 
-                    bottom_contacts.clear();
                     const double tiny_area = tiny_area_threshold();
                     for (LayerIndex i = 0; i < LayerIndex(slices.size()); ++i) {
                         slices[i] = diff_clipped(slices[i], volumes.getCollision(0, layer_begin + i, true), ApplySafetyOffset::Yes);
@@ -3346,13 +3361,30 @@ void organic_draw_branches(
 
                     }
 
-                    recover_pending_branch_roofs(interface_placer, branch.path, layer_begin, slices);
+                    drawn.layer_begin = layer_begin;
+                    drawn.slices      = std::move(slices);
+            }
+        }, tbb::simple_partitioner());
+
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, trees.size(), 1),
+        [&trees, &drawn_branches, &tree_first_branch, &interface_placer](const tbb::blocked_range<size_t> &range) {
+            for (size_t tree_id = range.begin(); tree_id < range.end(); ++ tree_id) {
+                Tree &tree = trees[tree_id];
+                for (size_t branch_id = tree_first_branch[tree_id]; branch_id < tree_first_branch[tree_id + 1]; ++ branch_id) {
+                    DrawnBranch           &drawn           = drawn_branches[branch_id];
+                    std::vector<Polygons> &slices          = drawn.slices;
+                    std::vector<Polygons> &bottom_contacts = drawn.bottom_contacts;
+                    const LayerIndex       layer_begin     = drawn.layer_begin;
+                    if (slices.empty())
+                        continue;
+
+                    recover_pending_branch_roofs(interface_placer, drawn.branch->path, layer_begin, slices);
 
                     while (! slices.empty() && slices.back().empty()) {
                         slices.pop_back();
                     }
 
-                    layer_end = layer_begin + LayerIndex(slices.size());
+                    const LayerIndex layer_end = layer_begin + LayerIndex(slices.size());
 
                     if (layer_begin < layer_end) {
                         LayerIndex new_begin = tree.first_layer_id == -1 ? layer_begin : std::min(tree.first_layer_id, layer_begin);
@@ -3396,23 +3428,21 @@ void organic_draw_branches(
             }
         }, tbb::simple_partitioner());
 
-    tbb::parallel_for(tbb::blocked_range<size_t>(0, trees.size(), 1),
-        [&trees, &throw_on_cancel](const tbb::blocked_range<size_t> &range) {
-        for (size_t tree_id = range.begin(); tree_id < range.end(); ++ tree_id) {
-            Tree &tree = trees[tree_id];
-            for (Slice &slice : tree.slices)
-                if (slice.num_branches > 1) {
-                    if (!slice.polygons.empty())
-                        slice.polygons = union_(slice.polygons);
-                    if (!slice.bottom_contacts.empty())
-                        slice.bottom_contacts = union_(slice.bottom_contacts);
+    std::vector<Slice*> shared_slices;
+    for (Tree &tree : trees)
+        for (Slice &slice : tree.slices)
+            if (slice.num_branches > 1)
+                shared_slices.emplace_back(&slice);
+    tbb::parallel_for(size_t(0), shared_slices.size(), [&shared_slices, &throw_on_cancel](size_t slice_id) {
+        Slice &slice = *shared_slices[slice_id];
+        if (!slice.polygons.empty())
+            slice.polygons = union_(slice.polygons);
+        if (!slice.bottom_contacts.empty())
+            slice.bottom_contacts = union_(slice.bottom_contacts);
 
-                    slice.num_branches = 1;
-                }
-
-            throw_on_cancel();
-        }
-    }, tbb::simple_partitioner());
+        slice.num_branches = 1;
+        throw_on_cancel();
+    });
 
     size_t num_layers = 0;
     for (Tree &tree : trees)

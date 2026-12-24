@@ -11,6 +11,7 @@ import { LoadingState } from './components/Notices';
 import { SidebarSkeleton } from './components/SidebarSkeleton';
 import WorkspaceRail from './components/WorkspaceRail';
 import { AskHost } from './components/Ask';
+import { StepImportHost } from './components/StepImportDialog';
 import { TopBar } from './components/TopBar';
 import { graphicsCapability } from './browser-support';
 const overlays = () => import('./components/CanvasOverlays'), heights = () => import('./components/LayerHeight');
@@ -76,11 +77,13 @@ import { useMachine } from './flow/fsm';
 import { setup as setupFlow } from './onboarding/setup-flow';
 const useSetup = <T,>(sel: (s: ReturnType<typeof setupFlow.get>) => T) => useMachine(setupFlow, sel);
 import { threeReady } from './three-runtime';
+import { isCalibrationSave } from './calibration-result';
 import { slotFilaments } from './profiles/slots';
 import './components/prepare.css';
 import { PageScope } from './components/PageLayer';
 const AppDialog = preloadable(() => import('./components/AppDialogs'));
 const CalibDialog = preloadable(() => import('./components/CalibDialog'));
+const CalibSaveDialog = preloadable(() => import('./components/CalibSaveDialog'));
 const NonplanarCalibDialog = preloadable(() => import('./components/NonplanarCalibDialog'));
 
 function nudge(key: string, fine: boolean) {
@@ -268,9 +271,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let middleUp = -Infinity;
+    const onPointerUp = (e: PointerEvent) => { if (e.button === 1) middleUp = performance.now(); };
     const onPaste = (e: ClipboardEvent) => {
       const s = getState();
       if (e.target instanceof Element && e.target.closest('input,select,textarea,[contenteditable="true"],[role="dialog"],dialog')) return;
+      if (performance.now() - middleUp < 500) return;
       if (s.dialog || s.flushDialog || s.appDialog || s.calibDialog || s.sessionDialog) return;
       const files = [...(e.clipboardData?.files ?? [])].filter((f) => /\.(stl|obj|3mf|step|stp)$/i.test(f.name));
       e.preventDefault();
@@ -281,8 +287,12 @@ export default function App() {
         else pasteClipboard();
       }
     };
+    window.addEventListener('pointerup', onPointerUp, true);
     window.addEventListener('paste', onPaste);
-    return () => window.removeEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('pointerup', onPointerUp, true);
+      window.removeEventListener('paste', onPaste);
+    };
   }, []);
 
   useEffect(() => {
@@ -361,7 +371,7 @@ export default function App() {
         {flushDialog && <FlushDialog />}
         {presetUx && <PresetUx />}
         {appDialog && <AppDialog which={appDialog} />}
-        {calibDialog === 'nonplanar' ? <NonplanarCalibDialog /> : calibDialog && <CalibDialog which={calibDialog} />}
+        {calibDialog === 'nonplanar' ? <NonplanarCalibDialog /> : isCalibrationSave(calibDialog) ? <CalibSaveDialog which={calibDialog} /> : calibDialog && <CalibDialog which={calibDialog} />}
         {contextMenu && <ContextMenu />}
         <UrlImportHost />
         {sessionDialog && <Modal size="window" label="Projects" onClose={() => setState({ sessionDialog: null })}><ModalTitle title="Projects" onClose={() => setState({ sessionDialog: null })} /><ProjectsView /></Modal>}
@@ -369,6 +379,7 @@ export default function App() {
       </Suspense>
       <Suspense fallback={null}><ControlHints /></Suspense>
       <AskHost />
+      <StepImportHost />
       <Suspense fallback={null}><Toast /></Suspense>
     </div>
   );

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -252,8 +251,8 @@ func sliceResult(j *Job, view JobView) *SliceResult {
 	}
 	if view.LifecycleState == StateDone {
 		result.File = view.Filename
-		if st, err := os.Stat(j.OutputPath(j.Request.Output)); err == nil {
-			result.Bytes = st.Size()
+		if size, err := storedSize(j.OutputPath(j.Request.Output)); err == nil {
+			result.Bytes = size
 		}
 	}
 	return result
@@ -373,8 +372,7 @@ func (s *Server) v1Routes(mux *http.ServeMux) {
 		if !ok {
 			status = PrinterStatus{Printer: id, State: "unknown"}
 		}
-		status.Job = s.deviceJob(status)
-		writeJSON(w, 200, status)
+		writeJSON(w, 200, s.withJob(status))
 	})
 }
 

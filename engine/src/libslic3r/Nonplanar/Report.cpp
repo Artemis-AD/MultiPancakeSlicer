@@ -1,6 +1,6 @@
 #include "Report.hpp"
 #include "CurvedTopsSurface.hpp"
-#include "OneShotField.hpp"
+#include "OneShotState.hpp"
 #include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/ExPolygon.hpp"
 #include "libslic3r/Point.hpp"

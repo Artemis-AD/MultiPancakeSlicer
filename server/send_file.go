@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -37,7 +38,7 @@ func (s *Server) sendFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := s.sends.printer(r.PathValue("printer"))
-	if p == nil || p.Kind == "bambu-connect" {
+	if p == nil || p.capabilities().external {
 		fail(w, 404, "printer_isnt_connected_add")
 		return
 	}
@@ -83,6 +84,11 @@ func (s *Server) sendFile(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "send_file_empty")
 		return
 	}
+	if output == "gcode" {
+		if err := packFile(j.OutputPath(output)); err != nil {
+			log.Printf("job %s G-code left uncompressed: %v", j.ID, err)
+		}
+	}
 	j.mu.Lock()
 	j.setStateLocked(StateQueued, "")
 	j.setStateLocked(StatePreparing, "")
@@ -97,7 +103,7 @@ func (s *Server) sendFile(w http.ResponseWriter, r *http.Request) {
 	forward, err := http.NewRequestWithContext(r.Context(), "POST", "/api/jobs/"+j.ID+"/send", bytes.NewReader(body))
 	if err != nil {
 		drop()
-		fail(w, 500, "http_internal")
+		fail(w, 500, "http_internal", err.Error())
 		return
 	}
 	forward.RemoteAddr, forward.Host, forward.TLS = r.RemoteAddr, r.Host, r.TLS

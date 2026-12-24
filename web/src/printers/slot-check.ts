@@ -1,14 +1,14 @@
-import { effectiveConfig, getState, markStale, setState, type PlateObject, type State } from '../state/store';
+import { effectiveConfig, getState, setState, type PlateObject, type State } from '../state/store';
 import { undoable } from '../state/history';
 import { slotFilaments, slotMixes, stripOf, withStrip } from '../profiles/slots';
-import { paintOf, type PaintNode } from '../plater/paint';
+import { paintKids, paintOf, type PaintNode } from '../plater/paint';
 import type { Config } from '../api/types';
 
 export interface SlotIssues { missing: Map<number, string[]>; empty: Map<number, string[]> }
 
 const used = (o: PlateObject) => [o.extruder || 1, ...(o.volumes ?? []).map((v) => v.extruder).filter((n) => n > 0)];
 
-const leaves = (node: PaintNode): number[] => typeof node === 'number' ? [node] : node.flatMap(leaves);
+const leaves = (node: PaintNode): number[] => typeof node === 'number' ? [node] : paintKids(node).flatMap(leaves);
 export function paintedSlots(o: PlateObject): number[] {
   const out = new Set<number>();
   for (const p of [paintOf(o, 'color'), ...(o.volumes ?? []).filter((v) => v.type === 'part').map((v) => paintOf(v, 'color'))])
@@ -49,7 +49,7 @@ export function remapMissing(issues: SlotIssues) {
   const target = new Map([...issues.missing.keys()].map((n, i) => [n, free[i] ?? (slotFilaments(s).findIndex(Boolean) + 1 || 1)]));
   const move = (n: number) => target.get(n) ?? n;
   const fix = (o: PlateObject): PlateObject => ({ ...o, extruder: move(o.extruder || 1), ...(o.volumes ? { volumes: o.volumes.map((v) => v.extruder > 0 ? { ...v, extruder: move(v.extruder) } : v) } : {}) });
-  undoable('Change Filament', () => setState((st) => ({ objects: st.objects.map(fix), job: markStale(st.job) })));
+  undoable('Change Filament', () => setState((st) => ({ objects: st.objects.map(fix) })));
 }
 
 export function sliceUsedSlots(s: State): Set<number> {

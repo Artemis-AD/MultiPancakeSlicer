@@ -18,6 +18,8 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -40,29 +42,36 @@ indexed_triangle_set refine(indexed_triangle_set its, double max_len)
 {
     const float          max2 = float(max_len * max_len);
     for (int pass = 0; pass < 24; ++pass) {
+        std::vector<unsigned char> split(its.indices.size(), 0);
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, split.size(), 4096), [&](const tbb::blocked_range<size_t> &range) {
+            for (size_t t = range.begin(); t < range.end(); ++t)
+                for (int i = 0; i < 3; ++i)
+                    if ((its.vertices[its.indices[t][i]] - its.vertices[its.indices[t][(i + 1) % 3]]).squaredNorm() > max2)
+                        split[t] |= 1 << i;
+        });
         std::unordered_map<Edge, int, EdgeHash> mid;
-        for (const stl_triangle_vertex_indices &f : its.indices)
-            for (int i = 0; i < 3; ++i) {
-                const int a = f[i], b = f[(i + 1) % 3];
-                if ((its.vertices[a] - its.vertices[b]).squaredNorm() > max2)
-                    mid.emplace(edge(a, b), -1);
-            }
+        for (size_t t = 0; t < split.size(); ++t)
+            for (int i = 0; i < 3; ++i)
+                if (split[t] & (1 << i))
+                    mid.emplace(edge(its.indices[t][i], its.indices[t][(i + 1) % 3]), -1);
         if (mid.empty())
             break;
         for (auto &[e, id] : mid) {
             id = int(its.vertices.size());
             its.vertices.push_back(0.5f * (its.vertices[e.first] + its.vertices[e.second]));
         }
+        std::vector<stl_triangle_vertex_indices> middles(its.indices.size(), stl_triangle_vertex_indices(-1, -1, -1));
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, split.size(), 1024), [&](const tbb::blocked_range<size_t> &range) {
+            for (size_t t = range.begin(); t < range.end(); ++t)
+                for (int i = 0; i < 3; ++i)
+                    if (split[t] & (1 << i))
+                        middles[t][i] = mid.find(edge(its.indices[t][i], its.indices[t][(i + 1) % 3]))->second;
+        });
         std::vector<stl_triangle_vertex_indices> out;
         out.reserve(its.indices.size() * 2);
-        for (const stl_triangle_vertex_indices &f : its.indices) {
-            int m[3];
-            int n = 0;
-            for (int i = 0; i < 3; ++i) {
-                const auto it = mid.find(edge(f[i], f[(i + 1) % 3]));
-                m[i]          = it == mid.end() ? -1 : it->second;
-                n += m[i] >= 0;
-            }
+        for (size_t t = 0; t < its.indices.size(); ++t) {
+            const stl_triangle_vertex_indices &f = its.indices[t], &m = middles[t];
+            const int n = (m[0] >= 0) + (m[1] >= 0) + (m[2] >= 0);
             if (n == 0) {
                 out.push_back(f);
             } else if (n == 3) {
@@ -96,6 +105,22 @@ indexed_triangle_set refine(indexed_triangle_set its, double max_len)
 }
 
 namespace {
+
+std::shared_ptr<const indexed_triangle_set> refined(const indexed_triangle_set &mesh, double max_len)
+{
+    struct Last { indexed_triangle_set mesh; double max_len = 0.; std::shared_ptr<const indexed_triangle_set> out; };
+    static std::mutex mutex;
+    static Last       last;
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (last.out && last.max_len == max_len && last.mesh.vertices == mesh.vertices && last.mesh.indices == mesh.indices)
+            return last.out;
+    }
+    auto out = std::make_shared<const indexed_triangle_set>(refine(mesh, max_len));
+    const std::lock_guard<std::mutex> lock(mutex);
+    last = { mesh, max_len, out };
+    return out;
+}
 
 Vec3d edge_crossing(const LayerField &field, double level, Vec3d a, Vec3d b, double fa, double fb, double eps)
 {
@@ -203,7 +228,8 @@ std::pair<Vec3d, Vec3d> frame(const Vec3d &n)
 std::vector<Layer> extract_layers(const indexed_triangle_set &mesh, const LayerField &field, const std::vector<double> &levels,
                                   const Params &params)
 {
-    const indexed_triangle_set its = refine(mesh, params.mesh_edge_max);
+    const std::shared_ptr<const indexed_triangle_set> fine = refined(mesh, params.mesh_edge_max);
+    const indexed_triangle_set &its = *fine;
     std::vector<double>        phi(its.vertices.size());
     tbb::parallel_for(tbb::blocked_range<size_t>(0, phi.size()), [&](const tbb::blocked_range<size_t> &r) {
         for (size_t i = r.begin(); i < r.end(); ++i)

@@ -660,12 +660,16 @@ static int point_in_polygon(const Point &pt, const Points &path)
     int result = 0;
     size_t cnt = path.size();
     if (cnt < 3) return 0;
-    Point ip = path[0];
+    bool below = path[0].y() < pt.y();
     for (size_t i = 1; i <= cnt; ++i) {
-        Point ipNext = (i == cnt ? path[0] : path[i]);
+        const Point &ipNext     = path[i == cnt ? 0 : i];
+        const bool   next_below = ipNext.y() < pt.y();
+        if (next_below == below && ipNext.y() != pt.y())
+            continue;
+        const Point &ip = path[i - 1];
         if (ipNext.y() == pt.y() && ((ipNext.x() == pt.x()) || (ip.y() == pt.y() && ((ipNext.x() > pt.x()) == (ip.x() < pt.x())))))
             return -1;
-        if ((ip.y() < pt.y()) != (ipNext.y() < pt.y())) {
+        if (below != next_below) {
             if (ip.x() >= pt.x()) {
                 if (ipNext.x() > pt.x())
                     result = 1 - result;
@@ -680,7 +684,7 @@ static int point_in_polygon(const Point &pt, const Points &path)
                 if ((d > 0) == (ipNext.y() > ip.y())) result = 1 - result;
             }
         }
-        ip = ipNext;
+        below = next_below;
     }
     return result;
 }

@@ -52,7 +52,7 @@ func (s *Server) discoverPrinters(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), discoveryWindow+2*time.Second)
 	defer cancel()
-	found, notes := discover(ctx, m.store.hosts, discoveryEnv{s.cfg.Resources, s.catalog})
+	found, notes := discover(ctx, m.store.hosts, discoveryEnv{resources: s.cfg.Resources, catalog: s.catalog})
 	for i := range found {
 		d := &found[i]
 		for _, p := range m.connections() {
@@ -68,6 +68,7 @@ func (s *Server) discoverPrinters(w http.ResponseWriter, r *http.Request) {
 type discoveryEnv struct {
 	resources string
 	catalog   *resolve.Catalog
+	policy    *hostPolicy
 }
 
 func discover(ctx context.Context, policy *hostPolicy, env discoveryEnv) ([]DiscoveredPrinter, []string) {
@@ -87,6 +88,7 @@ func discover(ctx context.Context, policy *hostPolicy, env discoveryEnv) ([]Disc
 		found[key] = d
 	}
 	note := func(text string) { mu.Lock(); notes = append(notes, text); mu.Unlock() }
+	env.policy = policy
 	var wg sync.WaitGroup
 	for _, run := range []func(context.Context, func(DiscoveredPrinter, netip.Addr), func(string), discoveryEnv){discoverBambu, discoverMDNS, probeLocal} {
 		wg.Add(1)
@@ -361,7 +363,9 @@ func probeLocal(ctx context.Context, add func(DiscoveredPrinter, netip.Addr), no
 			own, _ := netip.AddrFromSlice(ipnet.IP.To4())
 			prefix := netip.PrefixFrom(own, max(ones, 24)).Masked()
 			for ip := prefix.Addr().Next(); prefix.Contains(ip) && ip != lastAddr(prefix); ip = ip.Next() {
-				targets = append(targets, ip)
+				if env.policy == nil || env.policy.check(ip, false) == "" {
+					targets = append(targets, ip)
+				}
 			}
 		}
 	}

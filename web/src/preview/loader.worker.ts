@@ -1,6 +1,8 @@
 import { unzipSync } from 'fflate';
 import { gcodeToStream } from './gcode';
-import { BLOCK, CHUNK, MAGIC, PLANES_MAGIC, TRANSFER_FORM, TRANSFER_MAGIC, readHeader, transferBlockSize, readStates, readStatistics, MoveType, type Header, type LayerRec, type MoveChunk, type States, type StreamMeta } from './format';
+import { PackedMoves } from './packed';
+import { openWire, wakeWire, type Wire } from './wire';
+import { BLOCK, CHUNK, MAGIC, PACKED_MAGIC, TRANSFER_FORM, TRANSFER_MAGIC, readHeader, sliceStates, transferBlockSize, readStates, readStatistics, MoveType, type Header, type LayerRec, type MoveChunk, type States, type StreamMeta } from './format';
 
 const LOD_TOLERANCE = 0.05;
 const CUSTOM_ROLE = 18;
@@ -8,19 +10,19 @@ const CUSTOM_ROLE = 18;
 export type WorkerIn = { url?: string; file?: Blob; shellLayers?: boolean };
 export type WorkerOut =
   | { kind: 'header'; header: Header; states: States; bytesTotal: number }
-  | { kind: 'chunk'; chunk: MoveChunk; layers: LayerRec[]; lod: Uint32Array; lodBlocks: Uint32Array; bytes: number }
+  | { kind: 'chunk'; chunk: MoveChunk; layers: LayerRec[]; lod: Uint32Array; lodBlocks: Uint32Array; states: States | null; statesAt: number; bytes: number }
   | { kind: 'done'; layers: LayerRec[]; meta: StreamMeta; ms: number; bytes: number; layerTableMatches: boolean }
   | { kind: 'error'; message: string };
 
 const post = (m: WorkerOut, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(m, transfer);
 
-async function open(src: WorkerIn): Promise<{ stream: ReadableStream<Uint8Array>; total: number }> {
+async function open(src: WorkerIn, wire: Wire): Promise<{ stream: ReadableStream<Uint8Array>; total: number; wide: boolean }> {
   let body: ReadableStream<Uint8Array>;
-  let total = 0;
+  let total = 0, wide = true;
   if (src.file) {
     const peek = new Uint8Array(await src.file.slice(0, 8).arrayBuffer());
     const magic = String.fromCharCode(...peek);
-    if (magic.startsWith('PK') || (magic !== MAGIC && magic !== TRANSFER_MAGIC && magic !== PLANES_MAGIC && !(peek[0] === 0x1f && peek[1] === 0x8b))) {
+    if (magic.startsWith('PK') || (magic !== MAGIC && magic !== TRANSFER_MAGIC && magic !== PACKED_MAGIC && !(peek[0] === 0x1f && peek[1] === 0x8b))) {
       let text: string;
       if (magic.startsWith('PK')) {
         const zip = unzipSync(new Uint8Array(await src.file.arrayBuffer()), { filter: (f) => /^Metadata\/plate_\d+\.gcode$/.test(f.name) });
@@ -29,38 +31,51 @@ async function open(src: WorkerIn): Promise<{ stream: ReadableStream<Uint8Array>
         text = new TextDecoder().decode(zip[name]);
       } else text = await src.file.text();
       const stream = new Blob([gcodeToStream(text)]);
-      return { stream: stream.stream() as ReadableStream<Uint8Array>, total: stream.size };
+      return { stream: stream.stream() as ReadableStream<Uint8Array>, total: stream.size, wide };
     }
     body = src.file.stream() as ReadableStream<Uint8Array>;
     total = src.file.size;
   } else {
     const url = new URL(src.url!, self.location.href);
+    if (url.pathname.endsWith('/moves')) {
+      wide = url.searchParams.get('extended') === '1';
+      url.searchParams.set('extended', '1');
+      if (typeof DecompressionStream !== 'undefined') url.searchParams.set('raw', '1');
+    }
     url.searchParams.set('form', TRANSFER_FORM);
-    const r = await fetch(url);
-    if (!r.ok || !r.body) throw new Error(`${r.status} ${r.statusText} for ${src.url}`);
-    body = r.body;
-    if (!r.headers.get('content-encoding')) total = Number(r.headers.get('content-length') ?? 0);
+    ({ body, total } = await openWire(url, wire));
   }
   const reader = body.getReader();
   const first = await reader.read();
-  const head = first.value ?? new Uint8Array();
+  let head = first.value ?? new Uint8Array(), ended = first.done;
+  while (!ended && head.length < 2) {
+    const next = await reader.read();
+    ended = next.done;
+    if (next.value) {
+      const joined = new Uint8Array(head.length + next.value.length);
+      joined.set(head);
+      joined.set(next.value, head.length);
+      head = joined;
+    }
+  }
   const rest = new ReadableStream<Uint8Array>({
     start(c) {
       if (head.length) c.enqueue(head);
-      if (first.done) c.close();
+      if (ended) c.close();
     },
     async pull(c) {
       const { value, done } = await reader.read();
       if (done) c.close();
       else c.enqueue(value);
     },
+    cancel(reason) { return reader.cancel(reason); },
   });
   if (head[0] === 0x1f && head[1] === 0x8b) {
     if (typeof DecompressionStream === 'undefined')
       throw new Error('Unsupported browser: gzip preview requires Chrome or Edge 109+, Firefox 115+, or Safari 16.4+.');
-    return { stream: rest.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>), total: 0 };
+    return { stream: rest.pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>), total: 0, wide };
   }
-  return { stream: rest, total };
+  return { stream: rest, total, wide };
 }
 
 class Bytes {
@@ -87,18 +102,6 @@ class Bytes {
   }
   view(n: number) {
     return new DataView(this.buf.buffer, this.buf.byteOffset + this.pos, n);
-  }
-}
-
-function unplane(q: Bytes, n: number, stride: number) {
-  const src = q.buf.slice(q.pos, q.pos + n * stride);
-  const out = q.view(n * stride);
-  for (let w = 0, at = 0; w < stride / 4; ++w, at += 4 * n) {
-    let v = 0;
-    for (let i = 0; i < n; ++i) {
-      v = (v + (src[at + i] | src[at + n + i] << 8 | src[at + 2 * n + i] << 16 | src[at + 3 * n + i] << 24)) >>> 0;
-      out.setUint32(i * stride + w * 4, v, true);
-    }
   }
 }
 
@@ -201,9 +204,19 @@ function buildLod(c: MoveChunk, prev: [number, number, number]): { lod: Uint32Ar
   return { lod: Uint32Array.from(out), blocks };
 }
 
-async function run(src: WorkerIn) {
+function readMeta(bytes: Uint8Array): StreamMeta {
+  try {
+    const value = JSON.parse(new TextDecoder().decode(bytes));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    return { ...value, statistics: readStatistics(value.statistics) };
+  } catch {
+    return {};
+  }
+}
+
+async function run(src: WorkerIn, wire: Wire) {
   const t0 = performance.now();
-  const { stream, total } = await open(src);
+  const { stream, total, wide } = await open(src, wire);
   const reader = stream.getReader();
   const q = new Bytes();
   let received = 0;
@@ -220,72 +233,89 @@ async function run(src: WorkerIn) {
   let eof = false;
   let diffs = new Uint32Array(0), last = new Uint32Array(0), records = new Uint32Array(0);
   let block = 0;
+  let packed: PackedMoves | null = null;
+
+  const place = (c: MoveChunk, i: number, v: number, layerId: number) => {
+    const type = c.type[i], st = c.state[i];
+    if (v === 0) {
+      c.layer[i] = 0;
+      return;
+    }
+    let z = states!.printZ[st] ?? 0;
+    if (z <= 0 && (type & 0x7f) === MoveType.Extrude && states!.shell[st] === 0xff) z = c.pos[i * 4 + 2];
+    const last = layers[layers.length - 1];
+    const extrusionZ = (type & 0x7f) === MoveType.Extrude && c.role[i] !== CUSTOM_ROLE ? c.pos[i * 4 + 2] : null;
+    const curved = !!src.shellLayers && states!.shell[st] !== 0xff;
+    if (!last || layerOf !== layerId || curved && states!.shell[st] !== lastShell) {
+      layers.push({ id: src.shellLayers ? layers.length : layerId, first: v, z: curved ? extrusionZ ?? 0 : z });
+      vgcodeZ.push(extrusionZ ?? 0);
+      layerOf = layerId;
+    } else {
+      if (curved ? extrusionZ != null && extrusionZ > last.z : z > last.z) last.z = curved ? extrusionZ! : z;
+      if (extrusionZ != null) vgcodeZ[vgcodeZ.length - 1] = extrusionZ;
+    }
+    if (curved) lastShell = states!.shell[st];
+    c.layer[i] = layers.length - 1;
+  };
 
   const flushMoves = async (final: boolean) => {
     const h = header!;
     while (parsed < h.moveCount) {
-      const copies2 = h.transfer === 2;
-      const n = Math.min(copies2 ? transferBlockSize(block) : CHUNK, h.moveCount - parsed);
-      const counts = copies2 && q.avail >= 8 ? q.view(8) : null;
+      const frame = h.transfer === 2;
+      if (frame && q.avail < 12) {
+        if (final) throw new Error('truncated move stream (moves)');
+        return;
+      }
+      const copied = h.transfer === 1;
+      const n = frame ? q.view(4).getUint32(0, true) : Math.min(copied ? transferBlockSize(block) : CHUNK, h.moveCount - parsed);
+      if (!n || n > CHUNK || n > h.moveCount - parsed) throw new Error('invalid toolpath block');
+      const counts = copied && q.avail >= 8 ? q.view(8) : null;
       const literals = counts?.getUint32(0, true) ?? 0, copies = counts?.getUint32(4, true) ?? 0;
-      const size = !copies2 ? n * h.moveStride : counts ? 8 + 12 * copies + literals * h.moveStride : Infinity;
+      const size = frame ? 12 + q.view(12).getUint32(8, true) : !copied ? n * h.moveStride : counts ? 8 + 12 * copies + literals * h.moveStride : Infinity;
       if (q.avail < size) {
         if (final) throw new Error('truncated move stream (moves)');
         return;
       }
-      const words = h.moveStride / 4;
-      if (h.transfer === 1) unplane(q, n, h.moveStride);
-      const dv = copies2 ? untransfer(q, parsed, n, literals, copies, words, diffs, last, records) : q.view(size);
       const c = allocChunk(parsed, n, h.extended, !!h.oriented);
-      for (let i = 0, o = 0; i < n; ++i, o += h.moveStride) {
-        const v = parsed + i;
-        c.gcode[i] = dv.getUint32(o, true);
-        const type = dv.getUint8(o + 4);
-        c.type[i] = type;
-        c.role[i] = dv.getUint8(o + 5);
-        c.extruder[i] = dv.getUint8(o + 6);
-        c.cp[i] = dv.getUint8(o + 7);
-        c.pos[i * 4] = dv.getFloat32(o + 8, true);
-        c.pos[i * 4 + 1] = dv.getFloat32(o + 12, true);
-        c.pos[i * 4 + 2] = dv.getFloat32(o + 16, true);
-        c.de[i] = dv.getFloat32(o + 20, true);
-        c.feed[i] = dv.getFloat32(o + 24, true);
-        c.width[i] = dv.getFloat32(o + 28, true);
-        c.height[i] = dv.getFloat32(o + 32, true);
-        c.mm3[i] = dv.getFloat32(o + 36, true);
-        c.time[i] = dv.getFloat32(o + 40, true);
-        if (h.extended) {
-          c.actual[i] = dv.getFloat32(o + 52, true);
-          c.clearance[i] = dv.getFloat32(o + 56, true);
+      const known = packed?.stateCount ?? 0;
+      if (packed) {
+        packed.block(q.buf.subarray(q.pos + 12, q.pos + size), q.view(8).getUint32(4, true), c, h.extended);
+        for (let i = 0; i < n; ++i) place(c, i, parsed + i, c.layer[i]);
+      } else {
+        const words = h.moveStride / 4;
+        const dv = copied ? untransfer(q, parsed, n, literals, copies, words, diffs, last, records) : q.view(size);
+        for (let i = 0, o = 0; i < n; ++i, o += h.moveStride) {
+          const v = parsed + i;
+          c.gcode[i] = dv.getUint32(o, true);
+          const type = dv.getUint8(o + 4);
+          c.type[i] = type;
+          c.role[i] = dv.getUint8(o + 5);
+          c.extruder[i] = dv.getUint8(o + 6);
+          c.cp[i] = dv.getUint8(o + 7);
+          c.pos[i * 4] = dv.getFloat32(o + 8, true);
+          c.pos[i * 4 + 1] = dv.getFloat32(o + 12, true);
+          c.pos[i * 4 + 2] = dv.getFloat32(o + 16, true);
+          c.de[i] = dv.getFloat32(o + 20, true);
+          c.feed[i] = dv.getFloat32(o + 24, true);
+          c.width[i] = dv.getFloat32(o + 28, true);
+          c.height[i] = dv.getFloat32(o + 32, true);
+          c.mm3[i] = dv.getFloat32(o + 36, true);
+          c.time[i] = dv.getFloat32(o + 40, true);
+          if (h.extended) {
+            c.actual[i] = dv.getFloat32(o + 52, true);
+            c.clearance[i] = dv.getFloat32(o + 56, true);
+          }
+          if (h.oriented) {
+            const at = o + h.moveStride - 16;
+            for (let k = 0; k < 3; ++k) c.orientation[i * 3 + k] = dv.getFloat32(at + k * 4, true);
+            c.inverseTime[i] = dv.getFloat32(at + 12, true);
+          }
+          const layerId = dv.getUint32(o + 44, true);
+          let st = dv.getUint32(o + 48, true);
+          if (st >= h.stateCount) st = 0;
+          c.state[i] = st;
+          place(c, i, v, layerId);
         }
-        if (h.oriented) {
-          const at = o + h.moveStride - 16;
-          for (let k = 0; k < 3; ++k) c.orientation[i * 3 + k] = dv.getFloat32(at + k * 4, true);
-          c.inverseTime[i] = dv.getFloat32(at + 12, true);
-        }
-        const layerId = dv.getUint32(o + 44, true);
-        let st = dv.getUint32(o + 48, true);
-        if (st >= h.stateCount) st = 0;
-        c.state[i] = st;
-        if (v === 0) {
-          c.layer[i] = 0;
-          continue;
-        }
-        let z = states!.printZ[st] ?? 0;
-        if (z <= 0 && (type & 0x7f) === MoveType.Extrude && states!.shell[st] === 0xff) z = c.pos[i * 4 + 2];
-        const last = layers[layers.length - 1];
-        const extrusionZ = (type & 0x7f) === MoveType.Extrude && c.role[i] !== CUSTOM_ROLE ? c.pos[i * 4 + 2] : null;
-        const curved = !!src.shellLayers && states!.shell[st] !== 0xff;
-        if (!last || layerOf !== layerId || curved && states!.shell[st] !== lastShell) {
-          layers.push({ id: src.shellLayers ? layers.length : layerId, first: v, z: curved ? extrusionZ ?? 0 : z });
-          vgcodeZ.push(extrusionZ ?? 0);
-          layerOf = layerId;
-        } else {
-          if (curved ? extrusionZ != null && extrusionZ > last.z : z > last.z) last.z = curved ? extrusionZ! : z;
-          if (extrusionZ != null) vgcodeZ[vgcodeZ.length - 1] = extrusionZ;
-        }
-        if (curved) lastShell = states!.shell[st];
-        c.layer[i] = layers.length - 1;
       }
       q.pos += size;
       ++block;
@@ -295,7 +325,7 @@ async function run(src: WorkerIn) {
       const buffers = [c.orientation, c.inverseTime, c.pos, c.type, c.role, c.extruder, c.cp, c.de, c.actual, c.clearance, c.feed, c.width, c.height, c.mm3, c.time, c.state, c.gcode, c.layer, lod, blocks]
         .map((a) => a.buffer as ArrayBuffer);
       const ready = new Promise<void>((resolve) => { resume = resolve; });
-      post({ kind: 'chunk', chunk: c, layers: layers.map((l) => ({ ...l })), lod, lodBlocks: blocks, bytes: received }, buffers);
+      post({ kind: 'chunk', chunk: c, layers: layers.map((l) => ({ ...l })), lod, lodBlocks: blocks, states: packed && packed.stateCount > known ? sliceStates(packed.states, known, packed.stateCount) : null, statesAt: known, bytes: received }, buffers);
       await ready;
     }
   };
@@ -313,14 +343,21 @@ async function run(src: WorkerIn) {
       const dv0 = q.view(64);
       const h = readHeader(dv0);
       if (q.avail < h.headerSize) { if (eof) throw new Error('truncated header'); continue; }
+      if (!wide) h.extended = false;
       header = h;
       q.pos += h.headerSize;
       stage = 'states';
     }
+    if (stage === 'states' && header?.transfer === 2) {
+      packed = new PackedMoves(header);
+      states = packed.states;
+      post({ kind: 'header', header, states, bytesTotal: total });
+      stage = 'moves';
+    }
     if (stage === 'states' && header && q.avail >= header.stateCount * header.stateStride) {
       states = readStates(q.view(header.stateCount * header.stateStride), 0, header);
       q.pos += header.stateCount * header.stateStride;
-      if (header.transfer === 2) {
+      if (header.transfer === 1) {
         const words = header.moveStride / 4;
         diffs = new Uint32Array(header.moveCount * words);
         last = new Uint32Array(words);
@@ -333,7 +370,15 @@ async function run(src: WorkerIn) {
       await flushMoves(eof);
       if (parsed === header!.moveCount) stage = 'layers';
     }
-    if (stage === 'layers' && q.avail >= header!.layerCount * header!.layerStride) {
+    if (stage === 'layers' && packed) {
+      const size = q.avail >= 12 ? 12 + q.view(12).getUint32(8, true) : Infinity;
+      if (q.avail >= size) {
+        const end = packed.tail(q.buf.subarray(q.pos + 12, q.pos + size), header!.layerCount, header!.metaBytes);
+        fileLayers.push(...end.layers);
+        meta = readMeta(end.meta);
+        stage = 'end';
+      }
+    } else if (stage === 'layers' && q.avail >= header!.layerCount * header!.layerStride) {
       const h = header!;
       const dv = q.view(h.layerCount * h.layerStride);
       for (let i = 0, o = 0; i < h.layerCount; ++i, o += h.layerStride)
@@ -343,22 +388,11 @@ async function run(src: WorkerIn) {
     }
     if (stage === 'meta' && q.avail >= header!.metaBytes) {
       const bytes = q.buf.slice(q.pos, q.pos + header!.metaBytes);
-      try {
-        const value = JSON.parse(new TextDecoder().decode(bytes));
-        if (value && typeof value === 'object' && !Array.isArray(value)) {
-          meta = value as StreamMeta;
-          meta.statistics = readStatistics(meta.statistics);
-        }
-      } catch {
-        meta = {};
-      }
+      meta = readMeta(bytes);
       stage = 'end';
     }
     if (stage === 'end') break;
-    if (eof) {
-      if (stage === 'moves' || stage === 'header' || stage === 'states') throw new Error(`truncated move stream (${stage})`);
-      break;
-    }
+    if (eof) throw new Error(`truncated move stream (${stage})`);
   }
   const matches = fileLayers.length === layers.length &&
     fileLayers.every((l, i) => l.id === layers[i].id && l.first === layers[i].first);
@@ -368,8 +402,15 @@ async function run(src: WorkerIn) {
   post({ kind: 'done', layers: final, meta, ms: performance.now() - t0, bytes: received, layerTableMatches: matches });
 }
 
+async function load(src: WorkerIn) {
+  for (let left = 3; ; --left) {
+    const wire: Wire = { changed: false };
+    try { return await run(src, wire); } catch (err) { if (!wire.changed || !left) throw err; }
+  }
+}
+
 let resume: (() => void) | null = null;
-self.onmessage = (e: MessageEvent<WorkerIn | { kind: 'ready' }>) => {
-  if ('kind' in e.data) { const next = resume; resume = null; next?.(); return; }
-  run(e.data).catch((err) => post({ kind: 'error', message: String(err?.message ?? err) }));
+self.onmessage = (e: MessageEvent<WorkerIn | { kind: 'ready' | 'wake' }>) => {
+  if ('kind' in e.data) { if (e.data.kind === 'wake') return wakeWire(); const next = resume; resume = null; next?.(); return; }
+  load(e.data).catch((err) => post({ kind: 'error', message: String(err?.message ?? err) }));
 };

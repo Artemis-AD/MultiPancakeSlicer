@@ -27,6 +27,7 @@ type slotReport struct {
 	Remaining *int     `json:"remaining"`
 	Spool     *string  `json:"spool"`
 	Earlier   *string  `json:"earlier,omitempty"`
+	Match     *string  `json:"match,omitempty"`
 }
 
 type printerSlots struct {
@@ -208,6 +209,7 @@ func (s *Server) printerSlotsFor(key string, lib *resolve.Library) (*printerSlot
 	}
 	for i := range out.Slots {
 		out.Slots[i].Earlier = earlierChoice(lib, doc.Spools, out.Slots[i].Spool)
+		out.Slots[i].Match = s.matchedFilament(lib, key, out.Slots[i].Tray.FilamentID)
 	}
 	return out, nil
 }

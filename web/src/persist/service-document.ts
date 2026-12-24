@@ -42,12 +42,12 @@ export function createServiceDocument<D extends ServiceDocument>(path: string, m
       failed: { on: { PATCH: {}, RELOAD: 'loading', FAIL: refail, HYDRATED: hydratedAfterFailure,
         WRITE: { target: 'writing', guard: (c, e) => e.retry || (e.auto && c.transient) },
         ONLINE: { guard: (c) => c.transient, action: auto } },
-        after: { ms: (c) => c.retryDelay, guard: (c) => c.transient, action: auto } },
+        after: { ms: (c) => c.retryDelay * (0.5 + Math.random() / 2), guard: (c) => c.transient, action: auto } },
       conflict: { on: { PATCH: {}, RELOAD: 'loading', FAIL: refail, WRITE: { target: 'writing', guard: (_, e) => e.retry } } },
     },
   });
   if (typeof window !== 'undefined') window.addEventListener('online', () => { if (sync.get().value === 'failed') sync.send({ type: 'ONLINE' }); });
-  if (typeof window !== 'undefined') window.addEventListener('pagehide', () => { if (sync.get().value === 'debounced') void flush().catch(() => {}); });
+  if (typeof window !== 'undefined') window.addEventListener('pagehide', () => { if (sync.get().value === 'debounced') void write(false, false, true).catch(() => {}); });
   const publish = (patch: Partial<DocumentSnapshot<D>>) => { current = { ...current, ...patch }; listeners.forEach((listener) => listener()); };
   sync.subscribe(({ value, context }) => publish({ state: value, error: context.error, code: context.code }));
   const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -76,8 +76,8 @@ export function createServiceDocument<D extends ServiceDocument>(path: string, m
     sync.send({ type: 'PATCH' });
   }
   const flush = (retry = false) => write(retry, false);
-  async function write(retry: boolean, automatic: boolean): Promise<void> {
-    if (running) { await running; if (savedSerial < serial) return write(retry, automatic); return; }
+  async function write(retry: boolean, automatic: boolean, keepalive = false): Promise<void> {
+    if (running) { await running; if (savedSerial < serial) return write(retry, automatic, keepalive); return; }
     if (!sync.can({ type: 'WRITE', retry, auto: automatic })) throw new Error(current.error ?? 'Changes couldn\'t be saved to the server yet');
     sync.send({ type: 'WRITE', retry, auto: automatic });
     running = (async () => {
@@ -87,7 +87,8 @@ export function createServiceDocument<D extends ServiceDocument>(path: string, m
         const captured = operation, { serial: _serial, ...body } = captured;
         await beforeWrite(captured.document);
         let ack: { revision: number } | null;
-        try { ack = await serviceJson<{revision:number}>(path, jsonWrite(method, body), false, owner); }
+        const request = jsonWrite(method, body), send = (init: RequestInit) => serviceJson<{revision:number}>(path, init, false, owner);
+        try { ack = await (keepalive ? send({ ...request, keepalive }).catch((error: unknown) => { if (!(error instanceof TypeError)) throw error; return send(request); }) : send(request)); }
         catch (error) {
           if ((error as { code?: string }).code !== 'revision_conflict') throw error;
           const carried = error as { revision?: number; document?: D };

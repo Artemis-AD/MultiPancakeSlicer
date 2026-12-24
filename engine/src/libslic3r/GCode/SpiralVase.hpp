@@ -10,6 +10,8 @@
 
 namespace Slic3r {
 
+namespace Nonplanar { class WaveVase; }
+
 class SpiralVase
 {
 public:
@@ -35,6 +37,8 @@ public:
     }
 
     std::string process_layer(const std::string &gcode, bool last_layer);
+    struct WaveLimits { Vec2d origin { Vec2d::Zero() }; double speed_z = 0., flow_rate = 0., filament_area = 0.; };
+    std::string process_wave_layer(const std::string &gcode, const Nonplanar::WaveVase &wave, const WaveLimits &limits, size_t layer_id);
     void set_max_xy_smoothing(float max) {
         m_max_xy_smoothing = max;
     }
@@ -47,6 +51,7 @@ private:
     bool 				m_transition_layer = false;
     bool                m_smooth_spiral = false;
     std::vector<SpiralPoint> * m_previous_layer;
+    double              m_wave_start = 0.;
 };
 }
 
