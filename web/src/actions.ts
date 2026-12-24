@@ -19,11 +19,13 @@ import { connect, surfaceConfigBlocker, type Api } from './api/client';
 import { validateProfileSubmission } from './profiles/submission';
 import { shortTime } from './preview/format';
 import { calibProject, firstLayer, hasPrintableObjects, jobFields, outputKind, plateSignature } from './slice-input';
-import { arrange, bakeStl, bedBounds, instanceBox, loadMesh, loadProject, nextFreeSpot, parsePoints, plateJson, outsideBed } from './plater/geometry';
+import { arrange, bakeStl, bedBounds, instanceBox, loadMesh, loadProject, nextFreeSpot, parsePoints, partMatrix, plateJson, outsideBed } from './plater/geometry';
+import type { ProjectItem } from './plater/threemf';
 import { projectEdits } from './plater/projectTransforms';
 import { confirmDialog, numberDialog, promptDialog } from './components/Ask';
+import { stepImportDialog, type StepImportOptions } from './components/StepImportDialog';
 import {
-  IDLE_JOB, PRESET_META, effectiveConfig, getState, newId, presetEdits, printerPreset, resolvePreset, selectPrinter, setState, toast, type JobView, type PlateObject, type State,
+  IDLE_JOB, PRESET_META, effectiveConfig, getState, newId, presetEdits, printerPreset, resolvePreset, selectPrinter, setState, toast, type JobView, type PlateObject, type State, type Volume,
 } from './state/store';
 import { documentGeneration, leaveDocument, newDocument, undoable } from './state/history';
 import { clearPlateJobs, currentPlates } from './plater/plates';
@@ -35,6 +37,7 @@ import { filamentColor } from './plater/filamentColor';
 import { DEMO } from './demo/config';
 import { recordWarnings } from './engine-warnings';
 import { pickFiles } from './file-picker';
+import { calibrationRun, rememberCalibration } from './calibration-result';
 
 export async function init() {
   app.send({ type: 'BOOT' });
@@ -157,17 +160,26 @@ export async function importFiles(files: FileList | File[], opts: { sourceUrl?: 
   const step = /\.(step|stp)$/i;
   list = list.filter((f) => /\.(stl|obj|3mf|drc)$/i.test(f.name) || step.test(f.name) ||
     (toast('isnt_supported_3d_model', { name: f.name, value: ', STEP' }), false));
+  const steps = list.filter((f) => step.test(f.name)), api = getState().api;
+  let options: StepImportOptions | null = null;
+  if (steps.length && api && !api.mock && !DEMO) {
+    options = await stepImportDialog(steps.length === 1 ? `Import ${steps[0].name}` : `Import ${steps.length} STEP files`);
+    if (generation !== documentGeneration() || !canImport()) return imported;
+    if (!options) list = list.filter((f) => !step.test(f.name));
+  }
+  if (!list.length) return imported;
+  const dispose = (o: PlateObject) => { o.geometry.dispose(); o.volumes?.forEach((v) => v.geometry.dispose()); };
   const task = importing.begin('loading');
   const added: PlateObject[] = [];
   for (const f of list) {
     let busy: BusyToken | undefined;
     try {
-      const { geometry, source } = step.test(f.name) ? await loadStep(f, task.signal)
+      const { geometry, source, volumes, z }: LoadedStep = step.test(f.name) ? await loadStep(f, options, task.signal)
         : { geometry: await loadMesh(f, (pct) => { if (task.current()) { task.progress(pct, 'meshing'); const label = `Loading ${f.name} ${Math.round(pct)}%`; if (busy) busy.relabel(label); else busy = beginBusy(label, task.signal); } }, true), source: f };
-      if (!task.current()) { geometry.dispose(); break; }
+      if (!task.current()) { geometry.dispose(); volumes?.forEach((v) => v.geometry.dispose()); break; }
       added.push({
-        id: newId(), name: source.name, geometry, simplification: geometry.userData.simplification, rotX: 0, rotY: 0, scale: [1, 1, 1], extruder: 1, source, settings: {}, ...(opts.sourceUrl ? { sourceUrl: opts.sourceUrl } : {}),
-        instances: [{ id: newId(), x: 0, y: 0, rotZ: 0 }],
+        id: newId(), name: source.name, geometry, simplification: geometry.userData.simplification, rotX: 0, rotY: 0, scale: [1, 1, 1], extruder: 1, source, settings: {}, ...(volumes?.length ? { volumes } : {}), ...(opts.sourceUrl ? { sourceUrl: opts.sourceUrl } : {}),
+        instances: [{ id: newId(), x: 0, y: 0, rotZ: 0, ...(z ? { z } : {}) }],
       });
     } catch (e) {
       if (!task.current()) break;
@@ -177,16 +189,16 @@ export async function importFiles(files: FileList | File[], opts: { sourceUrl?: 
       busy?.end();
     }
   }
-  if (!task.current() || !canImport()) { for (const o of added) o.geometry.dispose(); task.done(); return imported; }
+  if (!task.current() || !canImport()) { added.forEach(dispose); task.done(); return imported; }
   if (!added.length) { task.done(); return imported; }
   let area: THREE.Vector2[];
   try { area = await printerBed(); }
   catch (e) {
-    for (const o of added) o.geometry.dispose();
+    added.forEach(dispose);
     if (task.current()) { task.fail(e); toast('couldnt_place', { value: added.map((o) => o.name).join(', '), detail: e instanceof Error ? e.message : String(e) }); }
     return imported;
   }
-  if (!task.current() || !canImport()) { for (const o of added) o.geometry.dispose(); task.done(); return imported; }
+  if (!task.current() || !canImport()) { added.forEach(dispose); task.done(); return imported; }
   const simplified = added.flatMap((o) => o.simplification ? [o.simplification] : []);
   if (simplified.length) void import('./simplify/ui').then((m) => m.noteSimplified(simplified));
   undoable(added.length > 1 ? 'Add objects' : 'Add object', () => setState((s) => {
@@ -201,15 +213,18 @@ export async function importFiles(files: FileList | File[], opts: { sourceUrl?: 
   return imported + added.length;
 }
 
-async function loadStep(f: File, signal?: AbortSignal): Promise<{ geometry: THREE.BufferGeometry; source: File }> {
+type LoadedStep = { geometry: THREE.BufferGeometry; source: File; volumes?: Volume[]; z?: number };
+
+async function loadStep(f: File, options: StepImportOptions | null, signal?: AbortSignal): Promise<LoadedStep> {
   const s = getState();
   if (!s.api || s.api.mock) throw new Error(`Oops! Importing STEP files (${f.name}) requires a connection to the slicing service.`);
-  return withBusy(`Loading ${f.name}`, () => meshStep(s, f, signal), signal);
+  return withBusy(`Loading ${f.name}`, () => meshStep(s, f, options, signal), signal);
 }
-async function meshStep(s: ReturnType<typeof getState>, f: File, signal?: AbortSignal): Promise<{ geometry: THREE.BufferGeometry; source: File }> {
+async function meshStep(s: ReturnType<typeof getState>, f: File, options: StepImportOptions | null, signal?: AbortSignal): Promise<LoadedStep> {
   if (!s.api) throw new Error(`Oops! Importing STEP files (${f.name}) requires a connection to the slicing service.`);
   const { library } = jobFields(s, true);
-  const id = await s.api.submit({ library: { ...library, filaments: [], slots: [] }, project: {}, events: [], output: '3mf', files: [{ name: f.name, blob: f }] }, signal);
+  const id = await s.api.submit({ library: { ...library, filaments: [], slots: [] }, project: {}, events: [], output: '3mf', files: [{ name: f.name, blob: f }],
+    ...(options ? { step_linear_deflection: options.linear, step_angle_deflection: options.angle, step_split_compound: options.split } : {}) }, signal);
   if (signal?.aborted) { void s.api.cancel(id).catch(() => {}); throw new DOMException('Import canceled', 'AbortError'); }
   await new Promise<void>((resolve, reject) => {
     let unsubscribe = () => {};
@@ -224,11 +239,19 @@ async function meshStep(s: ReturnType<typeof getState>, f: File, signal?: AbortS
   const response = await fetch(s.api.downloadUrl(id), { signal });
   if (!response.ok) throw new Error(`${f.name}: ${response.status} ${response.statusText}`);
   const stem = f.name.replace(/\.(step|stp|drc)$/i, '');
-  let geometry: THREE.BufferGeometry | undefined;
-  await loadProject(new File([await response.blob()], `${stem}.3mf`), { items() {}, mesh: (i, g) => { if (i === 0) geometry = g; }, missing() {} });
-  if (!geometry) throw new Error(`Oops! We couldn't find any 3D geometry inside ${f.name}.`);
-  const mesh = { geometry, rotX: 0, rotY: 0, scale: [1, 1, 1] } as PlateObject;
-  return { geometry, source: new File([await bakeStl(mesh)], `${stem}.stl`) };
+  let items: ProjectItem[] = [], object: PlateObject | undefined;
+  await loadProject(new File([await response.blob()], `${stem}.3mf`), {
+    items(list) { items = list; },
+    mesh(i, geometry, centre) {
+      const { name, extruder, part } = items[i];
+      if (!part) object = { geometry, rotX: 0, rotY: 0, scale: [1, 1, 1], volumes: [], instances: [{ id: 0, x: centre.x, y: centre.y, z: centre.z, rotZ: 0 }] } as unknown as PlateObject;
+      else if (object) object.volumes!.push({ id: newId(), name, type: part.type, ...partMatrix(object.instances[0], geometry, centre), extruder, settings: {} });
+    },
+    missing() {},
+  }, true);
+  if (!object) throw new Error(`Oops! We couldn't find any 3D geometry inside ${f.name}.`);
+  const { geometry, volumes, instances: [at] } = object;
+  return { geometry, volumes, z: at.z! - instanceBox(object, at).min.z, source: new File([await bakeStl(object)], `${stem}.stl`) };
 }
 
 export async function openProject(file: File) {
@@ -539,13 +562,13 @@ export async function slice(calib?: { kind: string; params: string; head?: strin
     }).catch((e: unknown) => String(e));
   if (!unchanged() || request === null) return;
   if (typeof request === 'string') return void setState({ job: { state: 'failed', pct: 0, stage: '', error: request, errorCode: 'slice_refused' } });
-  const navigation = beginSlicePreview(signature);
+  const navigation = beginSlicePreview(signature), calibration = calib && calibrationRun(s, calib.kind, calib.params);
   void loadPreviewView();
-  setState({ tab: 'prepare', job: { state: 'submitting', pct: 0, stage: 'uploading', plateSignature: signature, calib: calib?.kind } });
+  setState({ tab: 'prepare', job: { state: 'submitting', pct: 0, stage: 'uploading', plateSignature: signature, calib: calib?.kind, calibration } });
   const colours = slotFilaments(s).map((_, i) => filamentColor(s, i + 1));
   cancelJob = runJob(api, request, signature, {
     progress: ({ id, ...p }) => { if (!current()) return; bindSlicePreview(navigation, id); setState(st => id ? {job: {...st.job, id, state: 'running', ...p}} : st.job.state === 'submitting' ? {job: {...st.job, ...p}} : {}); },
-    done: (job) => { if (!current()) return; bindSlicePreview(navigation, job.id); setState({job: {...job, colours, stale: plateSignature(getState()) !== signature}}); },
+    done: (job) => { if (!current()) return; bindSlicePreview(navigation, job.id); if (calibration) rememberCalibration(calibration); setState({job: {...job, calibration, colours, stale: plateSignature(getState()) !== signature}}); },
     failed: (error, errorCode) => { if (current()) setState(st => ({job: {...st.job, state: 'failed', error, errorCode}})); },
   }, calib?.kind);
   return true;

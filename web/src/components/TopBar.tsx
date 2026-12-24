@@ -1,4 +1,6 @@
 import { appUrl } from '../app-url';
+import { CALIBRATION_RUNS, latestCalibration } from '../calibration-result';
+import { usePreference } from '../saved-preferences';
 import { hasPrintableObjects } from '../slice-input';
 import { openUrlImport } from '../url-import';
 import { openLibrary } from '../navigation';
@@ -63,6 +65,8 @@ export function TopBar() {
   const plateTools = useStore(canAddPlate);
   const exportAllEnabled = useStore((s) => s.projectPlates.length > 1 && s.job.state !== 'running' && s.job.state !== 'submitting' && exportablePlates(s).length > 0);
   const stale = useStore((s) => s.job.stale);
+  usePreference(CALIBRATION_RUNS);
+  const savedCalibration = useStore((s) => latestCalibration(s)?.test);
   const hasObjects = useStore((s) => s.objects.length > 0);
   const hasProjectObjects = useStore((s) => s.objects.length > 0 || s.projectPlates.some((p) => p.objects.length > 0));
   const hasSel = useStore((s) => !!s.selected);
@@ -173,6 +177,7 @@ export function TopBar() {
           { label: 'VFA', action: () => setState({ calibDialog: 'vfa' }), tip: 'VFA' },
           { label: 'Non-planar', action: () => setState({ calibDialog: 'nonplanar' }), tip: 'Non-planar calibration' },
           'sep',
+          { label: 'Save result', disabled: !savedCalibration, action: () => savedCalibration && setState({ calibDialog: `save:${savedCalibration}` }), tip: 'Save calibration result' },
           { label: 'Calibration guide', action: () => window.open('https://www.orcaslicer.com/wiki/calibration_guide', '_blank', 'noopener'), tip: 'Calibration Guide' },
         ]} as MenuItem] : []), {label: 'Help', sub: [
           ...(hasWhatYouCanDo ? [{ label: 'What you can do', action: () => setState({ appDialog: 'what' }), tip: 'Take a visual tour of PancakeSlicer\'s features' }] : []),

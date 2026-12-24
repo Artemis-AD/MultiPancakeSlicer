@@ -163,6 +163,7 @@ func NewServer(c Config, jobs *JobManager, catalog *resolve.Catalog) http.Handle
 	mux.HandleFunc("POST /api/printer-connections/{printer}/tray", s.setTray)
 	mux.HandleFunc("POST /api/printer-connections/{printer}/unload", s.unloadFilament)
 	mux.HandleFunc("POST /api/printer-connections/{printer}/control", s.controlConnection)
+	mux.HandleFunc("POST /api/printer-connections/{printer}/skip", s.skipObjects)
 	mux.HandleFunc("POST /api/printer-connections/{printer}/files", s.sendFile)
 	mux.HandleFunc("POST /api/printer-connections/{printer}/device", s.deviceControl)
 	mux.HandleFunc("GET /api/printer-sends", s.listSends)
@@ -390,7 +391,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	if j.Request.MeshOp != "" {
 		path, name = j.OutputPath(meshExt(j.Request)), outputBase(j.Request)+"."+meshExt(j.Request)
 	}
-	if j.Request.Cut != "" {
+	if j.Request.Cut != "" && j.Request.Output != "3mf" {
 		side := r.URL.Query().Get("piece")
 		if !validPiece(side) {
 			fail(w, 400, "cut_jobs_download_needs")
@@ -656,6 +657,11 @@ func allSTL(files []string) bool {
 		}
 	}
 	return true
+}
+
+func isStep(file string) bool {
+	ext := filepath.Ext(file)
+	return strings.EqualFold(ext, ".step") || strings.EqualFold(ext, ".stp")
 }
 
 var fontID = regexp.MustCompile(`^[A-Za-z0-9_ .-]{1,80}$`)

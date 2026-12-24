@@ -4,7 +4,7 @@ import type { Config } from '../api/types';
 import { filamentColor } from './filamentColor';
 import { remapObject } from '../components/RemapFilaments';
 import { blend } from './mixColour';
-import type { PaintNode, Painting } from './paint';
+import { paintKids, type PaintNode, type Painting } from './paint';
 import { insertFlushSlots, retainFlushSlots } from '../multinozzle/flush-mapping';
 import type { FlushingRecord } from '../profiles/records';
 import { slotFilaments, slotMixes, stripOf, type Strip } from '../profiles/slots';
@@ -73,7 +73,7 @@ export function deleteMixes(slots: number[], into?: number, name = 'Delete mixed
 }
 
 const paints = (p: Painting | undefined, n: number): boolean => {
-  const walk = (x: PaintNode): boolean => (Array.isArray(x) ? x.some(walk) : x === n);
+  const walk = (x: PaintNode): boolean => (typeof x !== 'number' ? paintKids(x).some(walk) : x === n);
   return !!p && [...p.values()].some(walk);
 };
 const usesSlot = (o: PlateObject, n: number) => o.extruder === n || paints(o.paint?.color, n)

@@ -45,7 +45,11 @@ type PrinterStatus struct {
 	Controls       *BambuControls     `json:"controls,omitempty"`
 	Trays          []AMSTray          `json:"trays,omitempty"`
 	CFSConnected   bool               `json:"cfs_connected,omitempty"`
+	Objects        []PrintObject      `json:"objects,omitempty"`
+	SkippedObjects []string           `json:"skipped_objects,omitempty"`
+	CurrentObject  string             `json:"current_object,omitempty"`
 	At             time.Time          `json:"at"`
+	cannotSkip     bool
 }
 
 type Temp struct {

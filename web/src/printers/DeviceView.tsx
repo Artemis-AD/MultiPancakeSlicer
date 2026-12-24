@@ -21,6 +21,7 @@ import { useDeviceControl, type DeviceCommand } from './device-controls';
 import './printers.css';
 import './device.css';
 import { SlotsCard } from './DeviceSlots';
+import { SkipObjects } from './SkipObjects';
 import { AmsCard, AmsSkeleton } from './DeviceAmsStrip';
 import { RecordProblem } from '../profiles/RecordProblem';
 
@@ -174,6 +175,7 @@ function DevicePanel({ connection, model, cover, status, live, hidden }: { conne
   const { lightLabel } = capabilities;
   const dual = (readings?.nozzle_temps?.length ?? 0) > 1;
   const active = status?.state === 'printing' || status?.state === 'paused', canStop = active || status?.state === 'busy';
+  const canSkip = active && (status?.objects?.length ?? 0) > 1 && !!status?.objects?.some((o) => !status.skipped_objects?.includes(o.id)), [skipping, setSkipping] = useState<string>();
   const run = (action: 'pause' | 'resume' | 'stop') => void act(async () => {
     if (action === 'stop' && !await confirmDialog('Stop print', `Stop the print on ${connection.name}? Once stopped, it can't be resumed.`, ['Stop print', 'Cancel'], true)) return;
     await controlPrinter(connection.printer, action);
@@ -233,8 +235,9 @@ function DevicePanel({ connection, model, cover, status, live, hidden }: { conne
             </div>}
             {canStop && <div className="device-job-meta">{status?.layer != null && status.layer > 0 && <span>Layer {status.layer}{status.layers != null && ` / ${status.layers}`}</span>}{status?.remaining_s != null && <span>{jobDuration(status.remaining_s)} left</span>}{eta && <span>ETA {eta}</span>}</div>}
           </div>
-          {canStop && <div className="device-job-actions">{active && !(status?.state === 'paused' && connection.limited_controls) && <button className="btn" type="button" disabled={busy} onClick={() => run(status?.state === 'paused' ? 'resume' : 'pause')}>{status?.state === 'paused' ? 'Resume' : 'Pause'}</button>}<button className="btn btn-danger" type="button" disabled={busy} onClick={() => run('stop')}>Stop</button></div>}
+          {canStop && <div className="device-job-actions">{canSkip && <button className="btn" type="button" disabled={busy} onClick={() => setSkipping(status?.file)}>Skip objects</button>}{active && !(status?.state === 'paused' && connection.limited_controls) && <button className="btn" type="button" disabled={busy} onClick={() => run(status?.state === 'paused' ? 'resume' : 'pause')}>{status?.state === 'paused' ? 'Resume' : 'Pause'}</button>}<button className="btn btn-danger" type="button" disabled={busy} onClick={() => run('stop')}>Stop</button></div>}
         </section>
+        {canSkip && skipping !== undefined && skipping === status?.file && <SkipObjects printer={connection.printer} name={connection.name} status={status} offline={offline} onClose={() => setSkipping(undefined)} />}
         {temperatures ? <Card title="Temperatures" action={staleTag} className={`device-temperatures${stale ? ' device-stale' : ''}`}>{temperatureRows}</Card>
           : waiting && <Card title="Temperatures" className="device-temperatures"><div role="status" aria-busy="true" aria-label="Checking temperatures…">{skelRows(['Nozzle', 'Bed'])}</div></Card>}
         {(fans.length > 0 || speed != null || light != null) && <Card title="Controls" action={staleTag} className={`device-controls${stale ? ' device-stale' : ''}`}>

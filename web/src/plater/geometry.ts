@@ -283,6 +283,12 @@ export function instanceMatrix(o: PlateObject, inst: Instance): THREE.Matrix4 {
 
 export const objectHeight = (o: PlateObject) => { const b = instanceBox(o, o.instances[0]); return b.max.z - b.min.z; };
 
+export function partMatrix(parent: Instance, geometry: THREE.BufferGeometry, centre: THREE.Vector3): { geometry: THREE.BufferGeometry; matrix: number[] } {
+  const [mesh, back] = centred(geometry);
+  geometry.dispose();
+  return { geometry: mesh, matrix: new T3.Matrix4().makeTranslation(centre.x - parent.x, centre.y - parent.y, centre.z - (parent.z ?? 0)).multiply(back).elements };
+}
+
 export function instanceBox(o: PlateObject, inst: Instance): THREE.Box3 {
   const m = objectMatrix(o).premultiply(new T3.Matrix4().makeRotationZ(inst.rotZ * DEG));
   const b = transformedBox(o.geometry, m, `${o.rotX},${o.rotY},${o.scale},${inst.rotZ}`).clone();
@@ -454,8 +460,8 @@ export function arrange(objects: PlateObject[], area: THREE.Vector2[], spacing =
   const width = max.x - min.x;
   const items = objects.flatMap((o) =>
     o.instances.map((i) => {
-      const s = instanceBox(o, i).getSize(new T3.Vector3());
-      return { o, i, w: s.x, d: s.y };
+      const b = instanceBox(o, i), s = b.getSize(new T3.Vector3()), c = b.getCenter(new T3.Vector3());
+      return { o, i, w: s.x, d: s.y, dx: i.x - c.x, dy: i.y - c.y };
     }),
   );
   items.sort((a, b) => b.w * b.d - a.w * a.d);
@@ -474,7 +480,7 @@ export function arrange(objects: PlateObject[], area: THREE.Vector2[], spacing =
   for (const r of rows) {
     let x = center.x - r.w / 2;
     for (const it of r.items) {
-      placed.set(it.i.id, { x: x + it.w / 2, y: y - r.d / 2 });
+      placed.set(it.i.id, { x: x + it.w / 2 + it.dx, y: y - r.d / 2 + it.dy });
       x += it.w + spacing;
     }
     y -= r.d + spacing;
@@ -484,13 +490,13 @@ export function arrange(objects: PlateObject[], area: THREE.Vector2[], spacing =
 
 export function nextFreeSpot(objects: PlateObject[], o: PlateObject, area: THREE.Vector2[]): { x: number; y: number } | null {
   const { min, max } = bedBounds(area);
-  const size = objectSize(o);
+  const [at] = o.instances, own = instanceBox(o, at), size = own.getSize(new T3.Vector3()), c = own.getCenter(new T3.Vector3());
   const boxes = objects.flatMap((ob) => ob.instances.map((i) => instanceBox(ob, i)));
   const step = Math.max(8, Math.min(size.x, size.y) / 4);
   for (let y = max.y - size.y / 2 - 2; y >= min.y + size.y / 2; y -= step)
     for (let x = min.x + size.x / 2 + 2; x <= max.x - size.x / 2; x += step) {
       const cand = new T3.Box3(new T3.Vector3(x - size.x / 2 - 3, y - size.y / 2 - 3, -1), new T3.Vector3(x + size.x / 2 + 3, y + size.y / 2 + 3, 1e4));
-      if (!boxes.some((b) => b.intersectsBox(cand))) return { x, y };
+      if (!boxes.some((b) => b.intersectsBox(cand))) return { x: x + at.x - c.x, y: y + at.y - c.y };
     }
   return null;
 }

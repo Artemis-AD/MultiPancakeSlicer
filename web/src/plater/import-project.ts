@@ -3,7 +3,6 @@ import { currentPlate } from '../settings/common';
 import { plateLabel, plateSetup } from '../profiles/plate-setup';
 import type * as THREE from 'three';
 import type { PlateObject, State } from '../state/store';
-import { T3 } from '../three-runtime';
 import type { ProjectItem } from './threemf';
 import { archivePainting } from './paint';
 import { getState, newId, selectPrinter, setState, toast } from '../state/store';
@@ -12,7 +11,7 @@ import { beginBusy } from '../state/busy';
 import { importing } from '../flow/import';
 import { importObjectsDialog } from '../components/Ask';
 import { newProject, printerBed } from '../actions';
-import { bakeStl, bedBounds, centred, instanceBox, loadProject, nextFreeSpot, outsideBed } from './geometry';
+import { bakeStl, bedBounds, instanceBox, loadProject, nextFreeSpot, outsideBed, partMatrix } from './geometry';
 import { listedPlates } from './plates';
 import { slotFilaments } from '../profiles/slots';
 import { OPTIONS } from '../options';
@@ -79,12 +78,8 @@ export async function importObjects(file: File, allowNew = false, sourceUrl?: st
         const paint = item.paint ? archivePainting(item.paint) ?? undefined : undefined;
         if (item.part) {
           const parent = parents.get(item.part.parent)!;
-          const origin = parent.instances[0];
-          const [mesh, back] = centred(geometry);
-          geometry.dispose();
-          const matrix = new T3.Matrix4().makeTranslation(centre.x - origin.x, centre.y - origin.y, centre.z - (origin.z ?? 0)).multiply(back);
           (parent.volumes ??= []).push({ id: newId(), name: item.name, type: item.part.type, seamMode: item.part.seamMode,
-            geometry: mesh, matrix: matrix.elements, extruder: item.extruder, settings: {}, paint });
+            ...partMatrix(parent.instances[0], geometry, centre), extruder: item.extruder, settings: {}, paint });
           return;
         }
         const triangles = (geometry.index?.count ?? geometry.attributes.position.count) / 3;

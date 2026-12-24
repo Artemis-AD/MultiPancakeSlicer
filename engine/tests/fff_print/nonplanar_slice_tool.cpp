@@ -3111,7 +3111,8 @@ void cut_only(const Args &args, Model &model, DynamicPrintConfig &config)
         usage("--cut-only expects Z or X,Y,Z,NX,NY,NZ with a nonzero normal");
     ModelObject *object = model.objects.front();
     const Transform3d rotation(Eigen::Quaterniond::FromTwoVectors(Vec3d::UnitZ(), normal.normalized()));
-    const Transform3d cut_matrix = Geometry::translation_transform(point - object->instances.front()->get_offset()) * rotation;
+    const Vec3d origin = object->instances.front()->get_offset();
+    const Transform3d cut_matrix = Geometry::translation_transform(point - origin) * rotation;
     const bool upper = args.cut_keep != "lower", lower = args.cut_keep != "upper";
     const bool dovetail = args.cut_mode == "dovetail";
     const bool connectors = !args.cut_connectors.empty() && !nlohmann::json::parse(args.cut_connectors).empty();
@@ -3125,6 +3126,7 @@ void cut_only(const Args &args, Model &model, DynamicPrintConfig &config)
     const ModelObjectCutAttributes attributes = only_if(upper, ModelObjectCutAttribute::KeepUpper) |
                                                 only_if(lower, ModelObjectCutAttribute::KeepLower) |
                                                 ModelObjectCutAttribute::PlaceOnCutUpper |
+                                                ModelObjectCutAttribute::KeepPaint |
                                                 only_if(args.cut_place_lower, ModelObjectCutAttribute::PlaceOnCutLower) |
                                                 only_if(dowels > 0, ModelObjectCutAttribute::CreateDowels) |
                                                 only_if(!connectors && !dovetail, ModelObjectCutAttribute::InvalidateCutInfo);
@@ -3174,8 +3176,10 @@ void cut_only(const Args &args, Model &model, DynamicPrintConfig &config)
                     TriangleMesh mesh(volume->mesh());
                     MeshBoolean::self_union(mesh);
                     clean_dovetail_mesh(mesh);
+                    const auto painting = volume->save_painting();
                     volume->set_mesh(std::move(mesh));
                     volume->calculate_convex_hull();
+                    volume->restore_painting(painting);
                 }
             added->invalidate_bounding_box();
         }
@@ -3194,6 +3198,18 @@ void cut_only(const Args &args, Model &model, DynamicPrintConfig &config)
         std::cout << "cut_piece " << names[i] << " triangles " << mesh.facets_count() << " open_edges "
                   << its_num_open_edges(mesh.its) << " volume_mm3 " << mesh.volume() << "\n";
     }
+    const auto print_frames = [&] {
+        const auto precision = std::cout.precision(10);
+        for (size_t i = 0; i < result.objects.size(); ++i) {
+            const Transform3d frame = Geometry::translation_transform(origin) * result.objects[i]->instances.front()->get_matrix().inverse();
+            std::cout << "cut_frame " << names[i];
+            for (int row = 0; row < 3; ++row)
+                for (int column = 0; column < 4; ++column)
+                    std::cout << " " << frame(row, column);
+            std::cout << "\n";
+        }
+        std::cout.precision(precision);
+    };
     if (boost::algorithm::iends_with(args.output, ".3mf")) {
         double x = 0.;
         for (ModelObject *piece : result.objects) {
@@ -3212,9 +3228,11 @@ void cut_only(const Args &args, Model &model, DynamicPrintConfig &config)
         Args written = args;
         written.save_3mf = args.output;
         save_project(written, result, config, false, plates);
+        print_frames();
         std::cout << "cut_project " << args.output << "\n";
         return;
     }
+    print_frames();
     std::string stem = args.output;
     if (boost::algorithm::iends_with(stem, ".stl"))
         stem.resize(stem.size() - 4);

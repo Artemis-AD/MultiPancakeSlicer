@@ -67,6 +67,9 @@ func statusMoonraker(ctx context.Context, h *hostSession, base *url.URL) (Printe
 	}
 	layout := moonrakerLayoutOf(ctx, h, base)
 	objects := append([]string{"print_stats", "virtual_sdcard", "display_status", "extruder", "heater_bed"}, layout.extra()...)
+	if layout.exclude {
+		objects = append(objects, "exclude_object")
+	}
 	for i, name := range objects {
 		objects[i] = strings.ReplaceAll(url.QueryEscape(name), "+", "%20")
 	}
@@ -96,6 +99,7 @@ func statusMoonraker(ctx context.Context, h *hostSession, base *url.URL) (Printe
 		}
 	}
 	applyMoonrakerJob(&st, s, metadata)
+	st.applyMoonrakerObjects(s.Objects["exclude_object"])
 	if s.Extruder != nil && s.Extruder.Temperature != nil {
 		st.Nozzle = &Temp{Actual: *s.Extruder.Temperature, Target: s.Extruder.Target}
 	}
@@ -110,6 +114,7 @@ type moonrakerLayout struct {
 	chamber    string
 	chamberMax int
 	m141       bool
+	exclude    bool
 	fans       []string
 	at         time.Time
 }
@@ -143,6 +148,8 @@ func moonrakerLayoutOf(ctx context.Context, h *hostSession, base *url.URL) *moon
 			heater = name
 		case kind == "temperature_sensor" && chamber && (sensor == "" || strings.EqualFold(id, "chamber")):
 			sensor = name
+		case name == "exclude_object":
+			layout.exclude = true
 		case strings.EqualFold(name, "gcode_macro M141"):
 			layout.m141 = true
 		}

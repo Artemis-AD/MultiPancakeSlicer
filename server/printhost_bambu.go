@@ -871,6 +871,8 @@ type bambuReport struct {
 			} `json:"tray"`
 		} `json:"ams"`
 	} `json:"ams"`
+	Functions     string              `json:"fun"`
+	Skipped       []json.RawMessage   `json:"s_obj"`
 	External      *bambuExternalTray  `json:"vt_tray"`
 	ExternalSlots []bambuExternalTray `json:"vir_slot"`
 }
@@ -973,6 +975,16 @@ func (b *bambuReport) status() PrinterStatus {
 	st.State = map[string]string{"IDLE": "idle", "PREPARE": "busy", "SLICING": "busy", "RUNNING": "printing", "PAUSE": "paused", "FINISH": "finished", "FAILED": "failed"}[b.State]
 	if st.State == "" {
 		st.State = "busy"
+	}
+	if st.inPrint() {
+		for _, raw := range b.Skipped {
+			if id := bambuNumber(raw); id != nil && *id > 0 {
+				st.SkippedObjects = append(st.SkippedObjects, strconv.Itoa(int(*id)))
+			}
+		}
+	}
+	if functions, err := strconv.ParseUint(strings.TrimPrefix(b.Functions, "0x"), 16, 64); err == nil {
+		st.cannotSkip = functions>>49&1 == 0
 	}
 	if b.Percent != nil && (st.State == "printing" || st.State == "paused" || st.State == "busy") {
 		st.Progress = ptr(*b.Percent / 100)

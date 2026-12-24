@@ -8,7 +8,11 @@ export type PaintKind = 'support' | 'seam' | 'fuzzy' | 'color';
 export const PAINT_KINDS = ['support', 'seam', 'fuzzy', 'color'] as const;
 export type BrushTool = 'circle' | 'sphere' | 'triangle' | 'height' | 'layer' | 'fill' | 'gap';
 export const EXTRUDERS_LIMIT = 16;
-export type PaintNode = number | PaintNode[];
+export interface PaintSplit { side: number; kids: PaintNode[] }
+export type PaintNode = number | PaintNode[] | PaintSplit;
+export const paintKids = (n: PaintNode[] | PaintSplit) => (Array.isArray(n) ? n : n.kids);
+const withKids = (n: PaintNode, kids: PaintNode[]): PaintNode => (typeof n === 'number' || Array.isArray(n) ? kids : { side: n.side, kids });
+export const mapPaintKids = (n: PaintNode[] | PaintSplit, f: (n: PaintNode) => PaintNode): PaintNode => withKids(n, paintKids(n).map(f));
 export type Painting = Map<number, PaintNode>;
 
 const COLOURS = [null, [0.5, 1, 0.5], [1, 0.5, 0.5]] as const;
@@ -20,8 +24,13 @@ type Tri = [THREE.Vector3, THREE.Vector3, THREE.Vector3];
 const vertices = (g: THREE.BufferGeometry, t: number): Tri =>
   [0, 1, 2].map((k) => new T3.Vector3().fromBufferAttribute(g.attributes.position, corner(g, t, k))) as Tri;
 const mid = (a: THREE.Vector3, b: THREE.Vector3) => a.clone().add(b).multiplyScalar(0.5);
-const children = ([a, b, c]: Tri): Tri[] => {
+const children = (tri: Tri, node: PaintNode): Tri[] => {
+  const side = typeof node === 'number' || Array.isArray(node) ? 0 : node.side;
+  const [a, b, c] = [tri[side], tri[(side + 1) % 3], tri[(side + 2) % 3]];
+  const count = typeof node === 'number' ? 4 : paintKids(node).length;
   const ab = mid(a, b), bc = mid(b, c), ca = mid(c, a);
+  if (count === 2) return [[a, b, bc], [bc, c, a]];
+  if (count === 3) return [[a, ab, ca], [ab, b, ca], [b, c, ca]];
   return [[a, ab, ca], [ab, b, bc], [bc, c, ca], [ab, bc, ca]];
 };
 
@@ -146,13 +155,14 @@ function brushNode(node: PaintNode, tri: Tri, cursor: CursorShape, state: number
     const c = tri[0].clone().add(tri[1]).add(tri[2]).multiplyScalar(1 / 3);
     return cursor.inside(c) ? state : node;
   }
-  const kids = typeof node === 'number' ? [node, node, node, node] : node;
-  const next = children(tri).map((t, i) => brushNode(kids[i], t, cursor, state, limit2, depth + 1));
-  return next.every((k) => k === next[0] && typeof k === 'number') ? next[0] : next;
+  const kids = typeof node === 'number' ? [node, node, node, node] : paintKids(node);
+  const next = children(tri, node).map((t, i) => brushNode(kids[i], t, cursor, state, limit2, depth + 1));
+  return next.every((k) => k === next[0] && typeof k === 'number') ? next[0] : withKids(node, next);
 }
 
 const sameNode = (a: PaintNode | undefined, b: PaintNode | undefined): boolean =>
-  (a ?? 0) === (b ?? 0) || Array.isArray(a) && Array.isArray(b) && a.every((k, i) => sameNode(k, b[i]));
+  (a ?? 0) === (b ?? 0) || typeof a === 'object' && typeof b === 'object' && paintKids(a).length === paintKids(b).length &&
+  (Array.isArray(a) ? 0 : a.side) === (Array.isArray(b) ? 0 : b.side) && paintKids(a).every((k, i) => sameNode(k, paintKids(b)[i]));
 
 function update(painting: Painting | null, tris: number[], paint: (node: PaintNode, t: number) => PaintNode): Painting | null {
   let next: Painting | null = null;
@@ -254,8 +264,8 @@ export function fill(g: THREE.BufferGeometry, painting: Painting | null, hit: nu
 
 function wholeState(n: PaintNode | undefined): number {
   if (n === undefined) return 0;
-  if (!Array.isArray(n)) return n;
-  const s = n.map(wholeState);
+  if (typeof n === 'number') return n;
+  const s = paintKids(n).map(wholeState);
   return s.every((v) => v === s[0]) ? s[0] : NaN;
 }
 
@@ -271,7 +281,7 @@ export function gapFill(g: THREE.BufferGeometry, painting: Painting | null, area
   type Leaf = { t: number; path: number[]; tri: Tri; state: number };
   const leaves: Leaf[] = [];
   const walk = (node: PaintNode, tri: Tri, t: number, path: number[]) => {
-    if (Array.isArray(node)) children(tri).forEach((c, i) => walk(node[i], c, t, [...path, i]));
+    if (typeof node !== 'number') children(tri, node).forEach((c, i) => walk(paintKids(node)[i], c, t, [...path, i]));
     else leaves.push({ t, path, tri, state: node });
   };
   for (let t = 0, T = triangleCount(g); t < T; t++) walk(painting?.get(t) ?? 0, vertices(g, t), t, []);
@@ -294,9 +304,9 @@ export function gapFill(g: THREE.BufferGeometry, painting: Painting | null, area
   leaves.forEach((l, i) => { const s = next.get(find(i)); if (s !== undefined && s !== l.state) (roots.get(l.t) ?? roots.set(l.t, []).get(l.t)!).push({ path: l.path, state: s }); });
   const set = (node: PaintNode, path: number[], state: number): PaintNode => {
     if (!path.length) return state;
-    const kids = (node as PaintNode[]).slice();
+    const kids = paintKids(node as PaintNode[] | PaintSplit).slice();
     kids[path[0]] = set(kids[path[0]], path.slice(1), state);
-    return kids.every((k) => k === kids[0] && typeof k === 'number') ? kids[0] : kids;
+    return kids.every((k) => k === kids[0] && typeof k === 'number') ? kids[0] : withKids(node, kids);
   };
   return update(painting, [...roots.keys()], (node, t) => roots.get(t)!.reduce((n, c) => set(n, c.path, c.state), node));
 }
@@ -309,7 +319,7 @@ export function overlayGeometry(g: THREE.BufferGeometry, painting: Painting, pal
   let out: THREE.BufferGeometry;
   const pos: number[] = [], col: number[] = [];
   const emit = (node: PaintNode, tri: Tri) => {
-    if (Array.isArray(node)) return children(tri).forEach((t, i) => emit(node[i], t));
+    if (typeof node !== 'number') return children(tri, node).forEach((t, i) => emit(paintKids(node)[i], t));
     const colour = (palette ?? COLOURS)[node];
     if (!colour) return;
     for (const v of tri) pos.push(v.x, v.y, v.z), col.push(...colour);
@@ -325,7 +335,11 @@ export function overlayGeometry(g: THREE.BufferGeometry, painting: Painting, pal
 export function paintString(node: PaintNode): string {
   const nibbles: number[] = [];
   const put = (n: PaintNode) => {
-    if (Array.isArray(n)) { nibbles.push(0b0011); for (let i = 3; i >= 0; i--) put(n[i]); }
+    if (typeof n !== 'number') {
+      const kids = paintKids(n);
+      nibbles.push(kids.length - 1 | (Array.isArray(n) ? 0 : n.side << 2));
+      for (let i = kids.length - 1; i >= 0; i--) put(kids[i]);
+    }
     else if (n < 3) nibbles.push(n << 2);
     else nibbles.push(0b1100, ...(n <= 17 ? [n - 3] : [0b1111, n - 18]));
   };
@@ -338,12 +352,13 @@ export function parsePaintString(text: string): PaintNode | null {
   let k = 0;
   const read = (): PaintNode | null => {
     const n = nibbles[k++];
-    if (n === 0b0011) {
-      const children: PaintNode[] = [];
-      for (let i = 3; i >= 0; i--) { const c = read(); if (c === null) return null; children[i] = c; }
-      return children;
+    const sides = n & 0b11, side = n >> 2;
+    if (sides) {
+      if (sides < 3 && side === 3) return null;
+      const kids: PaintNode[] = [];
+      for (let i = sides; i >= 0; i--) { const c = read(); if (c === null) return null; kids[i] = c; }
+      return sides === 3 ? kids : { side, kids };
     }
-    if ((n & 0b11) !== 0) return null;
     if (n >> 2 < 3) return n >> 2;
     const e = nibbles[k++];
     if (e === undefined) return null;

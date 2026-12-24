@@ -377,7 +377,7 @@ func routeScope(r *http.Request) string {
 		id, action, ok := strings.Cut(strings.TrimPrefix(path, "/api/printer-connections/"), "/")
 		if ok && id != "" {
 			switch action {
-			case "control", "device", "tray", "unload", "ams", "files":
+			case "control", "device", "skip", "tray", "unload", "ams", "files":
 				return "print"
 			}
 		}

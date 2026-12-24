@@ -11,6 +11,7 @@ import { LoadingState } from './components/Notices';
 import { SidebarSkeleton } from './components/SidebarSkeleton';
 import WorkspaceRail from './components/WorkspaceRail';
 import { AskHost } from './components/Ask';
+import { StepImportHost } from './components/StepImportDialog';
 import { TopBar } from './components/TopBar';
 import { graphicsCapability } from './browser-support';
 const overlays = () => import('./components/CanvasOverlays'), heights = () => import('./components/LayerHeight');
@@ -76,11 +77,13 @@ import { useMachine } from './flow/fsm';
 import { setup as setupFlow } from './onboarding/setup-flow';
 const useSetup = <T,>(sel: (s: ReturnType<typeof setupFlow.get>) => T) => useMachine(setupFlow, sel);
 import { threeReady } from './three-runtime';
+import { isCalibrationSave } from './calibration-result';
 import { slotFilaments } from './profiles/slots';
 import './components/prepare.css';
 import { PageScope } from './components/PageLayer';
 const AppDialog = preloadable(() => import('./components/AppDialogs'));
 const CalibDialog = preloadable(() => import('./components/CalibDialog'));
+const CalibSaveDialog = preloadable(() => import('./components/CalibSaveDialog'));
 const NonplanarCalibDialog = preloadable(() => import('./components/NonplanarCalibDialog'));
 
 function nudge(key: string, fine: boolean) {
@@ -365,7 +368,7 @@ export default function App() {
         {flushDialog && <FlushDialog />}
         {presetUx && <PresetUx />}
         {appDialog && <AppDialog which={appDialog} />}
-        {calibDialog === 'nonplanar' ? <NonplanarCalibDialog /> : calibDialog && <CalibDialog which={calibDialog} />}
+        {calibDialog === 'nonplanar' ? <NonplanarCalibDialog /> : isCalibrationSave(calibDialog) ? <CalibSaveDialog which={calibDialog} /> : calibDialog && <CalibDialog which={calibDialog} />}
         {contextMenu && <ContextMenu />}
         <UrlImportHost />
         {sessionDialog && <Modal size="window" label="Projects" onClose={() => setState({ sessionDialog: null })}><ModalTitle title="Projects" onClose={() => setState({ sessionDialog: null })} /><ProjectsView /></Modal>}
@@ -373,6 +376,7 @@ export default function App() {
       </Suspense>
       <Suspense fallback={null}><ControlHints /></Suspense>
       <AskHost />
+      <StepImportHost />
       <Suspense fallback={null}><Toast /></Suspense>
     </div>
   );

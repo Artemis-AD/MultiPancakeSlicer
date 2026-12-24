@@ -2,10 +2,10 @@ import { Dropdown } from './Dropdown';
 import { useState } from 'react';
 import { setState, type PlateObject } from '../state/store';
 import { undoable } from '../state/history';
-import { EXTRUDERS_LIMIT, type PaintNode, type Painting } from '../plater/paint';
+import { EXTRUDERS_LIMIT, mapPaintKids, type PaintNode, type Painting } from '../plater/paint';
 
 const remapNode = (n: PaintNode, map: number[]): PaintNode =>
-  Array.isArray(n) ? n.map((c) => remapNode(c, map)) : n >= 1 && n <= map.length ? map[n - 1] : n;
+  typeof n !== 'number' ? mapPaintKids(n, (c) => remapNode(c, map)) : n >= 1 && n <= map.length ? map[n - 1] : n;
 
 export function remapObject(o: PlateObject, map: number[]): PlateObject {
   const paint = <T extends { paint?: PlateObject['paint'] }>(x: T): T => {

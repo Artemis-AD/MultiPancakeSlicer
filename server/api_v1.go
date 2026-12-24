@@ -372,8 +372,7 @@ func (s *Server) v1Routes(mux *http.ServeMux) {
 		if !ok {
 			status = PrinterStatus{Printer: id, State: "unknown"}
 		}
-		status.Job = s.deviceJob(status)
-		writeJSON(w, 200, status)
+		writeJSON(w, 200, s.withJob(status))
 	})
 }
 
