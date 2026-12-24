@@ -160,7 +160,7 @@ function applyProjectProfiles(project: import('../profiles/library-io').ProjectS
   } else if (project.settings && !project.printer.library) report.push(`Your library has no ${project.printer.variant ?? project.printer.name}; add it to use this project's printer settings.`);
   if (project.settings && !project.print.library) report.push(`Your library has no ${project.print.product ?? project.print.name} print profile; its values were applied to ${getState().process ? 'your current one' : 'no print profile'}.`);
   undoable('Import project settings', () => setState((s) => ({ process: project.print.library || s.process,
-    dirty: { machine: { ...s.dirty.machine, ...project.machine }, process: { ...s.dirty.process, ...project.process } },
+    dirty: { machine: project.printer.library ? { ...s.dirty.machine, ...project.machine } : s.dirty.machine, process: { ...s.dirty.process, ...project.process } },
     projectSlotValues: project.slots.map((v) => Object.keys(v).length ? v : null), job: markStale(s.job) })));
   for (const [item, list] of byItem) {
     const values = project.objects.find((p) => p.id === item)?.values;
