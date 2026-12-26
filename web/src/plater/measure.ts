@@ -50,7 +50,7 @@ function topology(g: THREE.BufferGeometry): Topology {
   return t;
 }
 
-function faceNormal(p: ArrayLike<number>, index: ArrayLike<number>, f: number, out: V): V {
+export function faceNormal(p: ArrayLike<number>, index: ArrayLike<number>, f: number, out: V): V {
   const a = 3 * index[3 * f], b = 3 * index[3 * f + 1], c = 3 * index[3 * f + 2];
   const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
   const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
@@ -162,14 +162,14 @@ function borderFeatures(border: V[], normal: V, toPlane: THREE.Quaternion, out: 
   for (const [a, b] of edges) out.push({ type: 'edge', a, b });
 }
 
-export function facesAround(g: THREE.BufferGeometry, seed: number, joins: (next: V, from: V) => boolean): number[] {
+export function facesAround(g: THREE.BufferGeometry, seed: number, joins: (next: V, from: V, face: number) => boolean): number[] {
   const t = topology(g), p = g.attributes.position.array, index = g.index!.array;
   const seen = new Set([seed]), queue = [seed], from = new THREE.Vector3(), next = new THREE.Vector3();
   for (const f of queue) {
     faceNormal(p, index, f, from);
     for (let j = 0; j < 3; j++) {
       const h = neighbour(t, index, f, index[3 * f + j], index[3 * f + (j + 1) % 3]);
-      if (h >= 0 && !seen.has(h) && joins(faceNormal(p, index, h, next), from)) {
+      if (h >= 0 && !seen.has(h) && joins(faceNormal(p, index, h, next), from, h)) {
         seen.add(h);
         queue.push(h);
       }

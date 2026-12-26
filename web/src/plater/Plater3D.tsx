@@ -41,6 +41,10 @@ import { layerCursor, layerParams, layerProfileOf, subscribeLayerCursor } from '
 import { layerMaterial } from './layerTexture';
 import { getPatchPreview, inFootprint, nonplanarViewShown, overlayFits, planarReason, subscribePatchPreview, type InstanceOverlay } from '../patch-preview';
 import { stressTarget, stressLines, subscribeStress } from './stressOverlay';
+import { startStressPreview, stressPreview, subscribeStressPreview } from '../stress-preview';
+import { heatMaterial, type Heat } from './stressHeat';
+import { subscribeLoadsUi } from './loadsTool';
+import { LoadsView } from './loadsView';
 import { hoverSurface, selectSurface, subscribeTopSurfaces, surfaceAt, surfaceText, topSurfaces, topSurfacesShown } from '../top-surfaces';
 import { slotFilaments } from '../profiles/slots';
 
@@ -383,8 +387,14 @@ export default function Plater3D() {
       outlineLine.color.setHex(outline);
     };
     selectionColours();
+    const heatOf = (heat: Heat, matrix?: number[]) => {
+      const m = heatMaterial(heat, matrix);
+      m.clippingPlanes = sectionView().ratio > 0 ? [sectionPlane] : null;
+      return m;
+    };
     const tint = (s: State) => {
       const stressed = stressTarget()?.id;
+      const { object: hot, heat } = stressPreview();
       const xray = viewOptions().xray && !isPaint(s.gizmo) && s.gizmo !== 'layers';
       const linked = hoverLink(), link = s.objects.some((o) => o.id === linked?.object) ? linked : null;
       const over = (object: number, instance: number, volume?: number) => link?.source === 'list'
@@ -400,15 +410,16 @@ export default function Plater3D() {
           const selected = selectedSurface(s.selected, o.id, inst.id), hovered = over(o.id, inst.id);
           const state = outside.has(inst.id) ? 'outside' : 'normal';
           const ghost = isSelected(s.selected, o.id, inst.id) && s.selected?.volume !== undefined;
+          const warm = heat && hot === o.id && !xray && !ghost && inst.printable !== false && state === 'normal' && !dimmed(o.id, inst.id) ? heat : undefined;
           mesh.material = s.gizmo === 'layers' && s.selected?.object === o.id
             ? layerMaterial(layerParams(s, o), layerProfileOf(s, o), layerCursor())
-            : material(inst.printable === false ? '#999999' : color, inst.printable === false ? 'normal' : state, !!o.project?.placeholder, ghost || o.id === stressed || dimmed(o.id, inst.id), xray, selected, hovered, inst.printable === false);
+            : warm ? heatOf(warm) : material(inst.printable === false ? '#999999' : color, inst.printable === false ? 'normal' : state, !!o.project?.placeholder, ghost || o.id === stressed || dimmed(o.id, inst.id), xray, selected, hovered, inst.printable === false);
           selectionBounds.put(mesh, selected, hovered);
           for (const v of o.volumes ?? []) {
             const vm = volumeMeshes.get(`${inst.id}:${v.id}`);
             if (vm) {
               const selected = selectedSurface(s.selected, o.id, inst.id, v.id), hovered = over(o.id, inst.id, v.id);
-              vm.material = volumeMaterial(v.type, filamentColor(s, v.extruder || o.extruder), selected, v.seamMode, hovered, outside.has(inst.id), inst.printable === false);
+              vm.material = warm && v.type === 'part' ? heatOf(warm, v.matrix) : volumeMaterial(v.type, filamentColor(s, v.extruder || o.extruder), selected, v.seamMode, hovered, outside.has(inst.id), inst.printable === false);
               selectionBounds.put(vm, selected, hovered);
             }
           }
@@ -515,7 +526,7 @@ void main() {
         const sphere = box.getBoundingSphere(new THREE.Sphere());
         sectionPlane.set(sectionNormal!.clone().negate(), sectionNormal!.dot(sphere.center) + sphere.radius - 2 * sphere.radius * sv.ratio);
       }
-      for (const m of [...materials.values(), ...edgeMaterials.values()]) m.clippingPlanes = on ? [sectionPlane] : null;
+      for (const m of [...materials.values(), ...edgeMaterials.values(), ...stressPreview().heat?.materials.values() ?? []]) m.clippingPlanes = on ? [sectionPlane] : null;
       render();
     };
     const exploded = (o: PlateObject, inst: Instance, v: Volume) => {
@@ -948,7 +959,7 @@ void main() {
       const o = s.objects.find((ob) => ob.id === s.selected?.object);
       const i = o?.instances.find((ii) => ii.id === s.selected?.instance);
       const v = o?.volumes?.find((vv) => vv.id === s.selected?.volume);
-      if (!o || !i || s.gizmo === 'none' || (s.gizmo === 'scale' && s.keepHoles && !v) || s.gizmo === 'flatten' || s.gizmo === 'measure' || isPaint(s.gizmo) || s.gizmo === 'layers' || s.gizmo === 'brimears' || s.gizmo === 'boolean' || s.gizmo === 'text' || s.gizmo === 'svg' || s.selected?.all || o.project?.placeholder) {
+      if (!o || !i || s.gizmo === 'none' || (s.gizmo === 'scale' && s.keepHoles && !v) || s.gizmo === 'flatten' || s.gizmo === 'measure' || isPaint(s.gizmo) || s.gizmo === 'layers' || s.gizmo === 'brimears' || s.gizmo === 'loads' || s.gizmo === 'boolean' || s.gizmo === 'text' || s.gizmo === 'svg' || s.selected?.all || o.project?.placeholder) {
         tc.detach();
         rotateGizmo!.detach();
         return;
@@ -1398,6 +1409,42 @@ void main() {
       if (o && u.selected.length) setEars(o.id, (o.brimEars ?? []).map((e, i) => (u.selected.includes(i) ? { ...e, r: radius } : e)), 'Change brim ear radius');
     };
     renderer.domElement.addEventListener('pointerdown', onEarsDown, { capture: true });
+    const loads = new LoadsView(scene);
+    const syncLoads = () => { loads.sync(); render(); };
+    const loadsHit = (ev: { clientX: number; clientY: number }) => {
+      const hit = paintPick(ev);
+      return hit?.tri === undefined ? undefined : { instance: (hit.object.userData as { instance: number }).instance, volume: hit.volume, tri: hit.tri, distance: hit.distance };
+    };
+    let turning: number | null = null, loadsCursor = false;
+    const onLoadsDown = (ev: PointerEvent) => {
+      if (getState().gizmo !== 'loads' || (ev.button !== 0 && ev.button !== 2) || touches.size > 1) return;
+      const did = loads.down((setRay(ev), ray.ray), loadsHit(ev), ev.button === 2);
+      if (!did) return;
+      ev.stopImmediatePropagation();
+      ev.preventDefault();
+      if (did !== 'turn') return;
+      turning = ev.pointerId;
+      controls.enabled = false;
+      renderer.domElement.setPointerCapture(ev.pointerId);
+    };
+    const onLoadsMove = (ev: PointerEvent) => {
+      if (turning !== ev.pointerId) return;
+      ev.stopImmediatePropagation();
+      setRay(ev);
+      loads.drag(ray.ray);
+    };
+    const onLoadsUp = (ev: PointerEvent) => {
+      if (turning !== ev.pointerId) return;
+      ev.stopImmediatePropagation();
+      turning = null;
+      controls.enabled = true;
+      loads.release(ev.type === 'pointerup');
+    };
+    renderer.domElement.addEventListener('pointerdown', onLoadsDown, { capture: true });
+    renderer.domElement.addEventListener('pointermove', onLoadsMove, { capture: true });
+    renderer.domElement.addEventListener('pointerup', onLoadsUp, { capture: true });
+    renderer.domElement.addEventListener('pointercancel', onLoadsUp, { capture: true });
+    const unsubLoads = subscribeLoadsUi(syncLoads);
     const onTextDown = (ev: PointerEvent) => {
       const s = getState();
       if (ev.button !== 0 || (s.gizmo !== 'text' && s.gizmo !== 'svg') || !textPlacing()) return;
@@ -1532,6 +1579,7 @@ void main() {
         if (hoverSurface(sf ? sf.inst.instanceId : null, sf ? sf.region : -1)) render();
       }
       planarTip(hit, hoverAt);
+      if (getState().gizmo === 'loads') { loadsCursor = true; renderer.domElement.style.cursor = loads.hover((setRay(hoverAt), ray.ray), loadsHit(hoverAt)); }
       if (flatten) setHoverPlane(pickPlane(hoverAt));
       if (getState().gizmo === 'measure') {
         const r = renderer.domElement.getBoundingClientRect();
@@ -1557,6 +1605,7 @@ void main() {
       setHover(null);
       tip.hidden = true;
       setHoverPlane(-1);
+      loads.leave();
       if (measureState().hover) setMeasure({ ...measureState(), hover: undefined });
     };
 
@@ -1596,7 +1645,7 @@ void main() {
     };
     const onContextMenu = (ev: MouseEvent) => {
       ev.preventDefault();
-      if (rightAt || performance.now() - rightTime < 400) return;
+      if (rightAt || performance.now() - rightTime < 400 || getState().gizmo === 'loads') return;
       const r = renderer.domElement.getBoundingClientRect(), selected = getState().selected;
       setState({ contextMenu: { x: ev.clientX || r.left + r.width / 2, y: ev.clientY || r.top + r.height / 2,
         object: selected?.object, instance: selected?.instance, volume: selected?.volume } });
@@ -1695,6 +1744,8 @@ void main() {
       syncView(getState());
       render();
     });
+    const unsubHeat = subscribeStressPreview(() => { tint(getState()); render(); });
+    const stopStressPreview = startStressPreview();
     const tip = document.createElement('div');
     tip.className = 'canvas-tip';
     tip.hidden = true;
@@ -1772,6 +1823,8 @@ void main() {
       syncObjects(s);
       if (sectionView().ratio > 0) applySection();
       syncEars();
+      loads.sync();
+      if (s.gizmo !== 'loads' && loadsCursor) { loadsCursor = false; renderer.domElement.style.cursor = ''; }
       paintView.sync(s);
       syncView(s);
       if (!isPaint(s.gizmo)) paintView.showCursor(null);
@@ -1829,6 +1882,9 @@ void main() {
       unsubPreview();
       unsubSurfaces();
       unsubStress();
+      stopStressPreview();
+      unsubHeat();
+      unsubLoads();
       unwatchRatio();
       window.removeEventListener('pointerup', onTouchUp);
       window.removeEventListener('pointermove', onRightMove);

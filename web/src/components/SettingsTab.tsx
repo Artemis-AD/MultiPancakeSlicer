@@ -8,6 +8,8 @@ import { PresetBar } from '../profiles/PresetBar';
 import { methodModes, RETIRED_GROUPS, STRESS_ROWS, SurfaceSettings, TOP_METHOD_KEYS } from './SurfaceSettings';
 import { methodAvailability } from '../profiles/method-context';
 import { StressFile } from './StressFile';
+import { AdaptiveInfill } from './AdaptiveInfill';
+import { LOADS } from '../plater/stressLoads';
 import { isMethodSettingSupported } from '../profiles/capabilities';
 import { NozzleField } from '../profiles/SetupRows';
 import { Tabs } from 'radix-ui';
@@ -262,6 +264,8 @@ export function SettingsTab({ type, slot = 0, compact, hidePreset, editor, overr
           const method = type === 'process' ? String(config.nonplanar_mode ?? '') : undefined;
           const field = (line: TabLine, keys: string[], k: string, i: number, labels: string[] | undefined, shared: boolean, tooltip: string | undefined, hide = false) => {
             const [key, column] = splitKey(k);
+            if (key === LOADS) return <AdaptiveInfill key={k} config={config} live={!editor} disabled={readOnly}
+              onSet={(name, value) => fields ? fields.set(name, value) : value === String(system[name] ?? '') ? resetOption(type, name) : setOption(type, name, value)} />;
             const index = !overrides && !line.index_labels ? optionIndex(key, type, config, extruderSelection, column) : null;
             const indexedKey = index === null ? k : `${key}#${index}`;
             const source = sources?.[key];

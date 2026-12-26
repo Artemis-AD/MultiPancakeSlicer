@@ -3,7 +3,7 @@ import { unzip, strFromU8 } from 'fflate';
 import type { Config } from '../api/types';
 import { type NativeObject, type PlateObject } from '../state/store';
 import type { PlateJson } from '../api/types';
-import { instanceBox, instanceMatrix, setNativePlate } from './geometry';
+import { engineSettings, instanceBox, instanceMatrix, setNativePlate } from './geometry';
 import { paintJson, type PaintKind } from './paint';
 
 type Json = Record<string, unknown>;
@@ -115,7 +115,7 @@ function nativeEntry(o: PlateObject, settings: (c: Config) => Record<string, str
   const lh = o.layerProfile === n.layerProfile ? lhp : profile();
   return {
     entry: {
-      ...rest, name: o.name, extruder: o.extruder, settings: settings(o.settings), volumes: out, instances,
+      ...rest, name: o.name, extruder: o.extruder, settings: settings(engineSettings(o, inverse)), volumes: out, instances,
       ...(o.ranges?.length ? { ranges: o.ranges.map((r) => ({ z: r.z, layer_height: r.layer_height, settings: settings(r.settings) })) } : {}),
       ...(lh ? { layer_height_profile: lh } : {}),
     } as unknown as PlateJson['objects'][number],
@@ -136,4 +136,4 @@ function rawStl(g: THREE.BufferGeometry): Blob {
   return new Blob([buf]);
 }
 
-setNativePlate(nativeEntry);
+setNativePlate(nativeEntry, (o) => o.native && pristine.has(o.geometry) ? new THREE.Matrix4().fromArray(o.native.frame).invert() : null);
