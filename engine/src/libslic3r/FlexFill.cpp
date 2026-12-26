@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <map>
 #include <tuple>
@@ -269,49 +270,62 @@ inline float wave(float turns)
 
 std::array<float, 3> spline(float t) { return { 0.5f * sqr(0.5f - t), 0.75f - t * t, 0.5f * sqr(0.5f + t) }; }
 
-template<class F> Polylines contours(const std::vector<float> &g, int w, int h, const F &place)
+template<class R, class P> Polylines contours(int w, int h, const R &read, const P &place)
 {
-    std::vector<std::array<int, 2>> link(2 * g.size(), { -1, -1 });
-    const auto join = [&link](int a, int b) {
-        link[size_t(a)][link[size_t(a)][0] >= 0] = b;
-        link[size_t(b)][link[size_t(b)][0] >= 0] = a;
+    struct Cut
+    {
+        Point              at;
+        std::array<int, 2> next{ -1, -1 };
     };
-    for (int y = 0; y + 1 < h; ++y)
+    std::vector<Cut>   cuts;
+    std::vector<float> below(static_cast<size_t>(w)), above(below.size());
+    std::vector<int>   floor(below.size(), -1), roof(below.size(), -1);
+    const auto         cut = [&](float a, float b, int x, int y, bool up) {
+        if (std::isnan(a + b) || (a > 0.f) == (b > 0.f))
+            return -1;
+        const float t = a / (a - b);
+        cuts.push_back({ place(float(x) + (up ? 0.f : t), float(y) + (up ? t : 0.f)) });
+        return int(cuts.size()) - 1;
+    };
+    const auto join = [&cuts](int a, int b) {
+        cuts[size_t(a)].next[cuts[size_t(a)].next[0] >= 0] = b;
+        cuts[size_t(b)].next[cuts[size_t(b)].next[0] >= 0] = a;
+    };
+    for (int y = 0; y < h; ++y) {
+        below.swap(above);
+        floor.swap(roof);
+        read(y, above);
+        for (int x = 0; x + 1 < w; ++x)
+            roof[size_t(x)] = cut(above[size_t(x)], above[size_t(x + 1)], x, y, false);
+        if (y == 0)
+            continue;
+        int left = cut(below[0], above[0], 0, y - 1, true);
         for (int x = 0; x + 1 < w; ++x) {
-            const int   i = y * w + x;
-            const float a = g[size_t(i)], b = g[size_t(i + 1)], c = g[size_t(i + w + 1)], d = g[size_t(i + w)], sum = a + b + c + d;
-            if (std::isnan(sum))
-                continue;
-            const bool A = a > 0.f, B = b > 0.f, C = c > 0.f, D = d > 0.f;
-            const int  low = 2 * i, right = 2 * (i + 1) + 1, high = 2 * (i + w), left = 2 * i + 1;
-            if (A != B && B != C && C != D) {
-                const bool same = (sum > 0.f) == A;
-                join(low, same ? right : left);
-                join(high, same ? left : right);
-            } else if (int ends[2], n = 0; A != B || B != C || C != D) {
-                for (const auto &[cut, edge] : { std::pair(A != B, low), std::pair(B != C, right), std::pair(C != D, high), std::pair(D != A, left) })
-                    if (cut)
-                        ends[n++] = edge;
-                join(ends[0], ends[1]);
+            const size_t i     = size_t(x);
+            const int    right = cut(below[i + 1], above[i + 1], x + 1, y - 1, true);
+            const float  sum   = below[i] + below[i + 1] + above[i] + above[i + 1];
+            if (std::array<int, 4> ends{ floor[i], right, roof[i], left }; !std::isnan(sum)) {
+                if (*std::min_element(ends.begin(), ends.end()) >= 0) {
+                    if ((sum > 0.f) != (below[i] > 0.f))
+                        std::swap(ends[1], ends[3]);
+                    join(ends[0], ends[1]);
+                    join(ends[2], ends[3]);
+                } else if (std::sort(ends.begin(), ends.end(), std::greater<int>()); ends[1] >= 0)
+                    join(ends[0], ends[1]);
             }
+            left = right;
         }
-    const auto point = [&](int edge) {
-        const int   i = edge / 2, next = edge & 1 ? i + w : i + 1;
-        const float a = g[size_t(i)], b = g[size_t(next)], t = a / (a - b);
-        return place(float(i % w) + (edge & 1 ? 0.f : t), float(i / w) + (edge & 1 ? t : 0.f));
-    };
+    }
     Polylines out;
     for (bool loops : { false, true })
-        for (int start = 0; start < int(link.size()); ++start) {
-            if (link[size_t(start)][0] < 0 || (!loops && link[size_t(start)][1] >= 0))
+        for (int start = 0; start < int(cuts.size()); ++start) {
+            if (cuts[size_t(start)].next[0] < 0 || (!loops && cuts[size_t(start)].next[1] >= 0))
                 continue;
             Polyline line;
             for (int at = start, from = -1; at >= 0;) {
-                line.points.emplace_back(point(at));
-                const std::array<int, 2> ends = std::exchange(link[size_t(at)], { -1, -1 });
-                const int                next = ends[0] == from ? ends[1] : ends[0];
-                from = at;
-                at   = next >= 0 && (link[size_t(next)][0] >= 0 || next == start) ? next : -1;
+                line.points.emplace_back(cuts[size_t(at)].at);
+                const std::array<int, 2> ends = std::exchange(cuts[size_t(at)].next, { -1, -1 });
+                from = std::exchange(at, ends[0] == from ? ends[1] : ends[0]);
                 if (at == start) {
                     line.points.emplace_back(line.points.front());
                     break;
@@ -386,10 +400,9 @@ Polylines FlexField::lines(const BoundingBox &box, double z) const
     for (int k = 0; k < fine; ++k)
         weights[size_t(k)] = spline(float(k) / float(fine) - (2 * k >= fine ? 1.f : 0.f));
     const auto node = [fine](int i) { return i / fine + (2 * (i % fine) >= fine ? 1 : 0); };
-    std::vector<float> g(size_t(w) * size_t(h));
     std::vector<Vec3f> row(static_cast<size_t>(px));
     std::vector<float> a(static_cast<size_t>(w)), b(a.size()), c(a.size());
-    for (int y = 0; y < h; ++y) {
+    const auto read = [&](int y, std::vector<float> &out) {
         const std::array<float, 3> &wy = weights[size_t(y % fine)];
         const Vec3f                *at = plane.data() + size_t(node(y)) * size_t(px);
         for (int x = 0; x < px; ++x)
@@ -400,13 +413,12 @@ Polylines FlexField::lines(const BoundingBox &box, double z) const
             const Vec3f                 v  = wx[0] * r[0] + wx[1] * r[1] + wx[2] * r[2];
             a[size_t(x)] = v.x(), b[size_t(x)] = v.y(), c[size_t(x)] = v.z();
         }
-        float *out = g.data() + size_t(y) * size_t(w);
         for (int x = 0; x < w; ++x)
-            out[x] = wave(a[size_t(x)]) * wave(b[size_t(x)] + 0.25f) + wave(b[size_t(x)]) * wave(c[size_t(x)] + 0.25f) + wave(c[size_t(x)]) * wave(a[size_t(x)] + 0.25f);
-    }
+            out[size_t(x)] = wave(a[size_t(x)]) * wave(b[size_t(x)] + 0.25f) + wave(b[size_t(x)]) * wave(c[size_t(x)] + 0.25f) + wave(c[size_t(x)]) * wave(a[size_t(x)] + 0.25f);
+    };
     const double step   = m_cell / fine;
     const Vec2d  origin = m_corner.head<2>() + m_cell * Vec2d(x0, y0);
-    Polylines    out    = contours(g, w, h, [&](float x, float y) { return Point::new_scale(origin.x() + step * x, origin.y() + step * y); });
+    Polylines    out    = contours(w, h, read, [&](float x, float y) { return Point::new_scale(origin.x() + step * x, origin.y() + step * y); });
     for (Polyline &line : out)
         line.simplify(scale_(LineTolerance));
     return out;
