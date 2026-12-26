@@ -18,6 +18,7 @@
 #include <utility>
 
 #include "../ClipperUtils.hpp"
+#include "../FlexFill.hpp"
 #include "libslic3r/SVG.hpp"
 #include "../Geometry.hpp"
 #include "../Layer.hpp"
@@ -1719,7 +1720,8 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
             if (surface_fill.params.density > 80.)
                 link_max_length = 3. * f->spacing;
 #endif
-        }
+        } else if (flex_infill(m_regions[surface_fill.region_id]->region().config()))
+            link_max_length = 3. * surface_fill.params.spacing;
 
         LayerRegion* layerm = this->m_regions[surface_fill.region_id];
 
