@@ -316,6 +316,8 @@ var failureTexts = map[string]failureText{
 	"stress_file_reference":                {Text: "The stress file needs to be uploaded first.", Step: "Attach the .frd file again, then slice."},
 	"stress_file_unreadable":               {Text: "Couldn't read that stress file: %s"},
 	"stress_inspect_invalid":               {Text: "stress/inspect takes {\"sha256\", \"threshold\", \"tension_ratio\"}"},
+	"stress_loads_invalid":                 {Text: "Couldn't read the loads on this part: %s", Step: "Mark them again, then slice."},
+	"stress_preview_unsupported":           {Text: "This slicing engine can't preview stress."},
 	"stress_inspect_timeout":               {Text: "Reading that stress file took too long.", Step: "Export a coarser mesh, then attach it again."},
 	"surface_preview_grid_isnt":            {Text: "Surface preview grid isn't available for this job."},
 	"svg_takes_svg_use":                    {Text: "svg takes the SVG, and with use_surface one STL target, without plate JSON or project output"},

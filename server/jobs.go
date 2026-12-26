@@ -852,8 +852,8 @@ func (m *JobManager) toolArgs(j *Job) []string {
 	if r.WipeTower {
 		return append(args, "--wipe-tower-only", j.OutputPath("json"), "--plate", filepath.Join(in, "plate.json"))
 	}
-	if r.Output == "plan-tops" {
-		args = append(args, "--plan-tops", j.OutputPath("json"))
+	if r.Output == "plan-tops" || r.Output == "stress-preview" {
+		args = append(args, "--"+r.Output, j.OutputPath("json"))
 		if r.Plate {
 			return append(args, "--plate", filepath.Join(in, "plate.json"))
 		}
@@ -1172,7 +1172,9 @@ func (m *JobManager) run(ctx context.Context, j *Job) {
 	log.Printf("job %s %s (exit %d)", j.ID, j.State(), code)
 }
 
-func overlayOutput(output string) bool { return output == "patch-preview" || output == "plan-tops" }
+func overlayOutput(output string) bool {
+	return output == "patch-preview" || output == "plan-tops" || output == "stress-preview"
+}
 
 func previewableRequest(r JobRequest) bool {
 	return (r.Output == "gcode" || r.Output == "gcode.3mf") && !r.Orient && !r.OrientScores && !r.Explode && r.Cut == "" &&

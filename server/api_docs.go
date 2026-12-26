@@ -49,6 +49,7 @@ var apiGroups = []apiGroup{
 		{"topSurfaces", "Find the top surfaces a print head can reach"},
 		{"planTopSurfaces", "Plan curved tops for a plate"},
 		{"inspectStress", "Read an FEA stress result file and summarize it before slicing"},
+		{"previewStress", "Work out where adaptive infill gets denser, without slicing"},
 	}},
 	{"Reading a slice", [][2]string{
 		{"inspectSlice", "Bounding box, layers, filament, cost, time, speeds, temperatures, feature breakdown, printability checks and G-code search"},
@@ -268,7 +269,7 @@ var pathChoices = map[string][]string{
 }
 
 var apiStatuses = map[string][]string{
-	"createSlice": {"200", "202"}, "patchPreview": {"200", "202"}, "planTopSurfaces": {"200", "202"}, "retrySlice": {"200", "202"},
+	"createSlice": {"200", "202"}, "patchPreview": {"200", "202"}, "planTopSurfaces": {"200", "202"}, "previewStress": {"200", "202"}, "retrySlice": {"200", "202"},
 	"claimSlice": {"204"}, "deleteSlice": {"204"}, "sendSlice": {"202", "200"}, "cancelSend": {"202"}, "sendFile": {"202", "200"}, "startQueuedPrint": {"202", "200"}, "reprint": {"202", "200"},
 	"uploadFile": {"201"}, "uploadDigest": {"200", "201"}, "queuePrint": {"201"}, "removeQueuedPrint": {"204"}, "forgetPrint": {"204"},
 	"saveConnection": {"200", "201"}, "importLegacyConnection": {"201"}, "deleteConnection": {"204"}, "controlPrinter": {"200"}, "deviceControl": {"200"},
@@ -312,7 +313,7 @@ func (op apiOperation) describe(g *schemaGen) map[string]any {
 	if op.id == "createSlice" || op.id == "getSlice" {
 		header("Prefer", "wait=N, up to 60 seconds", false)
 	}
-	if slices.Contains([]string{"createSlice", "retrySlice", "patchPreview", "planTopSurfaces"}, op.id) {
+	if slices.Contains([]string{"createSlice", "retrySlice", "patchPreview", "planTopSurfaces", "previewStress"}, op.id) {
 		header("Idempotency-Key", "Repeat it to retry without slicing twice", false)
 	}
 	if strings.HasPrefix(op.path, "/projects/{id}") && op.method != "get" && op.id != "duplicateProject" || op.id == "getProjectLease" || op.id == "getWorkspace" {
