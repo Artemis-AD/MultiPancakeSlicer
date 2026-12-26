@@ -720,13 +720,19 @@ void PrintObject::prepare_infill()
     reinforce_feet(*this);
     m_print->throw_if_canceled();
 
-    if (std::string why; !m_multiplanar && !m_field && !m_native_field && !m_print->config().belt_printer.value) {
-        m_flex_fields = prepare_flex_fields(*this, why);
-        if (!why.empty())
-            this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, WarningCode{ "stress_infill_skipped", warning_object(this->model_object()->name) },
-                                          this->model_object()->name + ": the infill is even because the stress could not be worked out: " + why + ".");
-    } else
+    std::string         even;
+    const NonplanarMode mode = m_config.nonplanar_mode.value;
+    if ((mode == NonplanarMode::Off || curved_tops_mode(mode)) && !m_multiplanar && !m_field && !m_native_field && !m_print->config().belt_printer.value)
+        m_flex_fields = prepare_flex_fields(*this, even);
+    else {
         m_flex_fields.clear();
+        for (size_t i = 0; i < this->num_printing_regions(); ++i)
+            if (flex_infill(this->printing_region(i).config()))
+                even = "it needs flat layers";
+    }
+    if (!even.empty())
+        this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, WarningCode{ "stress_infill_skipped", warning_object(this->model_object()->name) },
+                                      this->model_object()->name + ": the infill is not denser where it is stressed: " + even + ".");
     m_print->throw_if_canceled();
 
     this->bridge_over_infill();
