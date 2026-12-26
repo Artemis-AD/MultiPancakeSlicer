@@ -2266,6 +2266,11 @@
               "source": "src/slic3r/GUI/Tab.cpp",
               "modes": {
                 "adaptive_stress_loads": "Simple"
+              },
+              "overrides": {
+                "adaptive_stress_loads": {
+                  "mode": "Simple"
+                }
               }
             },
             {

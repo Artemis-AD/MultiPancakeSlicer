@@ -26,7 +26,7 @@ function rampTexture(): THREE.DataTexture {
 
 function grown({ level, size: [nx, ny, nz] }: HeatLevels): Uint8Array<ArrayBuffer> {
   let from = Uint8Array.from(level);
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 4; pass++) {
     const to = Uint8Array.from(from);
     for (let z = 0; z < nz; z++) for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
       const i = x + nx * (y + ny * z);

@@ -15,7 +15,7 @@ export const SHORT_LABELS: Record<string, string> = {
   nonplanar_wave: 'Waves', nonplanar_wave_wavelength: 'Wavelength',
   nonplanar_grain_scale: 'Size', nonplanar_grain_strength: 'Strength', nonplanar_grain_seed: 'Seed',
   nonplanar_stress_threshold: 'Loaded threshold', nonplanar_stress_tension_ratio: 'Tension ratio', nonplanar_stress_align_infill: 'Align infill to stress',
-  adaptive_stress_infill: 'Denser where stressed',
+  adaptive_stress_infill: 'Denser where stressed', adaptive_stress_max_density: 'Max density',
   zaa_enabled: 'Z contouring', zaa_minimize_perimeter_height: 'Wall height angle', zaa_dont_alternate_fill_direction: 'Keep fill direction',
   nonplanar_sublayer_walls: 'Half-height walls',
   nonplanar_ignore_duct: 'Ignore cooling duct', nonplanar_curved_max_angle: 'Max surface angle', nonplanar_collision_check: 'Clearance check',
