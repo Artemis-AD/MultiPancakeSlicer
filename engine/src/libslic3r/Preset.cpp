@@ -1124,6 +1124,7 @@ static std::vector<std::string> s_Preset_print_options{
     "tpms_interior_density",
     "tpms_adaptive_gradient",
     "gyroid_optimized",
+    "adaptive_stress_infill", "adaptive_stress_source", "adaptive_stress_max_density", "adaptive_stress_loads",
     "sparse_infill_pattern",
     "sparse_infill_smooth_factor",
     "lateral_lattice_angle_1",

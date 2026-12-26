@@ -11,6 +11,7 @@
 #include <vector>
 
 namespace Slic3r {
+class ModelObject;
 class PrintObject;
 struct GCodeProcessorResult;
 }
@@ -100,6 +101,10 @@ private:
     StressSummary   m_summary;
     double          m_fill_angle = 0.;
 };
+
+Matrix3d part_turn(const ModelObject &object);
+
+std::vector<float> sample_stress(const std::string &path, const Matrix3d &turn, const BoundingBoxf3 &part, const Vec3d &corner, double cell, const std::array<int, 3> &size);
 
 std::shared_ptr<const StressLayerField> build_stress_field(const PrintObject &object, std::string *why = nullptr);
 

@@ -20,6 +20,7 @@
 #include "libslic3r/Polygon.hpp"
 #include "libslic3r/DynamicPrintConfig.hpp"
 #include "FillTpmsAdaptive.hpp"
+#include "libslic3r/FlexFill.hpp"
 
 namespace Slic3r {
 
@@ -305,7 +306,7 @@ void FillGyroid::_fill_surface_single(
         return;
     }
 
-    auto infill_angle = float(this->angle + (CorrectionAngle * 2*M_PI) / 360.);
+    auto infill_angle = this->flex_field != nullptr ? 0.f : float(this->angle + (CorrectionAngle * 2*M_PI) / 360.);
     if(std::abs(infill_angle) >= EPSILON)
         expolygon.rotate(-infill_angle);
 
@@ -319,7 +320,9 @@ void FillGyroid::_fill_surface_single(
     bb.offset(scale_(this->spacing * params.multiline));
 
     Polylines polylines;
-    if (params.tpms_adaptive != TpmsAdaptiveMode::Disabled && this->tpms_radial_field != nullptr) {
+    if (this->flex_field != nullptr) {
+        polylines = this->flex_field->lines(bb, this->z - 0.5 * params.layer_height);
+    } else if (params.tpms_adaptive != TpmsAdaptiveMode::Disabled && this->tpms_radial_field != nullptr) {
         auto frequency = [&params, this](double density) { return density * DensityAdjust / (params.multiline * this->spacing); };
         polylines = make_adaptive_tpms({gyroid, frequency(params.density), frequency(params.tpms_interior_density), params.tpms_adaptive_gradient},
                                        *this->tpms_radial_field, bb, this->z, params.layer_height, this->spacing, infill_angle);

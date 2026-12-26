@@ -309,6 +309,7 @@ struct SurfaceFillParams
 	float 			nonplanar_shell_offset = -1.f;
 
     TpmsAdaptiveMode     tpms_adaptive          = TpmsAdaptiveMode::Disabled;
+    bool                 flex                   = false;
     float                tpms_interior_density  = 0.f;
     TpmsAdaptiveGradient tpms_adaptive_gradient = TpmsAdaptiveGradient::Linear;
 
@@ -353,6 +354,7 @@ struct SurfaceFillParams
         RETURN_COMPARE_NON_EQUAL(infill_overhang_angle);
 		RETURN_COMPARE_NON_EQUAL(gyroid_optimized);
 		RETURN_COMPARE_NON_EQUAL(tpms_adaptive);
+		RETURN_COMPARE_NON_EQUAL(flex);
 		RETURN_COMPARE_NON_EQUAL(tpms_interior_density);
 		RETURN_COMPARE_NON_EQUAL(tpms_adaptive_gradient);
         RETURN_COMPARE_NON_EQUAL(smooth_factor);
@@ -394,6 +396,7 @@ struct SurfaceFillParams
                 this->nonplanar_surface_id == rhs.nonplanar_surface_id &&
                 this->nonplanar_shell_offset == rhs.nonplanar_shell_offset        &&
                 this->tpms_adaptive           == rhs.tpms_adaptive           &&
+                this->flex                    == rhs.flex                    &&
                 this->tpms_interior_density   == rhs.tpms_interior_density   &&
                 this->tpms_adaptive_gradient  == rhs.tpms_adaptive_gradient  &&
                 this->smooth_factor           == rhs.smooth_factor           &&
@@ -1202,6 +1205,7 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
                 params.tpms_interior_density  = tpms_adaptive ? std::max(1.f, float(region_config.tpms_interior_density)) : 0.f;
                 params.tpms_adaptive_gradient = tpms_adaptive ? region_config.tpms_adaptive_gradient.value : TpmsAdaptiveGradient::Linear;
 
+                params.flex             = params.extrusion_role == erInternalInfill && layer.object()->flex_field(region_id) != nullptr;
                 params.gyroid_optimized = (params.pattern == ipGyroid) && region_config.gyroid_optimized && !tpms_adaptive;
 
                 if (params.extrusion_role == erInternalInfill) {
@@ -1682,6 +1686,8 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
         f->fixed_angle = surface_fill.params.fixed_angle;
         const FillAdaptive::Octrees *octrees = fill_octrees ? fill_octrees->region(surface_fill.region_id) : nullptr;
         f->tpms_radial_field   = this->object()->tpms_radial_field(surface_fill.params.tpms_adaptive);
+        if (surface_fill.params.flex)
+            f->flex_field      = this->object()->flex_field(surface_fill.region_id);
         f->print_config        = &this->object()->print()->config();
         f->print_object_config = &this->object()->config();
 		if (surface_fill.params.pattern == ipConcentricInternal) {
@@ -1915,6 +1921,8 @@ Polylines Layer::generate_sparse_infill_polylines_for_anchoring(const FillAdapti
         f->fixed_angle = surface_fill.params.fixed_angle;
         const FillAdaptive::Octrees *octrees = fill_octrees ? fill_octrees->region(surface_fill.region_id) : nullptr;
         f->tpms_radial_field   = this->object()->tpms_radial_field(surface_fill.params.tpms_adaptive);
+        if (surface_fill.params.flex)
+            f->flex_field      = this->object()->flex_field(surface_fill.region_id);
         f->print_config        = &this->object()->print()->config();
         f->print_object_config = &this->object()->config();
 

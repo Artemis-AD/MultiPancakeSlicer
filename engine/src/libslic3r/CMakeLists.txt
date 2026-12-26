@@ -498,6 +498,10 @@ set(libslic3r_sources
     HiddenPurge.hpp
     HoleWashers.cpp
     HoleWashers.hpp
+    FlexFill.cpp
+    FlexFill.hpp
+    FlexSolver.cpp
+    FlexSolver.hpp
     HoveringFeet.cpp
     HoveringFeet.hpp
     InsertPauses.cpp
