@@ -4,7 +4,7 @@ import { Skeleton } from './Skeleton';
 import { loadSource, noteViewerProgress, viewerFirstMoves, viewerReady, viewerError, scrubViewer } from '../flow/viewer';
 import { Suspense, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { getState, printerPreset, setState, subscribeStore, useStore } from '../state/store';
-import { layerOfMove, peekJump, setGcodeListener, setJumpListener, setLoadedStream, takeGcode, takeJump } from '../preview/jump';
+import { layerOfMove, peekJump, previewFile, setJumpListener, setLoadedStream, takeJump } from '../preview/jump';
 import { setCompareWanted, useCompareWanted, useStandardData } from '../compare';
 import { wholePartLayers } from '../preview/explain-record';
 import { useMethods } from '../methods';
@@ -121,9 +121,7 @@ export function PreviewView() {
   const sceneRef = useRef<PreviewScene | null>(null);
   const [, bump] = useReducer((x: number) => x + 1, 0);
   const { gcodeWindow } = useViewOptions();
-  const [drop, setDrop] = useState<{ file: File; jobId?: string } | null>(null);
-  const dropped = drop?.jobId === job.id ? drop?.file : undefined;
-  const setDropped = (file: File) => setDrop({ file, jobId: getState().job.id });
+  const dropped = useStore((s) => s.previewFile?.file);
   const [extendTick, setExtendTick] = useState(0);
   const [data, setData] = useState<PreviewData | null>(current?.data ?? null);
   const [ui, setUi] = useState<PreviewUi>({
@@ -264,7 +262,6 @@ export function PreviewView() {
       if (live === handlers) live = null;
     };
   });
-  useEffect(() => setDrop((old) => old?.jobId === job.id ? old : null), [job.id]);
   useEffect(() => setEventMenu(null), [data]);
   useEffect(() => {
     const src = dropped ? { key: `file:${dropped.name}:${dropped.size}`, file: dropped } : source();
@@ -319,11 +316,11 @@ export function PreviewView() {
     setMovePos(move - data.layers[layer].first + 1);
   };
   useEffect(() => {
-    const f = takeGcode();
-    if (f) setDropped(f);
-    setGcodeListener((file) => setDropped(file));
-    return () => setGcodeListener(null);
-  }, []);
+    const preview = getState().previewFile;
+    if (!preview || current?.file !== preview.file || current.data !== data) return;
+    const ready = data.done && !data.error && data.loaded > 0 && /\.(gcode|gco|g|3mf)$/i.test(preview.file.name);
+    if (preview.ready !== ready) setState({ previewFile: { ...preview, ready } });
+  }, [dropped, data, data?.done, data?.error]);
   const [jumpTick, setJumpTick] = useState(0);
   useEffect(() => {
     setJumpListener(() => setJumpTick((n) => n + 1));
@@ -460,7 +457,7 @@ export function PreviewView() {
         if (f && /\.(moves|bin|gz)$/i.test(f.name)) {
           e.preventDefault();
           e.stopPropagation();
-          setDropped(f);
+          previewFile(f);
         }
       }}
     >

@@ -64,21 +64,22 @@ export function createPrinterSend() {
     unfollow = subscribeStore(observe);
     observe();
   };
-  const connect = async (jobId: string, target: string, body?: Record<string, unknown>) => {
+  const connect = async (jobId: string, target: string, body?: Record<string, unknown>, upload?: () => Promise<Response>) => {
     if (body !== undefined && !machine.can({ type: 'START', jobId, target })) return;
     stop(); const mine = epoch;
     if (body !== undefined || machine.get().value !== 'sending') machine.send({ type: 'START', jobId, target });
-    rememberRecovery({ send: { jobId, target } });
+    rememberRecovery({ send: upload ? undefined : { jobId, target } });
     try {
       const path = appUrl(`/api/jobs/${encodeURIComponent(jobId)}/send`);
-      const r = body !== undefined ? await mutation(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      const r = upload ? await upload() : body !== undefined ? await mutation(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...body, printer: target }) }) : await fetch(path);
       if (body === undefined && r.status === 404) { if (mine === epoch) machine.send({ type: 'RESET' }); return; }
       if (!r.ok) throw await responseError(r);
       const transfer = await r.json() as Transfer;
       if (mine !== epoch) return;
+      if (upload) rememberRecovery({ send: { jobId: transfer.job, target } });
       machine.send({ type: 'STATUS', transfer });
-      if (machine.get().value === 'sending') follow(jobId, target, transfer.id);
+      if (machine.get().value === 'sending') follow(transfer.job, target, transfer.id);
       else if (machine.get().value === 'sent') rememberRecovery({ send: undefined });
     } catch (e) {
       if (mine === epoch) machine.send({ type: 'FAIL', error: e instanceof Error ? e.message : 'Oops! The connection dropped while sending your print. Reconnect to check if it went through.' });
@@ -87,19 +88,25 @@ export function createPrinterSend() {
   let retryRequest = Promise.resolve();
   transferEffects.set(machine, {
     cancel: () => {
-      const { jobId } = machine.get().context, mine = epoch;
+      const jobId = machine.get().context.transfer?.job, mine = epoch;
       if (jobId) void mutation(appUrl(`/api/jobs/${encodeURIComponent(jobId)}/send/cancel`), { method: 'POST' }, false, undefined, undefined, true).catch((e: unknown) => {
         if ((e as { status?: number }).status !== 409 && mine === epoch) machine.send({ type: 'FAIL', error: e instanceof Error ? e.message : String(e) });
       });
     },
     reset: () => { stop(); rememberRecovery({ send: undefined }); },
     retry: () => {
-      const { jobId, target } = machine.get().context;
-      if (jobId && target) retryRequest = connect(jobId, target);
+      const { jobId, target, transfer } = machine.get().context;
+      const serverJob = transfer?.job ?? (jobId?.startsWith('file:') ? null : jobId);
+      if (serverJob && target) retryRequest = connect(serverJob, target);
     },
   });
   return { machine,
     submit: (printer: string, job: string, options: Record<string, unknown> = {}) => connect(job, printer, options),
+    submitFile: (printer: string, id: string, file: File, filename: string, start: boolean) =>
+      connect(id, printer, {}, () => {
+        const query = new URLSearchParams({ name: filename, start: start ? '1' : '0' });
+        return mutation(appUrl(`/api/printer-connections/${encodeURIComponent(printer)}/files?${query}`), { method: 'POST', body: file });
+      }),
     reconnect: (jobId: string, target: string) => connect(jobId, target),
     retry: () => { machine.send({ type: 'RETRY' }); return retryRequest; },
     cancel: () => machine.send({ type: 'CANCEL' }),

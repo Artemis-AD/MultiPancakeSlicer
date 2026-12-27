@@ -14,7 +14,7 @@ import { canPaint, togglePaint, type PaintKind } from '../plater/paint';
 import { cutBlocked, toggleCut } from '../plater/cut';
 import { addPlate, canAddPlate, duplicatePlate, exportAll, exportablePlates, sliceAll } from '../plater/plates';
 import { assembly, setAssembly } from '../plater/assembly';
-import { openGcode } from '../preview/jump';
+import { activePreviewFile, openGcode } from '../preview/jump';
 import { setThemePref } from '../theme';
 import { canEditLayers } from '../components/LayerHeight';
 import { registerCommand, type Command } from './registry';
@@ -59,7 +59,7 @@ export const CORE: Command[] = [
   { id: 'file.configs', title: 'Import profiles…', group: 'File', keywords: 'presets bundle configs', run: () => setState({ presetUx: { kind: 'import' } }) },
   { id: 'file.export', get title() { return exportTitle(); }, group: 'File', keys: 'Mod+E', keywords: 'download save sliced file gcode 3mf', enabled: exportable, run: () => void download(), boost: 80 },
   { id: 'file.exportgcode', title: 'Export plain G-code (.gcode)', group: 'File', keywords: 'download save raw plain gcode', enabled: () => outputKind(s()) === 'gcode.3mf' ? exportable() : 'Printer already exports plain G-code', run: () => void download('gcode') },
-  { id: 'file.send', title: 'Print — send to printer…', group: 'File', keywords: 'send upload printer bambu octoprint prusalink', enabled: () => printers() === true ? exportable() : printers(), run: app('send'), boost: 80 },
+  { id: 'file.send', title: 'Print — send to printer…', group: 'File', keywords: 'send upload printer bambu octoprint prusalink', enabled: () => printers() === true ? (activePreviewFile(s())?.ready ?? exportable()) || 'Open a valid G-code file first' : printers(), run: app('send'), boost: 80 },
   { id: 'file.exportall', title: 'Export all plates', group: 'File', enabled: () => s().projectPlates.length > 1 ? !busy(s()) && exportablePlates(s()).length > 0 || 'Slice the plates first' : 'One plate only', run: () => void exportAll() },
   { id: 'file.stl', title: 'Export all objects as one STL…', group: 'File', keywords: 'mesh', enabled: objects, run: () => void import('../exportStl').then((m) => m.exportStl(false, false)) },
   { id: 'file.stls', title: 'Export all objects as STLs…', group: 'File', keywords: 'mesh', enabled: objects, run: () => void import('../exportStl').then((m) => m.exportStl(false, true)) },
