@@ -809,13 +809,15 @@ Args parse_args(int argc, char **argv)
 
 }
 #include "nonplanar_slice_catalog.ipp"
+#include "nonplanar_slice_presets.ipp"
 namespace {
 
 DynamicPrintConfig resolve(const Args &a, Preset::Type type, const std::string &name)
 {
     DynamicPrintConfig config;
     std::string        error, filament_id, preset_name = name;
-    if (fs::path(name).extension() == ".json" && fs::is_regular_file(name)) {
+    const bool from_file = is_preset_file(name);
+    if (from_file) {
         std::map<std::string, std::string> key_values;
         config.load_from_json(name, ForwardCompatibilitySubstitutionRule::EnableSilent, key_values, error);
         if (! error.empty())
@@ -853,7 +855,7 @@ DynamicPrintConfig resolve(const Args &a, Preset::Type type, const std::string &
                     config.set_deserialize_strict(key, source.at(key).get<std::string>());
         }
     }
-    if (!(fs::path(name).extension() == ".json" && fs::is_regular_file(name)))
+    if (!from_file)
         config.set_key_value("inherits", new ConfigOptionString());
     if (type == Preset::TYPE_PRINTER)
         config.set_key_value("printer_settings_id", new ConfigOptionString(preset_name));
@@ -1092,7 +1094,7 @@ indexed_triangle_set plate_mesh(const Model &model)
 const nlohmann::json &catalog_printer(const Args &args)
 {
     static const nlohmann::json empty = nlohmann::json::object();
-    if (fs::path(args.printer).extension() == ".json" && fs::is_regular_file(args.printer))
+    if (is_preset_file(args.printer))
         return empty;
     return catalog_variant(args.catalog, args.printer).get().first;
 }
@@ -1293,6 +1295,36 @@ void apply_filaments(const Args &a, DynamicPrintConfig &config)
         values.resize(n_nozzle, values.empty() ? fallback : values.front());
     }
     config.option<ConfigOptionFloats>("flush_volumes_vector", true)->values.assign(2 * n, 140.);
+}
+
+DynamicPrintConfig slice_presets(const Args &args)
+{
+    const PresetSnapshot snapshot = PresetSnapshot::locate(args);
+    DynamicPrintConfig config;
+    if (snapshot.load(config))
+        return config;
+    if (!is_preset_file(args.printer))
+        catalog_variant(args.catalog, args.printer);
+    if (!is_preset_file(args.process))
+        catalog_product(args.catalog, "prints", args.process, args.printer);
+    for (const std::string &filament : args.filaments)
+        if (!is_preset_file(filament))
+            catalog_product(args.catalog, "filaments", filament, args.printer);
+
+    config = DynamicPrintConfig::full_print_config();
+    apply_preset(config, resolve(args, Preset::TYPE_PRINTER, args.printer));
+    const std::string default_bed = !config.opt_string("default_bed_type").empty() ? config.opt_string("default_bed_type") :
+        printer_model_value(args, "default_bed_type");
+    if (catalog_printer(args).value("vendor", "") == "BBL" || config.opt_bool("support_multi_bed_types") || !default_bed.empty()) {
+        Preset printer(Preset::TYPE_PRINTER, args.printer);
+        printer.config.apply_only(config, {"printer_model"});
+        printer.config.set_key_value("default_bed_type", new ConfigOptionString(default_bed));
+        config.set_key_value("curr_bed_type", new ConfigOptionEnum<BedType>(printer.get_default_bed_type(nullptr)));
+    }
+    apply_preset(config, resolve(args, Preset::TYPE_PRINT, args.process));
+    apply_filaments(args, config);
+    snapshot.save(args, config);
+    return config;
 }
 
 void apply_multi_material(const Args &a, Model &model)
@@ -3766,17 +3798,8 @@ int main(int argc, char **argv)
         set_data_dir(datadir.string());
         set_temporary_dir(datadir.string());
         std::future<void> heads = std::async(std::launch::async, []() { Nonplanar::HeadLibrary::instance().reload(); });
-        const auto is_preset_file = [](const std::string &name) { return fs::path(name).extension() == ".json" && fs::is_regular_file(name); };
-        if (args.detect_regions.empty() && args.explode_3mf.empty() && !args.text_fonts && args.mesh_operation.empty() &&
-            args.verify_gcode.empty() && args.flatten_catalog.empty()) {
-            if (!is_preset_file(args.printer))
-                catalog_variant(args.catalog, args.printer);
-            if (!is_preset_file(args.process))
-                catalog_product(args.catalog, "prints", args.process, args.printer);
-            for (const std::string &filament : args.filaments)
-                if (!is_preset_file(filament))
-                    catalog_product(args.catalog, "filaments", filament, args.printer);
-        } else
+        if (!args.detect_regions.empty() || !args.explode_3mf.empty() || args.text_fonts || !args.mesh_operation.empty() ||
+            !args.verify_gcode.empty() || !args.flatten_catalog.empty())
             heads.get();
         if (!args.detect_regions.empty()) {
             PrintConfig printer_config;
@@ -3870,18 +3893,7 @@ int main(int argc, char **argv)
         }
 
         if (!args.flatten_catalog.empty()) { flatten_catalog(args); return 0; }
-        DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
-        apply_preset(config, resolve(args, Preset::TYPE_PRINTER, args.printer));
-        const std::string default_bed = !config.opt_string("default_bed_type").empty() ? config.opt_string("default_bed_type") :
-            printer_model_value(args, "default_bed_type");
-        if (catalog_printer(args).value("vendor", "") == "BBL" || config.opt_bool("support_multi_bed_types") || !default_bed.empty()) {
-            Preset printer(Preset::TYPE_PRINTER, args.printer);
-            printer.config.apply_only(config, {"printer_model"});
-            printer.config.set_key_value("default_bed_type", new ConfigOptionString(default_bed));
-            config.set_key_value("curr_bed_type", new ConfigOptionEnum<BedType>(printer.get_default_bed_type(nullptr)));
-        }
-        apply_preset(config, resolve(args, Preset::TYPE_PRINT, args.process));
-        apply_filaments(args, config);
+        DynamicPrintConfig config = slice_presets(args);
         Model model;
         const bool project_input = boost::algorithm::iequals(fs::path(args.model).extension().string(), ".3mf");
         if (heads.valid() && (project_input || !args.plate.empty() || !args.project.empty() || !args.calib.empty()))
