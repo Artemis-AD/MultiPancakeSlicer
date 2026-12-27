@@ -23,10 +23,8 @@ pancake_thread_distance:
 .Lblock:
     mov rax,[rdi]
     add rdi,8
-    vmovapd zmm6,[rax+64]
-    vmovapd zmm7,[rax+192]
-    vcmpltpd k1,zmm1,zmm6
-    vcmpltpd k2,zmm1,zmm7
+    vcmpltsd k1,xmm1,[rax+272]
+    vcmpltsd k2,xmm1,[rax+280]
     kxorw k1,k1,k2
     kxorw k6,k6,k1
     vucomisd xmm3,[rax+264]
@@ -34,6 +32,11 @@ pancake_thread_distance:
     vucomisd xmm4,[rax+256]
     jb .Lright
 
+    vmovapd zmm6,[rax+64]
+    vmovapd zmm7,[rax+192]
+    vcmpltpd k1,zmm1,zmm6
+    vcmpltpd k2,zmm1,zmm7
+    kxorw k1,k1,k2
     vmovapd zmm8,[rax]
     vmovapd zmm9,[rax+128]
     vsubpd zmm10,zmm9,zmm8
@@ -55,6 +58,8 @@ pancake_thread_distance:
     vcmpltpd k3{k1},zmm0,zmm18
     vcmplepd k4{k1},zmm0,zmm19
     kandnw k4,k3,k4
+    kortestw k4,k4
+    jz .Lcrossings
     vdivpd zmm20{k4}{z},zmm13,zmm11
     vmulpd zmm20,zmm20,zmm10
     vaddpd zmm20,zmm20,zmm8
@@ -63,6 +68,7 @@ pancake_thread_distance:
     jnz .Lboundary
     vcmpltpd k2{k4},zmm0,zmm20
     korw k3,k3,k2
+.Lcrossings:
     kxorw k7,k7,k3
 .Lproject:
     vmaxpd zmm16,zmm16,zmm5

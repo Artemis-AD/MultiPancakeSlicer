@@ -101,17 +101,18 @@ public:
 #if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
 struct alignas(64) SegmentBlock {
     double ax[8], ay[8], bx[8], by[8];
-    double min_x, max_x;
+    double min_x, max_x, first_y, last_y, low, high;
 };
 
 static_assert(offsetof(SegmentBlock, min_x) == 256 && offsetof(SegmentBlock, max_x) == 264);
+static_assert(offsetof(SegmentBlock, first_y) == 272 && offsetof(SegmentBlock, last_y) == 280);
 extern "C" double pancake_thread_distance(const SegmentBlock *const *, size_t, double, double);
 inline const bool use_thread_distance = avx512_enabled("PANCAKE_DISABLE_SEAMS_ASM");
 
 class SeamBands {
     std::vector<SegmentBlock> blocks;
     std::vector<std::vector<const SegmentBlock *>> bands;
-    double bottom, scale;
+    double bottom = 0., scale = 0.;
 
     size_t band(double y) const
     {
@@ -131,26 +132,33 @@ public:
         }
         scale = 255. / std::max(255., top - bottom);
         bands.resize(1 + size_t((top - bottom) * scale));
-        blocks.resize((lines.size() + 7) / 8);
-        size_t entries = 0;
-        for (size_t i = 0; i < blocks.size(); ++i) {
-            SegmentBlock &b = blocks[i];
-            b.min_x = b.max_x = lines[8 * i].a.x();
-            double low = lines[8 * i].a.y(), high = low;
+        blocks.reserve((lines.size() + 7) / 8);
+        for (size_t first = 0; first < lines.size();) {
+            size_t end = first + 1;
+            while (end < lines.size() && end < first + 8 && lines[end - 1].b == lines[end].a)
+                ++end;
+            SegmentBlock &b = blocks.emplace_back();
+            b.min_x = b.max_x = lines[first].a.x();
+            b.low = b.high = b.first_y = lines[first].a.y();
+            b.last_y = lines[end - 1].b.y();
+            Vec2d a = lines[first].a;
             for (size_t k = 0; k < 8; ++k) {
-                const size_t j = 8 * i + k;
-                const Linef &line = lines[std::min(j, lines.size() - 1)];
-                const Vec2d &a = j < lines.size() ? line.a : line.b;
+                const Vec2d &next = lines[std::min(first + k, end - 1)].b;
                 b.ax[k] = a.x();
                 b.ay[k] = a.y();
-                b.bx[k] = line.b.x();
-                b.by[k] = line.b.y();
-                b.min_x = std::min({b.min_x, a.x(), line.b.x()});
-                b.max_x = std::max({b.max_x, a.x(), line.b.x()});
-                low = std::min({low, a.y(), line.b.y()});
-                high = std::max({high, a.y(), line.b.y()});
+                b.bx[k] = next.x();
+                b.by[k] = next.y();
+                b.min_x = std::min(b.min_x, next.x());
+                b.max_x = std::max(b.max_x, next.x());
+                b.low = std::min(b.low, next.y());
+                b.high = std::max(b.high, next.y());
+                a = next;
             }
-            const size_t first = band(low - 1.), last = band(high + 1.);
+            first = end;
+        }
+        size_t entries = 0;
+        for (const SegmentBlock &b : blocks) {
+            const size_t first = band(b.low - 1.), last = band(b.high + 1.);
             entries += last - first + 1;
             if (entries > 32 * blocks.size()) {
                 bands.clear();
