@@ -32,6 +32,11 @@ set(CLIPPER2_SRC
 # 2d version of Clipper2
 add_library(Clipper2 ${CLIPPER2_INC} ${CLIPPER2_SRC})
 
+if (PANCAKE_X86_ASM)
+  target_sources(Clipper2 PRIVATE Clipper2Lib/src/adjust_x.S)
+  set_property(SOURCE Clipper2Lib/src/clipper.engine.cpp APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
+endif ()
+
 target_include_directories(Clipper2
   PUBLIC Clipper2Lib/include
 )

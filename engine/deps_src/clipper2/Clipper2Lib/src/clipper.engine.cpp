@@ -10,6 +10,8 @@
 #include "clipper2/clipper.engine.h"
 #include "clipper2/clipper.h"
 #include <stdexcept>
+#include <cstdlib>
+#include <cstddef>
 #include <new>
 #include <oneapi/tbb/scalable_allocator.h>
 
@@ -2666,11 +2668,24 @@ namespace Clipper2Lib {
   }
 
 
+#ifdef PANCAKE_X86_ASM
+  static_assert(offsetof(Active, bot) == 0 && offsetof(Active, top) == 16 &&
+                offsetof(Point64, x) == 0 && offsetof(Point64, y) == 8 &&
+                offsetof(Active, curr_x) == 32 && offsetof(Active, dx) == 40 &&
+                offsetof(Active, next_in_ael) == 48);
+  extern "C" bool pancake_adjust_x(Active*, int64_t, Active**, size_t*);
+  static const bool use_adjust_x = !std::getenv("PANCAKE_DISABLE_CLIPPER_ASM");
+#endif
+
   bool ClipperBase::AdjustCurrX(const int64_t top_y)
   {
     if (ending_edges_.size() <= active_count_)
       ending_edges_.resize(2 * active_count_ + 16);
     Active** end_data = ending_edges_.data();
+#ifdef PANCAKE_X86_ASM
+    if (use_adjust_x)
+      return pancake_adjust_x(actives_, top_y, end_data, &ending_count_);
+#endif
     bool sorted = true;
     int64_t prev_x = std::numeric_limits<int64_t>::min();
     size_t count = 0;
