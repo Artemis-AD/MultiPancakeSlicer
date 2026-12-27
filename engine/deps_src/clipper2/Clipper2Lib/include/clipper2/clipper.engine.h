@@ -357,14 +357,16 @@ namespace Clipper2Lib {
 		Halt RunWide(Lanes& lanes, int64_t& y, const int64_t stop);
 		Halt RunBeams(Lanes& lanes, int64_t& y, const int64_t stop);
 		bool CrossLanes(Lanes& lanes);
+		void SortLanes(Lanes& lanes);
 		bool EndLanes(Lanes& lanes);
 		void StepLane(Lanes& lanes, size_t i);
 		void EndBeam(Lanes& lanes);
 		Active* NewBound(LocalMinima& minima, bool ascending);
 		bool InsertMinimaIntoLanes(Lanes& lanes, const int64_t y);
 		inline void DoIntersections(const int64_t top_y);
-		void AddNewIntersectNode(Active &e1, Active &e2, const int64_t top_y);
+		void AddNewIntersectNode(Active &e1, Active &e2, const int64_t top_y, const int64_t e1_x);
 		bool BuildIntersectList(const int64_t top_y);
+		bool SortBeam(const size_t count, const int64_t top_y);
 		void ApplyIntersectNode(IntersectNode& node);
 		void ProcessIntersectList();
 		void FinishIntersectList(const int64_t top_y);

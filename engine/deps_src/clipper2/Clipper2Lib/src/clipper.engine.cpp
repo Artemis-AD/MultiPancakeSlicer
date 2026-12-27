@@ -3365,8 +3365,7 @@ namespace Clipper2Lib {
       Active& left = *lanes.edge(i);
       Active& right = *lanes.edge(i + 1);
       const size_t changes = join_changes_;
-      left.curr_x = x[i];
-      AddNewIntersectNode(left, right, lanes.level);
+      AddNewIntersectNode(left, right, lanes.level, x[i]);
       ApplyIntersectNode(intersect_nodes_.front());
       intersect_nodes_.clear();
       lanes.Swap(i);
@@ -3394,11 +3393,7 @@ namespace Clipper2Lib {
       for (size_t i = crossed.First(lanes.count); i != LaneBits::none; i = crossed.First(lanes.count, i + 2))
       {
         if (((i + 1) & (0 - (i + 1))) == width)
-        {
-          lanes.edge(i)->curr_x = x[i];
-          lanes.edge(i + 1)->curr_x = x[i + 1];
-          AddNewIntersectNode(*lanes.edge(i), *lanes.edge(i + 1), lanes.level);
-        }
+          AddNewIntersectNode(*lanes.edge(i), *lanes.edge(i + 1), lanes.level, x[i]);
         }
     }
     ProcessIntersectList();
@@ -3412,6 +3407,37 @@ namespace Clipper2Lib {
       MarkLanes(lanes, i > 1 ? i - 2 : 0, i + 4);
     }
     return true;
+  }
+
+  void ClipperBase::SortLanes(Lanes& lanes)
+  {
+    const size_t count = lanes.count;
+    if (beam_x_.size() < 2 * count)
+    {
+      beam_x_.resize(4 * count);
+      beam_edges_.resize(4 * count);
+    }
+    int64_t* const xs = beam_x_.data();
+    Active** const edges = beam_edges_.data();
+    std::memcpy(xs, lanes.fields[Lanes::X], count * sizeof(int64_t));
+    std::memcpy(edges, lanes.fields[Lanes::Edge], count * sizeof(Active*));
+    const size_t changes = join_changes_;
+    SortBeam(count, lanes.level);
+    ProcessIntersectList();
+    intersect_nodes_.clear();
+
+    size_t from = 0, to = count;
+    while (edges[from] == lanes.edge(from)) ++from;
+    while (edges[to - 1] == lanes.edge(to - 1)) --to;
+    int64_t values[Lanes::Fields];
+    for (size_t i = from; i < to; ++i)
+    {
+      edges[i]->curr_x = xs[i];
+      lanes.rough.Assign(i, Lanes::Read(values, *edges[i], bot_y_));
+      lanes.hot.Assign(i, IsHotEdge(*edges[i]));
+      for (int field = 0; field < Lanes::Fields; ++field) lanes.fields[field][i] = values[field];
+    }
+    if (join_changes_ != changes) MarkLanes(lanes, from > 1 ? from - 2 : 0, to + 2);
   }
 
   void ClipperBase::StepLane(Lanes& lanes, size_t i)
@@ -3614,7 +3640,8 @@ namespace Clipper2Lib {
         loaded = true;
         halt = RunBeams(lanes, y, stop);
         if (halt == Halt::Full) outpt_nodes_.Grow();
-        else if (halt != Halt::Crossed || !CrossLanes(lanes)) break;
+        else if (halt != Halt::Crossed) break;
+        else if (!CrossLanes(lanes)) SortLanes(lanes);
       }
       if (halt == Halt::Empty) break;
       if (halt == Halt::AtStop) continue;
@@ -3637,24 +3664,9 @@ namespace Clipper2Lib {
         }
         continue;
       }
-      if (halt == Halt::Rough)
-      {
-        if (EndLanes(lanes)) continue;
-        unload();
-        EndBeam(lanes);
-      }
-      else
-      {
-        unload();
-        beam_sorted_ = false;
-        ending_count_ = lanes.count;
-        if (BuildIntersectList(y))
-        {
-          ProcessIntersectList();
-          FinishIntersectList(y);
-        }
-        DoTopOfScanbeam(y);
-      }
+      if (EndLanes(lanes)) continue;
+      unload();
+      EndBeam(lanes);
       while (PopHorz(e)) DoHorizontal(*e);
     }
     in_lanes_ = false;
@@ -4049,11 +4061,11 @@ namespace Clipper2Lib {
     }
   }
 
-  void ClipperBase::AddNewIntersectNode(Active& e1, Active& e2, int64_t top_y)
+  void ClipperBase::AddNewIntersectNode(Active& e1, Active& e2, const int64_t top_y, const int64_t e1_x)
   {
     Point64 ip;
     if (!GetLineIntersectPt(e1.bot, e1.top, e2.bot, e2.top, ip))
-      ip = Point64(e1.curr_x, top_y); //parallel edges
+      ip = Point64(e1_x, top_y); //parallel edges
 
     //rounding errors can occasionally place the calculated intersection
     //point either below or above the scanbeam, so check and correct ...
@@ -4098,6 +4110,13 @@ namespace Clipper2Lib {
       xs[count] = e->curr_x;
       edges[count++] = e;
     }
+    return SortBeam(count, top_y);
+  }
+
+  bool ClipperBase::SortBeam(const size_t count, const int64_t top_y)
+  {
+    int64_t* const xs = beam_x_.data();
+    Active** const edges = beam_edges_.data();
     int64_t* const left_xs = xs + count;
     Active** const left_edges = edges + count;
 
@@ -4118,7 +4137,7 @@ namespace Clipper2Lib {
           if (xs[right] < left_xs[left])
           {
             for (size_t i = left_count; i-- > left; )
-              AddNewIntersectNode(*left_edges[i], *edges[right], top_y);
+              AddNewIntersectNode(*left_edges[i], *edges[right], top_y, left_xs[i]);
             xs[out] = xs[right];
             edges[out++] = edges[right++];
           }
