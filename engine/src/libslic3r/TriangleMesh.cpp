@@ -409,6 +409,10 @@ BoundingBoxf3 TriangleMesh::bounding_box() const
 BoundingBoxf3 TriangleMesh::transformed_bounding_box(const Transform3d &trafo) const
 {
     BoundingBoxf3 bbox;
+    if (mesh_asm::transformed_bounds(this->its.vertices, trafo, bbox.min, bbox.max)) {
+        bbox.defined = true;
+        return bbox;
+    }
     for (const stl_vertex &v : this->its.vertices)
         bbox.merge(trafo * v.cast<double>());
     return bbox;

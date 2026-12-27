@@ -2,6 +2,7 @@
 #include "../Polygon.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
@@ -119,6 +120,9 @@ void     am_union_faces(const int32_t *neighbors, uint32_t *parents, int64_t beg
 void     am_union_corners(const int32_t *indices, uint32_t *parents, int64_t begin, int64_t end);
 void     am_volume(const int32_t *indices, const float *vertices, int64_t groups, const float *origin, float *mesh_parts, float *stl_parts);
 void     am_transform(const float *in, float *out, int64_t groups, const float *trafo);
+void     am_heights(const float *vertices, double *out, int64_t groups, const double *row);
+void     am_transformed_bounds(const float *vertices, int64_t groups, const double *trafo, double *out);
+void     am_face_bounds(const int32_t *indices, const float *vertices, int64_t groups, const float *trafo, float *out);
 void     am_layer_codes(Slice *slice);
 void     am_slice_count(Slice *slice);
 void     am_slice_emit(Slice *slice);
@@ -173,6 +177,36 @@ bool finite(const std::vector<stl_vertex> &vertices)
             good = false;
     });
     return good;
+}
+
+template<class T> std::array<T, 12> rows(const Eigen::Transform<T, 3, Eigen::Affine, Eigen::DontAlign> &trafo)
+{
+    std::array<T, 12> out;
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 4; ++c)
+            out[r * 4 + c] = trafo.matrix()(r, c);
+    return out;
+}
+
+template<class T, size_t N, class Body> std::array<T, 2 * N> widest(size_t groups, size_t grain, const Body &body)
+{
+    std::array<T, 2 * N> none;
+    std::fill_n(none.begin(), N, std::numeric_limits<T>::infinity());
+    std::fill_n(none.begin() + N, N, -std::numeric_limits<T>::infinity());
+    const auto join = [](std::array<T, 2 * N> a, const std::array<T, 2 * N> &b) {
+        for (size_t i = 0; i < N; ++i) {
+            a[i]     = std::min(a[i], b[i]);
+            a[N + i] = std::max(a[N + i], b[N + i]);
+        }
+        return a;
+    };
+    const auto part = [&](const tbb::blocked_range<size_t> &range, const std::array<T, 2 * N> &so_far) {
+        std::array<T, 2 * N> out;
+        body(range.begin(), range.end(), out.data());
+        return join(so_far, out);
+    };
+    const tbb::blocked_range<size_t> all(0, groups, grain);
+    return groups <= grain ? part(all, none) : tbb::parallel_reduce(all, none, part, join);
 }
 
 struct Buckets
@@ -556,7 +590,7 @@ StlLoad load_stl(const char *path, int header_length, const ImportstlProgressFn 
 bool bounds(const std::vector<stl_vertex> &vertices, stl_vertex &min, stl_vertex &max)
 {
     const size_t groups = vertices.size() / 16;
-    if (!enabled() || groups < 8)
+    if (!enabled() || groups < 8 || !finite(vertices))
         return false;
     float lanes[96];
     am_bounds(vertices.data()->data(), int64_t(groups), lanes);
@@ -570,8 +604,9 @@ bool bounds(const std::vector<stl_vertex> &vertices, stl_vertex &min, stl_vertex
         hi[i % 3] = std::max(hi[i % 3], lanes[48 + i]);
     }
     for (int i = 0; i < 3; ++i)
-        if (!std::isfinite(lo[i]) || !std::isfinite(hi[i]) || lo[i] == 0.f || hi[i] == 0.f)
-            return false;
+        for (float *value : { &lo[i], &hi[i] })
+            if (*value == 0.f)
+                *value = std::find_if(vertices.rbegin(), vertices.rend(), [i](const stl_vertex &v) { return v[i] == 0.f; })->operator[](i);
     min = lo;
     max = hi;
     return true;
@@ -587,7 +622,7 @@ bool volume(const indexed_triangle_set &its, float &out)
 
 bool face_neighbors(const indexed_triangle_set &its, std::vector<Vec3i32> &out)
 {
-    if (!enabled() || its.indices.size() < 64 || its.indices.size() > MaxFaces)
+    if (!enabled() || its.vertices.empty() || its.indices.size() < 64 || its.indices.size() > MaxFaces)
         return false;
     return match_rings(its.indices, its.vertices.size(), &out);
 }
@@ -595,7 +630,7 @@ bool face_neighbors(const indexed_triangle_set &its, std::vector<Vec3i32> &out)
 bool closed_parts(const indexed_triangle_set &its, int &parts)
 {
     size_t unused = 0;
-    if (!enabled() || its.indices.size() < 64 || its.indices.size() > MaxFaces || !match_rings(its.indices, its.vertices.size(), nullptr, &unused))
+    if (!enabled() || its.vertices.empty() || its.indices.size() < 64 || its.indices.size() > MaxFaces || !match_rings(its.indices, its.vertices.size(), nullptr, &unused))
         return false;
     parts = int(count_roots(join_corners(its.indices, its.vertices.size()).get(), its.vertices.size()) - unused);
     return true;
@@ -612,7 +647,7 @@ bool count_patches(const std::vector<Vec3i32> &neighbors, size_t &out)
 bool edge_ids(const indexed_triangle_set &its, const Transform3d &trafo, double tolerance, std::vector<Vec3i32> &ids, std::vector<char> &coplanar)
 {
     const size_t faces = its.indices.size(), vertices = its.vertices.size();
-    if (!enabled() || faces < 16 || faces > MaxFaces || !tail_readable(its.vertices))
+    if (!enabled() || vertices == 0 || faces < 16 || faces > MaxFaces || !tail_readable(its.vertices))
         return false;
     const Buckets buckets = bucket_corners(its.indices, vertices);
     struct Part { int64_t count = 0; std::vector<char> coplanar; };
@@ -622,9 +657,7 @@ bool edge_ids(const indexed_triangle_set &its, const Transform3d &trafo, double 
             ring.edge_ids  = ids.data()->data();
             ring.vertices  = its.vertices.data()->data();
             ring.tolerance = tolerance;
-            for (int r = 0; r < 3; ++r)
-                for (int c = 0; c < 4; ++c)
-                    ring.trafo[r * 4 + c] = trafo.matrix()(r, c);
+            std::copy_n(rows(trafo).data(), 12, ring.trafo);
             parts[b].coplanar.resize(2 * size_t(buckets.start[b + 1] - buckets.start[b]) + 1);
             ring.coplanar  = parts[b].coplanar.data();
             parts[b].count = am_ring_edges(&ring, int64_t(buckets.first(b)), int64_t(buckets.last(b)));
@@ -660,15 +693,78 @@ bool transform(const std::vector<stl_vertex> &in, const Transform3f &trafo, std:
     const size_t count = in.size();
     if (!enabled() || count < 16)
         return false;
-    float m[12];
-    for (int r = 0; r < 3; ++r)
-        for (int c = 0; c < 4; ++c)
-            m[r * 4 + c] = trafo.matrix()(r, c);
+    const std::array<float, 12> m = rows(trafo);
     out.reserve(count + 2);
     out.resize(count);
-    each(count / 16, 1024, [&](size_t begin, size_t end) { am_transform(in[begin * 16].data(), out[begin * 16].data(), end - begin, m); });
-    am_transform(in[count - 16].data(), out[count - 16].data(), 1, m);
+    each(count / 16, 1024, [&](size_t begin, size_t end) { am_transform(in[begin * 16].data(), out[begin * 16].data(), end - begin, m.data()); });
+    am_transform(in[count - 16].data(), out[count - 16].data(), 1, m.data());
     return true;
+}
+
+bool heights(const std::vector<stl_vertex> &vertices, const Transform3d &trafo, std::vector<double> &out)
+{
+    const size_t count = vertices.size();
+    if (!enabled() || count < 16)
+        return false;
+    const std::array<double, 12> m = rows(trafo);
+    out.resize(count);
+    each(count / 16, 1024, [&](size_t begin, size_t end) { am_heights(vertices[begin * 16].data(), &out[begin * 16], end - begin, &m[8]); });
+    am_heights(vertices[count - 16].data(), &out[count - 16], 1, &m[8]);
+    return true;
+}
+
+bool transformed_bounds(const std::vector<stl_vertex> &vertices, const Transform3d &trafo, Vec3d &min, Vec3d &max)
+{
+    const size_t count = vertices.size();
+    if (!enabled() || count < 16 || !finite(vertices))
+        return false;
+    const std::array<double, 12> m = rows(trafo);
+    const std::array<double, 48> lanes = widest<double, 24>(count / 16 + 1, 1024, [&](size_t begin, size_t end, double *out) {
+        if (end > count / 16) {
+            am_transformed_bounds(vertices[count - 16].data(), 1, m.data(), out);
+            if (--end > begin) {
+                double more[48];
+                am_transformed_bounds(vertices[begin * 16].data(), int64_t(end - begin), m.data(), more);
+                for (int i = 0; i < 24; ++i) {
+                    out[i]      = std::min(out[i], more[i]);
+                    out[24 + i] = std::max(out[24 + i], more[24 + i]);
+                }
+            }
+        } else
+            am_transformed_bounds(vertices[begin * 16].data(), int64_t(end - begin), m.data(), out);
+    });
+    for (int i = 0; i < 3; ++i) {
+        min[i] = *std::min_element(&lanes[i * 8], &lanes[i * 8] + 8);
+        max[i] = *std::max_element(&lanes[24 + i * 8], &lanes[24 + i * 8] + 8);
+        for (double *value : { &min[i], &max[i] })
+            if (*value == 0.)
+                for (const stl_vertex &v : vertices)
+                    if (const double at = (trafo * v.cast<double>())[i]; at == 0.) {
+                        *value = at;
+                        break;
+                    }
+    }
+    return true;
+}
+
+bool transformed_bounds(const indexed_triangle_set &its, const Transform3f &trafo, Vec3f &min, Vec3f &max)
+{
+    const size_t faces = its.indices.size();
+    if (!enabled() || faces < 16 || faces > MaxFaces || !tail_readable(its.vertices) || !finite(its.vertices))
+        return false;
+    const std::array<float, 12> m = rows(trafo);
+    const int32_t              *idx = its.indices.data()->data();
+    const float                *xyz = its.vertices.data()->data();
+    const std::array<float, 96> lanes = widest<float, 48>(faces / 16, 512, [&](size_t begin, size_t end, float *out) {
+        am_face_bounds(idx + begin * 48, xyz, int64_t(end - begin), m.data(), out);
+    });
+    float last[96];
+    am_face_bounds(idx + (faces - 16) * 3, xyz, 1, m.data(), last);
+    for (int i = 0; i < 3; ++i) {
+        min[i] = std::min(*std::min_element(&lanes[i * 16], &lanes[i * 16] + 16), *std::min_element(last + i * 16, last + i * 16 + 16));
+        max[i] = std::max(*std::max_element(&lanes[48 + i * 16], &lanes[48 + i * 16] + 16), *std::max_element(last + 48 + i * 16, last + 48 + i * 16 + 16));
+    }
+    return min.x() != 0.f && min.y() != 0.f && max.x() != 0.f && max.y() != 0.f && max.z() != 0.f;
 }
 
 bool slice(const std::vector<stl_vertex> &vertices, const std::vector<Vec3i32> &indices, const std::vector<Vec3i32> &edge_ids, const std::vector<float> &heights, Lines &out)

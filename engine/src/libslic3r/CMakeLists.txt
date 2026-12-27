@@ -593,7 +593,7 @@ endif ()
 
 if (PANCAKE_X86_ASM)
     list(APPEND core_sources asm/asmmesh.S asm/MeshAsm.cpp)
-    set_property(SOURCE asm/MeshAsm.cpp TriangleMesh.cpp TriangleMeshSlicer.cpp APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
+    set_property(SOURCE asm/MeshAsm.cpp FlatFaces.cpp LayerGaps.cpp PrintApply.cpp TriangleMesh.cpp TriangleMeshSlicer.cpp APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
 endif ()
 
 add_library(libslic3r_deps INTERFACE)

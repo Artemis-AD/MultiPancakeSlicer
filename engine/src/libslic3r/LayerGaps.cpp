@@ -4,12 +4,18 @@
 #include "Model.hpp"
 #include "Print.hpp"
 #include "TriangleMesh.hpp"
+#include "asm/MeshAsm.hpp"
 #include "libslic3r.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <mutex>
 #include <utility>
+#include <vector>
+
+#include <tbb/blocked_range.h>
+#include <tbb/parallel_for.h>
 
 namespace Slic3r {
 
@@ -33,18 +39,42 @@ static std::vector<std::pair<double, double>> air_gaps(const PrintObject &object
         const Transform3d           trafo = object.trafo_centered() * volume->get_matrix();
         const indexed_triangle_set &its   = volume->mesh().its;
         std::vector<double>         zs;
-        zs.reserve(its.vertices.size());
-        for (const stl_vertex &v : its.vertices)
-            zs.push_back((trafo * v.cast<double>()).z());
-        for (const stl_triangle_vertex_indices &f : its.indices) {
-            const auto [lo, hi] = std::minmax({ zs[f[0]], zs[f[1]], zs[f[2]] });
-            if (hi < 0.)
-                continue;
-            ++opened[at(lo)];
-            --opened[at(hi) + 1];
-            lowest[at(lo)]  = std::min(lowest[at(lo)], lo);
-            highest[at(hi)] = std::max(highest[at(hi)], hi);
+        if (!mesh_asm::heights(its.vertices, trafo, zs)) {
+            zs.reserve(its.vertices.size());
+            for (const stl_vertex &v : its.vertices)
+                zs.push_back((trafo * v.cast<double>()).z());
         }
+        std::mutex mutex;
+        const auto add = [&](size_t begin, size_t end, std::vector<int> &opened, std::vector<double> &lowest, std::vector<double> &highest) {
+            for (size_t i = begin; i < end; ++i) {
+                const stl_triangle_vertex_indices &f = its.indices[i];
+                const auto [lo, hi] = std::minmax({ zs[f[0]], zs[f[1]], zs[f[2]] });
+                if (hi < 0.)
+                    continue;
+                const size_t first = at(lo), last = at(hi);
+                ++opened[first];
+                --opened[last + 1];
+                lowest[first] = std::min(lowest[first], lo);
+                highest[last] = std::max(highest[last], hi);
+            }
+        };
+        constexpr size_t Block = 32768;
+        if (its.indices.size() <= Block) {
+            add(0, its.indices.size(), opened, lowest, highest);
+            continue;
+        }
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, its.indices.size(), Block), [&](const tbb::blocked_range<size_t> &range) {
+            std::vector<int>    part_opened(count + 1);
+            std::vector<double> part_lowest(count, std::numeric_limits<double>::max()), part_highest(count);
+            add(range.begin(), range.end(), part_opened, part_lowest, part_highest);
+            const std::lock_guard<std::mutex> lock(mutex);
+            for (size_t i = 0; i <= count; ++i)
+                opened[i] += part_opened[i];
+            for (size_t i = 0; i < count; ++i) {
+                lowest[i]  = std::min(lowest[i], part_lowest[i]);
+                highest[i] = std::max(highest[i], part_highest[i]);
+            }
+        });
     }
     std::vector<std::pair<double, double>> gaps;
     double                                 top = -1.;

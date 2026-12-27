@@ -6,7 +6,6 @@
 .set C_NV,       24
 .set C_NT,       32
 .set C_ZS,       40
-.set C_NZ,       48
 .set C_ZBASE,    56
 .set C_ZINV,     60
 .set C_CELLMAX,  64
@@ -232,7 +231,6 @@ am_layer_codes:
 .size am_layer_codes, .-am_layer_codes
 
 .set HQ,      1024
-.set S_HLO,   0
 .set S_HHI,   (HQ + 32) * 4
 .set S_HTAIL, S_HHI + (HQ + 32) * 4
 .set S_HSIZE, S_HTAIL + 192
@@ -1217,7 +1215,6 @@ join_z2:  .long 26,1,2,27,4,5,28,7,8,29,10,11,30,13,14,31
 three_d:  .long 3
 long_16:  .long 16
 max_d:    .long 0x7fffffff
-ones_d:   .long 0xffffffff
 half_ps:  .float 0.5
 three_ps: .float 3.0
 abs_pd:   .quad 0x7fffffffffffffff
@@ -2971,4 +2968,170 @@ BEGIN am_chain
     mov         rax, -1
     jmp         .Lc2_done
 FINISH am_chain
+
+BEGIN am_heights
+    SPLIT3_CONSTANTS
+    test        rdx, rdx
+    jz          .Lz_done
+    .balign 32
+.Lz_loop:
+    vmovups     zmm12, [rdi]
+    vmovups     zmm13, [rdi + 64]
+    vmovups     zmm14, [rdi + 128]
+    SPLIT3      zmm3, zmm4, zmm5, zmm12, zmm13, zmm14
+.irp half, 0, 64
+    vcvtps2pd   zmm0, ymm3
+    vcvtps2pd   zmm1, ymm4
+    vcvtps2pd   zmm2, ymm5
+    vmulpd      zmm0, zmm0, qword ptr [rcx]{1to8}
+    vmulpd      zmm1, zmm1, qword ptr [rcx + 8]{1to8}
+    vmulpd      zmm2, zmm2, qword ptr [rcx + 16]{1to8}
+    vaddpd      zmm0, zmm0, zmm1
+    vaddpd      zmm0, zmm0, zmm2
+    vaddpd      zmm0, zmm0, qword ptr [rcx + 24]{1to8}
+    vmovupd     [rsi + \half], zmm0
+  .if \half == 0
+    vextractf32x8 ymm3, zmm3, 1
+    vextractf32x8 ymm4, zmm4, 1
+    vextractf32x8 ymm5, zmm5, 1
+  .endif
+.endr
+    add         rdi, 192
+    add         rsi, 128
+    dec         rdx
+    jnz         .Lz_loop
+.Lz_done:
+    vzeroupper
+    ret
+FINISH am_heights
+
+BEGIN am_transformed_bounds
+    SPLIT3_CONSTANTS
+    vbroadcastss zmm0, [rip + pos_inf]
+    vcvtps2pd   zmm24, ymm0
+    vmovapd     zmm25, zmm24
+    vmovapd     zmm26, zmm24
+    vbroadcastss zmm0, [rip + neg_inf]
+    vcvtps2pd   zmm27, ymm0
+    vmovapd     zmm28, zmm27
+    vmovapd     zmm29, zmm27
+    .balign 32
+.Lq_loop:
+    vmovups     zmm12, [rdi]
+    vmovups     zmm13, [rdi + 64]
+    vmovups     zmm14, [rdi + 128]
+    SPLIT3      zmm3, zmm4, zmm5, zmm12, zmm13, zmm14
+.irp half, 0, 1
+    vcvtps2pd   zmm0, ymm3
+    vcvtps2pd   zmm1, ymm4
+    vcvtps2pd   zmm2, ymm5
+  .irp r, 0, 1, 2
+    vmulpd      zmm6, zmm0, qword ptr [rdx + \r * 32]{1to8}
+    vmulpd      zmm7, zmm1, qword ptr [rdx + \r * 32 + 8]{1to8}
+    vmulpd      zmm8, zmm2, qword ptr [rdx + \r * 32 + 16]{1to8}
+    vaddpd      zmm6, zmm6, zmm7
+    vaddpd      zmm6, zmm6, zmm8
+    vaddpd      zmm6, zmm6, qword ptr [rdx + \r * 32 + 24]{1to8}
+    .if \r == 0
+    vminpd      zmm24, zmm6, zmm24
+    vmaxpd      zmm27, zmm6, zmm27
+    .elseif \r == 1
+    vminpd      zmm25, zmm6, zmm25
+    vmaxpd      zmm28, zmm6, zmm28
+    .else
+    vminpd      zmm26, zmm6, zmm26
+    vmaxpd      zmm29, zmm6, zmm29
+    .endif
+  .endr
+  .if \half == 0
+    vextractf32x8 ymm3, zmm3, 1
+    vextractf32x8 ymm4, zmm4, 1
+    vextractf32x8 ymm5, zmm5, 1
+  .endif
+.endr
+    add         rdi, 192
+    dec         rsi
+    jnz         .Lq_loop
+    vmovupd     [rcx], zmm24
+    vmovupd     [rcx + 64], zmm25
+    vmovupd     [rcx + 128], zmm26
+    vmovupd     [rcx + 192], zmm27
+    vmovupd     [rcx + 256], zmm28
+    vmovupd     [rcx + 320], zmm29
+    vzeroupper
+    ret
+FINISH am_transformed_bounds
+
+BEGIN am_face_bounds
+    push        rbx
+    push        rbp
+    push        r12
+    mov         r12, rsp
+    sub         rsp, 256
+    and         rsp, -64
+    mov         r9, r8
+    mov         r8, rsi
+    mov         r10, rdi
+    mov         r11, rdx
+    mov         rbp, rcx
+    SPLIT3_CONSTANTS
+    vbroadcastss zmm24, [rip + pos_inf]
+    vmovaps     zmm25, zmm24
+    vmovaps     zmm26, zmm24
+    vbroadcastss zmm27, [rip + neg_inf]
+    vmovaps     zmm28, zmm27
+    vmovaps     zmm29, zmm27
+    mov         rsi, rsp
+    .balign 32
+.Lj_group:
+    vmovdqu32   zmm12, [r10]
+    vmovdqu32   zmm13, [r10 + 64]
+    vmovdqu32   zmm14, [r10 + 128]
+    SPLIT3      zmm0, zmm1, zmm2, zmm12, zmm13, zmm14
+    vpaddd      zmm3, zmm0, zmm0
+    vpaddd      zmm4, zmm1, zmm1
+    vpaddd      zmm5, zmm2, zmm2
+    vpaddd      zmm0, zmm0, zmm3
+    vpaddd      zmm1, zmm1, zmm4
+    vpaddd      zmm2, zmm2, zmm5
+    vmovdqa32   [rsi], zmm0
+    vmovdqa32   [rsi + 64], zmm1
+    vmovdqa32   [rsi + 128], zmm2
+.irp n, 0, 64, 128
+    FETCH       \n, zmm8, zmm9, zmm10
+  .irp r, 0, 1, 2
+    vmulps      zmm0, zmm8, dword ptr [rbp + \r * 16]{1to16}
+    vmulps      zmm1, zmm9, dword ptr [rbp + \r * 16 + 4]{1to16}
+    vmulps      zmm2, zmm10, dword ptr [rbp + \r * 16 + 8]{1to16}
+    vaddps      zmm0, zmm0, zmm1
+    vaddps      zmm0, zmm0, zmm2
+    vaddps      zmm0, zmm0, dword ptr [rbp + \r * 16 + 12]{1to16}
+    .if \r == 0
+    vminps      zmm24, zmm0, zmm24
+    vmaxps      zmm27, zmm0, zmm27
+    .elseif \r == 1
+    vminps      zmm25, zmm0, zmm25
+    vmaxps      zmm28, zmm0, zmm28
+    .else
+    vminps      zmm26, zmm0, zmm26
+    vmaxps      zmm29, zmm0, zmm29
+    .endif
+  .endr
+.endr
+    add         r10, 192
+    dec         r11
+    jnz         .Lj_group
+    vmovups     [r9], zmm24
+    vmovups     [r9 + 64], zmm25
+    vmovups     [r9 + 128], zmm26
+    vmovups     [r9 + 192], zmm27
+    vmovups     [r9 + 256], zmm28
+    vmovups     [r9 + 320], zmm29
+    mov         rsp, r12
+    pop         r12
+    pop         rbp
+    pop         rbx
+    vzeroupper
+    ret
+FINISH am_face_bounds
 .section .note.GNU-stack, "", @progbits
