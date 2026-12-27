@@ -1,4 +1,7 @@
 #include "GCodeWriter.hpp"
+#ifdef PANCAKE_X86_ASM
+#include "asm/Dispatch.hpp"
+#endif
 #include "Config.hpp"
 #include "Exception.hpp"
 #include "Extruder.hpp"
@@ -1196,6 +1199,26 @@ char *GCodeWriter::extrude_to_xy(char *out, const Vec2d &point, double dE, bool 
     return w.finish();
 }
 
+#ifdef PANCAKE_X86_ASM
+extern "C" char *pancake_emit_xye(char *, double, double, double);
+static const bool use_xye = avx512_enabled("PANCAKE_DISABLE_XYE_ASM") &&
+                            __builtin_cpu_supports("avx512ifma") && __builtin_cpu_supports("avx512vbmi2");
+#endif
+
+void GCodeG1Formatter::emit_xye(const Vec2d &point, double e)
+{
+#ifdef PANCAKE_X86_ASM
+    if (use_xye) {
+        if (char *end = pancake_emit_xye(ptr_err.ptr, point.x(), point.y(), e)) {
+            ptr_err.ptr = end;
+            return;
+        }
+    }
+#endif
+    emit_xy(point);
+    emit_e(e);
+}
+
 void GCodeWriter::format_extrude_to_xy(GCodeG1Formatter &w, const Vec2d &point, double dE, bool force_no_extrusion)
 {
     m_pos(0) = point(0);
@@ -1211,11 +1234,13 @@ void GCodeWriter::format_extrude_to_xy(GCodeG1Formatter &w, const Vec2d &point, 
     if (has_axis_remap()) {
         Vec3d machine = apply_axis_remap(Vec3d(point_on_plate.x(), point_on_plate.y(), m_pos.z()));
         w.emit_xyz(machine);
-    } else {
+        if (!force_no_extrusion)
+            w.emit_e(filament()->E());
+    } else if (force_no_extrusion) {
         w.emit_xy(point_on_plate);
+    } else {
+        w.emit_xye(point_on_plate, filament()->E());
     }
-    if (!force_no_extrusion)
-        w.emit_e(filament()->E());
 }
 
 void GCodeWriter::extrude_arc_as_polyline(std::string &out, const Vec2d &point, const Vec2d &center_offset,

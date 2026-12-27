@@ -593,7 +593,8 @@ endif ()
 
 if (PANCAKE_X86_ASM)
     list(APPEND core_sources asm/DouglasPeucker.S asm/PointInPolygon.S)
-    set_property(SOURCE MultiPoint.cpp Polygon.cpp APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
+    list(APPEND libslic3r_sources asm/EmitXYE.S)
+    set_property(SOURCE MultiPoint.cpp Polygon.cpp GCodeWriter.cpp APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
 endif ()
 
 add_library(libslic3r_deps INTERFACE)
