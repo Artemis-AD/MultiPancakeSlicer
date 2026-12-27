@@ -198,6 +198,15 @@ c_signbit:  .quad 0x8000000000000000
 c_absmask:  .quad 0x7fffffffffffffff, 0x7fffffffffffffff
 .p2align 6
 c_oddlanes: .quad 1, 3, 5, 7, 9, 11, 13, 15
+.p2align 6
+c_swaps:
+    .quad 1, 0, 2, 3, 4, 5, 6, 7
+    .quad 0, 2, 1, 3, 4, 5, 6, 7
+    .quad 0, 1, 3, 2, 4, 5, 6, 7
+    .quad 0, 1, 2, 4, 3, 5, 6, 7
+    .quad 0, 1, 2, 3, 5, 4, 6, 7
+    .quad 0, 1, 2, 3, 4, 6, 5, 7
+    .quad 0, 1, 2, 3, 4, 5, 7, 6
 c_tails: .byte 0, 1, 5, 21, 85, 87, 95, 127
 c_order: .byte 0, 4, 1, 5, 2, 6, 3, 7
 .p2align 4
@@ -230,6 +239,62 @@ c_signbit16: .quad 0x8000000000000000, 0
     imul r10
     sub rax, r11
     sbb rdx, rcx
+.endm
+
+.macro joins_after_cross
+    mov eax, [r15+rdi*4+OREC]
+    test eax, eax
+    jz 775f
+    cmp dword ptr [r15+rdi*4+OREC-4], 0
+    je 775f
+    test rdi, rdi
+    jz 775f
+    dec rdi
+    mov edx, 1
+    call try_join_left
+    inc rdi
+775:
+    cmp dword ptr [r15+rdi*4+OREC+4], 0
+    je 776f
+    lea rax, [rdi+2]
+    cmp rax, r14
+    jae 776f
+    cmp dword ptr [r15+rdi*4+OREC+8], 0
+    je 776f
+    inc rdi
+    mov esi, 1
+    mov edx, 1
+    call try_join
+    dec rdi
+776:
+.endm
+
+.macro one_swap mask, many
+    lea eax, [\mask-1]
+    test eax, \mask
+    jnz \many
+    tzcnt edi, \mask
+    mov rax, [r15+rdi*8+CXC-8]
+    cmp rax, [r15+rdi*8+CXC+8]
+    jg \many
+    mov rax, [r15+rdi*8+CXC]
+    cmp rax, [r15+rdi*8+CXC-16]
+    jl \many
+    mov esi, edi
+    dec edi
+    call node_point
+    call cross
+    joins_after_cross
+.endm
+
+.macro swap_bits
+    rorx eax, ebx, 1
+    xor eax, ebx
+    shrx eax, eax, edi
+    and eax, 1
+    lea eax, [rax+rax*2]
+    shlx eax, eax, edi
+    xor ebx, eax
 .endm
 
 .macro capacity reg, limit
@@ -2821,7 +2886,7 @@ fn closest
     ret
 endfn closest
 
-fn add_node
+fn node_point
     mov ecx, edi
     shl rcx, 5
     mov edx, esi
@@ -2873,14 +2938,6 @@ fn add_node
     jl 5f
     vmovq r8, xmm3
 45:
-    mov eax, [r15+H_NODEEND]
-    mov [r15+rax], r9
-    mov [r15+rax+8], r8
-    mov [r15+rax+NA], edi
-    mov [r15+rax+NB], esi
-    add eax, 32
-    mov [r15+H_NODEEND], eax
-    capacity eax, NODES+32*MAXM
     ret
 5:
     vmovddup xmm9, [rip+c_absmask]
@@ -2920,6 +2977,19 @@ fn add_node
     mov r8, rax
     mov rsi, [r15+H_T1]
     jmp 45b
+endfn node_point
+
+fn add_node
+    call node_point
+    mov eax, [r15+H_NODEEND]
+    mov [r15+rax], r9
+    mov [r15+rax+8], r8
+    mov [r15+rax+NA], edi
+    mov [r15+rax+NB], esi
+    add eax, 32
+    mov [r15+H_NODEEND], eax
+    capacity eax, NODES+32*MAXM
+    ret
 endfn add_node
 
 fn build_nodes
@@ -3151,21 +3221,7 @@ fn intersect
     jae .Lix_done
     next_node
     call cross
-    test rdi, rdi
-    jz 5f
-    dec rdi
-    mov edx, 1
-    call try_join_left
-    inc rdi
-5:
-    inc rdi
-    lea rax, [rdi+1]
-    cmp rax, r14
-    jae 6f
-    mov esi, 1
-    mov edx, 1
-    call try_join
-6:
+    joins_after_cross
     add rbx, 32
     jmp .Lix_node
 .Lix_done:
@@ -3894,10 +3950,25 @@ fn sweep
     jmp .Lsw_generic_from
 .Ln8_unsorted:
     call flush_8
-    call lowest_top
+    kmovb ecx, k2
+    one_swap ecx, .Ln8_many
+    swap_bits
+    lea rax, [rip+c_swaps]
+    mov ecx, edi
+    shl ecx, 6
+    vmovdqa64 zmm0, [rax+rcx]
+    vpermq zmm20, zmm0, zmm20
+    vpermq zmm21, zmm0, zmm21
+    vpermq zmm22, zmm0, zmm22
+    vpermq zmm23, zmm0, zmm23
+    vpermq zmm27, zmm0, zmm27
+    vpermq zmm28, zmm0, zmm28
+    test ebx, ebx
+    jnz .Ln8_event
+    jmp .Ln8_next
+.Ln8_many:
     call intersect
-    call tops
-    jmp .Lsw_after_tops
+    jmp .Ln8_load
 .Ln4_load:
     vmovdqa64 ymm20, [r15+BXC]
     vmovdqa64 ymm21, [r15+BYC]
@@ -4115,10 +4186,25 @@ fn sweep
     jmp .Lsw_generic_from
 .Ln4_unsorted:
     call flush_4
-    call lowest_top
+    kmovb ecx, k2
+    one_swap ecx, .Ln4_many
+    swap_bits
+    lea rax, [rip+c_swaps]
+    mov ecx, edi
+    shl ecx, 6
+    vmovdqa ymm0, [rax+rcx]
+    vpermq ymm20, ymm0, ymm20
+    vpermq ymm21, ymm0, ymm21
+    vpermq ymm22, ymm0, ymm22
+    vpermq ymm23, ymm0, ymm23
+    vpermq ymm27, ymm0, ymm27
+    vpermq ymm28, ymm0, ymm28
+    test ebx, ebx
+    jnz .Ln4_event
+    jmp .Ln4_next
+.Ln4_many:
     call intersect
-    call tops
-    jmp .Lsw_after_tops
+    jmp .Ln4_load
 
 .p2align 5
 .Lwd_beam:
@@ -4323,8 +4409,7 @@ fn sweep
     jmp .Lwd_beam
 .Lwd_unsorted:
     call intersect
-    call tops
-    jmp .Lsw_after_tops
+    jmp .Lwd_beam
 
 .Lwd_lazy:
     mov dword ptr [r15+H_RUN], 0
@@ -7312,7 +7397,7 @@ fn open_sweep
     jmp .Lop0_beam
 .Los_unsorted:
     call intersect_open
-    xor edi, edi
+    jmp .Lop0_beam
 .Los_tops_from:
     call tops_open
     cmp dword ptr [r15+H_STACKN], 0
