@@ -2953,7 +2953,8 @@ namespace Clipper2Lib {
       values[BotY] = e.bot.y;
       values[NextY] = next->pt.y;
       values[X] = e.curr_x;
-      std::memcpy(&values[Dx], &e.dx, sizeof(double));
+      const double dx = e.top.x == e.bot.x ? 0.0 : e.dx;
+      std::memcpy(&values[Dx], &dx, sizeof(double));
       values[Edge] = reinterpret_cast<int64_t>(&e);
       return IsMaxima(e) || next->pt.y == e.top.y;
     }
@@ -2977,6 +2978,21 @@ namespace Clipper2Lib {
       }
     }
 
+    struct alignas(64) Orders {
+      int64_t open[8][8] = {}, close[8][8] = {}, swap[8][8] = {};
+      constexpr Orders()
+      {
+        for (int at = 0; at < 8; ++at)
+          for (int i = 0; i < 8; ++i)
+          {
+            open[at][i] = i < at ? i : i < at + 2 ? 8 + i - at : i - 2;
+            close[at][i] = i < at ? i : i + 2;
+            swap[at][i] = i == at ? i + 1 : i == at + 1 ? i - 1 : i;
+          }
+      }
+    };
+    static const Orders orders;
+
     LANE_TARGET void Open(size_t at, const Active& left, const Active& right, const int64_t y)
     {
       int64_t first[Fields], second[Fields];
@@ -2985,40 +3001,39 @@ namespace Clipper2Lib {
       joined.Open(at, count, false, false);
       const size_t before = WidthOf(count), width = WidthOf(count + 2);
       if (width > before) Blank(before, width);
-      const size_t home = at / 8;
-      const unsigned place = 1u << (at % 8);
+      const size_t home = at / 8, place = at % 8;
+      const __m512i order = _mm512_load_si512(orders.open[place]);
       for (int field = 0; field < Fields; ++field)
       {
         int64_t* const values = fields[field];
         for (size_t v = width / 8; v-- > home + 1; )
         {
-          __m512i result = _mm512_alignr_epi64(_mm512_load_si512(values + 8 * v), _mm512_load_si512(values + 8 * v - 8), 6);
-          if (v == home + 1) result = _mm512_mask_set1_epi64(result, static_cast<__mmask8>(place >> 7), second[field]);
-          _mm512_store_si512(values + 8 * v, result);
+          __m512i moved = _mm512_alignr_epi64(_mm512_load_si512(values + 8 * v), _mm512_load_si512(values + 8 * v - 8), 6);
+          if (v == home + 1 && place == 7) moved = _mm512_mask_set1_epi64(moved, 1, second[field]);
+          _mm512_store_si512(values + 8 * v, moved);
         }
-        const __m512i here = _mm512_load_si512(values + 8 * home);
-        __m512i result = _mm512_mask_mov_epi64(_mm512_alignr_epi64(here, here, 6), static_cast<__mmask8>(place - 1), here);
-        result = _mm512_mask_set1_epi64(result, static_cast<__mmask8>(place), first[field]);
-        result = _mm512_mask_set1_epi64(result, static_cast<__mmask8>(place << 1), second[field]);
-        _mm512_store_si512(values + 8 * home, result);
+        const __m512i added = _mm512_castsi128_si512(_mm_set_epi64x(second[field], first[field]));
+        _mm512_store_si512(values + 8 * home, _mm512_permutex2var_epi64(_mm512_load_si512(values + 8 * home), order, added));
       }
       count += 2;
     }
 
     LANE_TARGET void Close(size_t at)
     {
-      const size_t width = WidthOf(count);
-      const __mmask8 kept = static_cast<__mmask8>((1u << (at % 8)) - 1);
-      const int64_t blank[Fields] = { far_right, no_beam, far_right, no_beam, no_beam, far_right, 0, 0 };
+      const size_t last = WidthOf(count) / 8 - 1, home = at / 8;
+      const __m512i order = _mm512_load_si512(orders.close[at % 8]);
+      static constexpr int64_t blank[Fields] = { far_right, no_beam, far_right, no_beam, no_beam, far_right, 0, 0 };
       for (int field = 0; field < Fields; ++field)
       {
         int64_t* const values = fields[field];
-        for (size_t v = at / 8; v < width / 8; ++v)
+        __m512i here = _mm512_load_si512(values + 8 * home);
+        __m512i above = home < last ? _mm512_load_si512(values + 8 * home + 8) : _mm512_set1_epi64(blank[field]);
+        _mm512_store_si512(values + 8 * home, _mm512_permutex2var_epi64(here, order, above));
+        for (size_t v = home + 1; v <= last; ++v)
         {
-          const __m512i here = _mm512_load_si512(values + 8 * v);
-          const __m512i above = v + 1 < width / 8 ? _mm512_load_si512(values + 8 * (v + 1)) : _mm512_set1_epi64(blank[field]);
-          const __m512i result = _mm512_alignr_epi64(above, here, 2);
-          _mm512_store_si512(values + 8 * v, _mm512_mask_mov_epi64(result, v == at / 8 ? kept : 0, here));
+          here = above;
+          above = v < last ? _mm512_load_si512(values + 8 * v + 8) : _mm512_set1_epi64(blank[field]);
+          _mm512_store_si512(values + 8 * v, _mm512_alignr_epi64(above, here, 2));
         }
       }
       hot.Close(at, count);
@@ -3032,26 +3047,20 @@ namespace Clipper2Lib {
       const bool left_rough = rough.Test(i);
       rough.Assign(i, rough.Test(i + 1));
       rough.Assign(i + 1, left_rough);
-      const size_t base = i & ~size_t(7), lane = i % 8;
-      if (lane < 7)
+      const size_t base = i & ~size_t(7);
+      if (i % 8 < 7)
       {
-        const __mmask8 low = static_cast<__mmask8>(1u << lane), high = static_cast<__mmask8>(2u << lane);
+        const __m512i order = _mm512_load_si512(orders.swap[i % 8]);
         for (int field = 0; field < Fields; ++field)
-        {
-          const __m512i here = _mm512_load_si512(fields[field] + base);
-          const __m512i moved = _mm512_mask_mov_epi64(here, low, _mm512_alignr_epi64(here, here, 1));
-          _mm512_store_si512(fields[field] + base, _mm512_mask_mov_epi64(moved, high, _mm512_alignr_epi64(here, here, 7)));
-        }
+          _mm512_store_si512(fields[field] + base, _mm512_permutexvar_epi64(order, _mm512_load_si512(fields[field] + base)));
       }
       else
         for (int field = 0; field < Fields; ++field)
         {
           const __m512i here = _mm512_load_si512(fields[field] + base);
           const __m512i above = _mm512_load_si512(fields[field] + base + 8);
-          const __m512i turned = _mm512_alignr_epi64(above, here, 1);
-          const __m512i carried = _mm512_alignr_epi64(above, here, 7);
-          _mm512_store_si512(fields[field] + base, _mm512_mask_mov_epi64(here, 0x80, turned));
-          _mm512_store_si512(fields[field] + base + 8, _mm512_mask_mov_epi64(above, 0x01, carried));
+          _mm512_store_si512(fields[field] + base, _mm512_mask_mov_epi64(here, 0x80, _mm512_alignr_epi64(above, here, 1)));
+          _mm512_store_si512(fields[field] + base + 8, _mm512_mask_mov_epi64(above, 0x01, _mm512_alignr_epi64(above, here, 7)));
         }
     }
 
@@ -3069,6 +3078,8 @@ namespace Clipper2Lib {
       return found;
     }
   };
+
+  constexpr ClipperBase::Lanes::Orders ClipperBase::Lanes::orders;
 
   void ClipperBase::MarkLanes(Lanes& lanes, size_t from, size_t to)
   {
@@ -3175,10 +3186,9 @@ namespace Clipper2Lib {
       ending = 0;
       EACH(
         ends[v] = _mm512_cmpeq_epi64_mask(top_y[v], levels);
-        const __mmask8 at_top = ends[v] | _mm512_cmpeq_epi64_mask(top_x[v], bot_x[v]);
         const __m512d rise = _mm512_cvtepi64_pd(_mm512_sub_epi64(levels, bot_y[v]));
         const __m512i sloped = _mm512_add_epi64(bot_x[v], _mm512_cvtpd_epi64(_mm512_mul_pd(rise, dx[v])));
-        x[v] = _mm512_mask_mov_epi64(sloped, at_top, top_x[v]);
+        x[v] = _mm512_mask_mov_epi64(sloped, ends[v], top_x[v]);
         ending |= static_cast<uint64_t>(ends[v]) << (8 * v);
       )
       EACH(
@@ -3195,7 +3205,7 @@ namespace Clipper2Lib {
         break;
       }
       if (__builtin_expect((ending & (rough | joined)) != 0, 0)) { halt = Halt::Rough; break; }
-      if (__builtin_expect(static_cast<size_t>(node_end - node) < __builtin_popcountll(ending) * sizeof(OutPt), 0)) { halt = Halt::Full; break; }
+      if (__builtin_expect(node_end - node < static_cast<ptrdiff_t>(8 * V * sizeof(OutPt)), 0)) { halt = Halt::Full; break; }
 
       EACH(
         bot_x[v] = _mm512_mask_mov_epi64(bot_x[v], ends[v], top_x[v]);
@@ -3284,11 +3294,10 @@ namespace Clipper2Lib {
         __m512i x = _mm512_set1_epi64(far_right);
         if (v < vectors)
         {
-          const __m512i top_x = load(Lanes::TopX, v), bot_x = load(Lanes::BotX, v);
           const __mmask8 ends = _mm512_cmpeq_epi64_mask(load(Lanes::TopY, v), levels);
           const __m512d rise = _mm512_cvtepi64_pd(_mm512_sub_epi64(levels, load(Lanes::BotY, v)));
-          const __m512i sloped = _mm512_add_epi64(bot_x, _mm512_cvtpd_epi64(_mm512_mul_pd(rise, _mm512_castsi512_pd(load(Lanes::Dx, v)))));
-          x = _mm512_mask_mov_epi64(sloped, static_cast<__mmask8>(ends | _mm512_cmpeq_epi64_mask(top_x, bot_x)), top_x);
+          const __m512i sloped = _mm512_add_epi64(load(Lanes::BotX, v), _mm512_cvtpd_epi64(_mm512_mul_pd(rise, _mm512_castsi512_pd(load(Lanes::Dx, v)))));
+          x = _mm512_mask_mov_epi64(sloped, ends, load(Lanes::TopX, v));
           store(Lanes::X, v, x);
           ending[v] = ends;
           any_rough |= ends & (rough[v] | joined[v]);
