@@ -1309,8 +1309,6 @@ fn add_max
 endfn add_max
 
 .macro swap_columns
-    vmovdqu ymm5, [rbx]
-    vmovdqu ymm6, [rbx+32]
     mov eax, edi
     and eax, 7
     cmp eax, 7
@@ -1355,6 +1353,15 @@ endfn add_max
     vmovdqu [rbx+32], ymm5
 .endm
 
+.macro patch_pair a, b, dword
+    vmovd xmm7, \a
+    vmovd xmm8, \b
+    vpbroadcastd ymm7, xmm7
+    vpbroadcastd ymm8, xmm8
+    vpblendd ymm5, ymm5, ymm7, \dword
+    vpblendd ymm6, ymm6, ymm8, \dword
+.endm
+
 fn cross
     push rbx
     mov ebx, edi
@@ -1365,6 +1372,8 @@ fn cross
     test eax, M_JOIN
     jnz 90f
 1:
+    vmovdqu ymm5, [rbx]
+    vmovdqu ymm6, [rbx+32]
     mov esi, [rbx+WDX]
     mov edx, [rbx+32+WDX]
     mov eax, [rbx+META]
@@ -1383,25 +1392,28 @@ fn cross
     neg ecx
     sub r11d, esi
     cmovnz ecx, r11d
-    mov [rbx+WC], eax
-    mov [rbx+32+WC], ecx
+    patch_pair eax, ecx, 32
     jmp 30f
 10:
     xchg eax, ecx
-    mov [rbx+WC], eax
-    mov [rbx+32+WC], ecx
+    patch_pair eax, ecx, 32
     jmp 30f
 20:
     mov eax, [rbx+WC]
     mov ecx, [rbx+32+WC]
     cmp dword ptr [r15+H_FILL], 0
     je 21f
-    add [rbx+WC2], edx
-    sub [rbx+32+WC2], esi
+    add edx, [rbx+WC2]
+    mov r10d, [rbx+32+WC2]
+    sub r10d, esi
+    patch_pair edx, r10d, 64
     jmp 30f
 21:
-    xor dword ptr [rbx+WC2], 1
-    xor dword ptr [rbx+32+WC2], 1
+    mov edx, [rbx+WC2]
+    mov r10d, [rbx+32+WC2]
+    xor edx, 1
+    xor r10d, 1
+    patch_pair edx, r10d, 64
 30:
     cmp dword ptr [r15+H_SYM], 0
     je 31f
@@ -1781,6 +1793,468 @@ fn try_join_left
     jmp try_join
 endfn try_join_left
 
+.macro close_lanes1
+    mov rax, rdi
+    and rax, -8
+    mov ecx, edi
+    and ecx, 7
+    mov edx, 255
+    shlx edx, edx, ecx
+    kmovb k5, edx
+    lea rcx, [r15+rax*8]
+    lea r10, [r15+r14*8+56]
+    vmovdqa64 zmm0, [rcx+CXC]
+    vmovdqa64 zmm1, [rcx+BXC]
+    vmovdqa64 zmm2, [rcx+BYC]
+    vmovdqa64 zmm3, [rcx+TYC]
+    vmovdqa64 zmm4, [rcx+DXC]
+    vmovdqa64 zmm5, [rcx+N1C]
+    vmovdqa64 zmm6, [rcx+N2C]
+    vmovdqa64 zmm8, [rcx+CXC+64]
+    valignq zmm0{k5}, zmm8, zmm0, 1
+    vmovdqa64 [rcx+CXC], zmm0
+    vmovdqa64 zmm9, [rcx+BXC+64]
+    valignq zmm1{k5}, zmm9, zmm1, 1
+    vmovdqa64 [rcx+BXC], zmm1
+    vmovdqa64 zmm10, [rcx+BYC+64]
+    valignq zmm2{k5}, zmm10, zmm2, 1
+    vmovdqa64 [rcx+BYC], zmm2
+    vmovdqa64 zmm11, [rcx+TYC+64]
+    valignq zmm3{k5}, zmm11, zmm3, 1
+    vmovdqa64 [rcx+TYC], zmm3
+    vmovdqa64 zmm12, [rcx+DXC+64]
+    valignq zmm4{k5}, zmm12, zmm4, 1
+    vmovdqa64 [rcx+DXC], zmm4
+    vmovdqa64 zmm13, [rcx+N1C+64]
+    valignq zmm5{k5}, zmm13, zmm5, 1
+    vmovdqa64 [rcx+N1C], zmm5
+    vmovdqa64 zmm14, [rcx+N2C+64]
+    valignq zmm6{k5}, zmm14, zmm6, 1
+    vmovdqa64 [rcx+N2C], zmm6
+    add rcx, 64
+    cmp rcx, r10
+    jae 772f
+771:
+    vmovdqa64 zmm0, [rcx+CXC+64]
+    valignq zmm8, zmm0, zmm8, 1
+    vmovdqa64 [rcx+CXC], zmm8
+    vmovdqa64 zmm1, [rcx+BXC+64]
+    valignq zmm9, zmm1, zmm9, 1
+    vmovdqa64 [rcx+BXC], zmm9
+    vmovdqa64 zmm2, [rcx+BYC+64]
+    valignq zmm10, zmm2, zmm10, 1
+    vmovdqa64 [rcx+BYC], zmm10
+    vmovdqa64 zmm3, [rcx+TYC+64]
+    valignq zmm11, zmm3, zmm11, 1
+    vmovdqa64 [rcx+TYC], zmm11
+    vmovdqa64 zmm4, [rcx+DXC+64]
+    valignq zmm12, zmm4, zmm12, 1
+    vmovdqa64 [rcx+DXC], zmm12
+    vmovdqa64 zmm5, [rcx+N1C+64]
+    valignq zmm13, zmm5, zmm13, 1
+    vmovdqa64 [rcx+N1C], zmm13
+    vmovdqa64 zmm6, [rcx+N2C+64]
+    valignq zmm14, zmm6, zmm14, 1
+    vmovdqa64 [rcx+N2C], zmm14
+    add rcx, 64
+    cmp rcx, r10
+    jae 772f
+    vmovdqa64 zmm8, [rcx+CXC+64]
+    valignq zmm0, zmm8, zmm0, 1
+    vmovdqa64 [rcx+CXC], zmm0
+    vmovdqa64 zmm9, [rcx+BXC+64]
+    valignq zmm1, zmm9, zmm1, 1
+    vmovdqa64 [rcx+BXC], zmm1
+    vmovdqa64 zmm10, [rcx+BYC+64]
+    valignq zmm2, zmm10, zmm2, 1
+    vmovdqa64 [rcx+BYC], zmm2
+    vmovdqa64 zmm11, [rcx+TYC+64]
+    valignq zmm3, zmm11, zmm3, 1
+    vmovdqa64 [rcx+TYC], zmm3
+    vmovdqa64 zmm12, [rcx+DXC+64]
+    valignq zmm4, zmm12, zmm4, 1
+    vmovdqa64 [rcx+DXC], zmm4
+    vmovdqa64 zmm13, [rcx+N1C+64]
+    valignq zmm5, zmm13, zmm5, 1
+    vmovdqa64 [rcx+N1C], zmm5
+    vmovdqa64 zmm14, [rcx+N2C+64]
+    valignq zmm6, zmm14, zmm6, 1
+    vmovdqa64 [rcx+N2C], zmm6
+    add rcx, 64
+    cmp rcx, r10
+    jb 771b
+772:
+    mov rax, rdi
+    and rax, -16
+    mov ecx, edi
+    and ecx, 15
+    mov edx, 65535
+    shlx edx, edx, ecx
+    kmovw k5, edx
+    vmovdqa64 zmm0, [r15+rax*4+OREC]
+    vmovdqa64 zmm1, [r15+rax*4+OREC+64]
+    valignd zmm0{k5}, zmm1, zmm0, 1
+    vmovdqa64 [r15+rax*4+OREC], zmm0
+    add rax, 16
+    cmp rax, r14
+    jae 774f
+773:
+    vmovdqa64 zmm0, [r15+rax*4+OREC+64]
+    valignd zmm1, zmm0, zmm1, 1
+    vmovdqa64 [r15+rax*4+OREC], zmm1
+    vmovdqa64 zmm1, zmm0
+    add rax, 16
+    cmp rax, r14
+    jb 773b
+774:
+.endm
+
+.macro close_lanes2
+    mov rax, rdi
+    and rax, -8
+    mov ecx, edi
+    and ecx, 7
+    mov edx, 255
+    shlx edx, edx, ecx
+    kmovb k5, edx
+    lea rcx, [r15+rax*8]
+    lea r10, [r15+r14*8+48]
+    vmovdqa64 zmm0, [rcx+CXC]
+    vmovdqa64 zmm1, [rcx+BXC]
+    vmovdqa64 zmm2, [rcx+BYC]
+    vmovdqa64 zmm3, [rcx+TYC]
+    vmovdqa64 zmm4, [rcx+DXC]
+    vmovdqa64 zmm5, [rcx+N1C]
+    vmovdqa64 zmm6, [rcx+N2C]
+    vmovdqa64 zmm8, [rcx+CXC+64]
+    valignq zmm0{k5}, zmm8, zmm0, 2
+    vmovdqa64 [rcx+CXC], zmm0
+    vmovdqa64 zmm9, [rcx+BXC+64]
+    valignq zmm1{k5}, zmm9, zmm1, 2
+    vmovdqa64 [rcx+BXC], zmm1
+    vmovdqa64 zmm10, [rcx+BYC+64]
+    valignq zmm2{k5}, zmm10, zmm2, 2
+    vmovdqa64 [rcx+BYC], zmm2
+    vmovdqa64 zmm11, [rcx+TYC+64]
+    valignq zmm3{k5}, zmm11, zmm3, 2
+    vmovdqa64 [rcx+TYC], zmm3
+    vmovdqa64 zmm12, [rcx+DXC+64]
+    valignq zmm4{k5}, zmm12, zmm4, 2
+    vmovdqa64 [rcx+DXC], zmm4
+    vmovdqa64 zmm13, [rcx+N1C+64]
+    valignq zmm5{k5}, zmm13, zmm5, 2
+    vmovdqa64 [rcx+N1C], zmm5
+    vmovdqa64 zmm14, [rcx+N2C+64]
+    valignq zmm6{k5}, zmm14, zmm6, 2
+    vmovdqa64 [rcx+N2C], zmm6
+    add rcx, 64
+    cmp rcx, r10
+    jae 772f
+771:
+    vmovdqa64 zmm0, [rcx+CXC+64]
+    valignq zmm8, zmm0, zmm8, 2
+    vmovdqa64 [rcx+CXC], zmm8
+    vmovdqa64 zmm1, [rcx+BXC+64]
+    valignq zmm9, zmm1, zmm9, 2
+    vmovdqa64 [rcx+BXC], zmm9
+    vmovdqa64 zmm2, [rcx+BYC+64]
+    valignq zmm10, zmm2, zmm10, 2
+    vmovdqa64 [rcx+BYC], zmm10
+    vmovdqa64 zmm3, [rcx+TYC+64]
+    valignq zmm11, zmm3, zmm11, 2
+    vmovdqa64 [rcx+TYC], zmm11
+    vmovdqa64 zmm4, [rcx+DXC+64]
+    valignq zmm12, zmm4, zmm12, 2
+    vmovdqa64 [rcx+DXC], zmm12
+    vmovdqa64 zmm5, [rcx+N1C+64]
+    valignq zmm13, zmm5, zmm13, 2
+    vmovdqa64 [rcx+N1C], zmm13
+    vmovdqa64 zmm6, [rcx+N2C+64]
+    valignq zmm14, zmm6, zmm14, 2
+    vmovdqa64 [rcx+N2C], zmm14
+    add rcx, 64
+    cmp rcx, r10
+    jae 772f
+    vmovdqa64 zmm8, [rcx+CXC+64]
+    valignq zmm0, zmm8, zmm0, 2
+    vmovdqa64 [rcx+CXC], zmm0
+    vmovdqa64 zmm9, [rcx+BXC+64]
+    valignq zmm1, zmm9, zmm1, 2
+    vmovdqa64 [rcx+BXC], zmm1
+    vmovdqa64 zmm10, [rcx+BYC+64]
+    valignq zmm2, zmm10, zmm2, 2
+    vmovdqa64 [rcx+BYC], zmm2
+    vmovdqa64 zmm11, [rcx+TYC+64]
+    valignq zmm3, zmm11, zmm3, 2
+    vmovdqa64 [rcx+TYC], zmm3
+    vmovdqa64 zmm12, [rcx+DXC+64]
+    valignq zmm4, zmm12, zmm4, 2
+    vmovdqa64 [rcx+DXC], zmm4
+    vmovdqa64 zmm13, [rcx+N1C+64]
+    valignq zmm5, zmm13, zmm5, 2
+    vmovdqa64 [rcx+N1C], zmm5
+    vmovdqa64 zmm14, [rcx+N2C+64]
+    valignq zmm6, zmm14, zmm6, 2
+    vmovdqa64 [rcx+N2C], zmm6
+    add rcx, 64
+    cmp rcx, r10
+    jb 771b
+772:
+    mov rax, rdi
+    and rax, -16
+    mov ecx, edi
+    and ecx, 15
+    mov edx, 65535
+    shlx edx, edx, ecx
+    kmovw k5, edx
+    vmovdqa64 zmm0, [r15+rax*4+OREC]
+    vmovdqa64 zmm1, [r15+rax*4+OREC+64]
+    valignd zmm0{k5}, zmm1, zmm0, 2
+    vmovdqa64 [r15+rax*4+OREC], zmm0
+    add rax, 16
+    cmp rax, r14
+    jae 774f
+773:
+    vmovdqa64 zmm0, [r15+rax*4+OREC+64]
+    valignd zmm1, zmm0, zmm1, 2
+    vmovdqa64 [r15+rax*4+OREC], zmm1
+    vmovdqa64 zmm1, zmm0
+    add rax, 16
+    cmp rax, r14
+    jb 773b
+774:
+.endm
+
+.macro part_lanes1
+    lea rcx, [r14+8]
+    and rcx, -8
+    lea rcx, [r15+rcx*8]
+    mov r10, rdi
+    and r10, -8
+    lea r10, [r15+r10*8]
+    mov eax, edi
+    and eax, 7
+    mov edx, 255
+    shlx edx, edx, eax
+    kmovb k5, edx
+    mov edx, 1
+    shlx edx, edx, eax
+    kmovb k4, edx
+    vmovdqa64 zmm0, [rcx+CXC]
+    vmovdqa64 zmm1, [rcx+BXC]
+    vmovdqa64 zmm2, [rcx+BYC]
+    vmovdqa64 zmm3, [rcx+TYC]
+    vmovdqa64 zmm4, [rcx+DXC]
+    vmovdqa64 zmm5, [rcx+N1C]
+    vmovdqa64 zmm6, [rcx+N2C]
+    cmp rcx, r10
+    je 772f
+771:
+    vmovdqa64 zmm7, [rcx+CXC-64]
+    valignq zmm0, zmm0, zmm7, 7
+    vmovdqa64 [rcx+CXC], zmm0
+    vmovdqa64 zmm0, zmm7
+    vmovdqa64 zmm7, [rcx+BXC-64]
+    valignq zmm1, zmm1, zmm7, 7
+    vmovdqa64 [rcx+BXC], zmm1
+    vmovdqa64 zmm1, zmm7
+    vmovdqa64 zmm7, [rcx+BYC-64]
+    valignq zmm2, zmm2, zmm7, 7
+    vmovdqa64 [rcx+BYC], zmm2
+    vmovdqa64 zmm2, zmm7
+    vmovdqa64 zmm7, [rcx+TYC-64]
+    valignq zmm3, zmm3, zmm7, 7
+    vmovdqa64 [rcx+TYC], zmm3
+    vmovdqa64 zmm3, zmm7
+    vmovdqa64 zmm7, [rcx+DXC-64]
+    valignq zmm4, zmm4, zmm7, 7
+    vmovdqa64 [rcx+DXC], zmm4
+    vmovdqa64 zmm4, zmm7
+    vmovdqa64 zmm7, [rcx+N1C-64]
+    valignq zmm5, zmm5, zmm7, 7
+    vmovdqa64 [rcx+N1C], zmm5
+    vmovdqa64 zmm5, zmm7
+    vmovdqa64 zmm7, [rcx+N2C-64]
+    valignq zmm6, zmm6, zmm7, 7
+    vmovdqa64 [rcx+N2C], zmm6
+    vmovdqa64 zmm6, zmm7
+    sub rcx, 64
+    cmp rcx, r10
+    jne 771b
+772:
+    vmovdqa64 zmm7, [rcx+CXC-64]
+    valignq zmm0{k5}, zmm0, zmm7, 7
+    vpexpandq zmm0{k4}, zmm14
+    vmovdqa64 [rcx+CXC], zmm0
+    vmovdqa64 zmm7, [rcx+BXC-64]
+    valignq zmm1{k5}, zmm1, zmm7, 7
+    vpexpandq zmm1{k4}, zmm14
+    vmovdqa64 [rcx+BXC], zmm1
+    vmovdqa64 zmm7, [rcx+BYC-64]
+    valignq zmm2{k5}, zmm2, zmm7, 7
+    vpexpandq zmm2{k4}, zmm15
+    vmovdqa64 [rcx+BYC], zmm2
+    vmovdqa64 zmm7, [rcx+TYC-64]
+    valignq zmm3{k5}, zmm3, zmm7, 7
+    vpexpandq zmm3{k4}, zmm10
+    vmovdqa64 [rcx+TYC], zmm3
+    vmovdqa64 zmm7, [rcx+DXC-64]
+    valignq zmm4{k5}, zmm4, zmm7, 7
+    vpexpandq zmm4{k4}, zmm11
+    vmovdqa64 [rcx+DXC], zmm4
+    vmovdqa64 zmm7, [rcx+N1C-64]
+    valignq zmm5{k5}, zmm5, zmm7, 7
+    vpexpandq zmm5{k4}, zmm12
+    vmovdqa64 [rcx+N1C], zmm5
+    vmovdqa64 zmm7, [rcx+N2C-64]
+    valignq zmm6{k5}, zmm6, zmm7, 7
+    vpexpandq zmm6{k4}, zmm13
+    vmovdqa64 [rcx+N2C], zmm6
+    lea rcx, [r14+0]
+    and rcx, -16
+    mov r10, rdi
+    and r10, -16
+    mov eax, edi
+    and eax, 15
+    mov edx, 65535
+    shlx edx, edx, eax
+    kmovw k5, edx
+    mov edx, 1
+    shlx edx, edx, eax
+    kmovw k4, edx
+    vmovdqa64 zmm0, [r15+rcx*4+OREC]
+    cmp rcx, r10
+    je 774f
+773:
+    vmovdqa64 zmm7, [r15+rcx*4+OREC-64]
+    valignd zmm0, zmm0, zmm7, 15
+    vmovdqa64 [r15+rcx*4+OREC], zmm0
+    vmovdqa64 zmm0, zmm7
+    sub rcx, 16
+    cmp rcx, r10
+    jne 773b
+774:
+    vmovdqa64 zmm7, [r15+rcx*4+OREC-64]
+    valignd zmm0{k5}, zmm0, zmm7, 15
+    vpxord zmm0{k4}, zmm0, zmm0
+    vmovdqa64 [r15+rcx*4+OREC], zmm0
+.endm
+
+.macro part_lanes2
+    lea rcx, [r14+9]
+    and rcx, -8
+    lea rcx, [r15+rcx*8]
+    mov r10, rdi
+    and r10, -8
+    lea r10, [r15+r10*8]
+    mov eax, edi
+    and eax, 7
+    mov edx, 255
+    shlx edx, edx, eax
+    kmovb k5, edx
+    mov edx, 3
+    shlx edx, edx, eax
+    kmovb k4, edx
+    vmovdqa64 zmm0, [rcx+CXC]
+    vmovdqa64 zmm1, [rcx+BXC]
+    vmovdqa64 zmm2, [rcx+BYC]
+    vmovdqa64 zmm3, [rcx+TYC]
+    vmovdqa64 zmm4, [rcx+DXC]
+    vmovdqa64 zmm5, [rcx+N1C]
+    vmovdqa64 zmm6, [rcx+N2C]
+    cmp rcx, r10
+    je 772f
+771:
+    vmovdqa64 zmm7, [rcx+CXC-64]
+    valignq zmm0, zmm0, zmm7, 6
+    vmovdqa64 [rcx+CXC], zmm0
+    vmovdqa64 zmm0, zmm7
+    vmovdqa64 zmm7, [rcx+BXC-64]
+    valignq zmm1, zmm1, zmm7, 6
+    vmovdqa64 [rcx+BXC], zmm1
+    vmovdqa64 zmm1, zmm7
+    vmovdqa64 zmm7, [rcx+BYC-64]
+    valignq zmm2, zmm2, zmm7, 6
+    vmovdqa64 [rcx+BYC], zmm2
+    vmovdqa64 zmm2, zmm7
+    vmovdqa64 zmm7, [rcx+TYC-64]
+    valignq zmm3, zmm3, zmm7, 6
+    vmovdqa64 [rcx+TYC], zmm3
+    vmovdqa64 zmm3, zmm7
+    vmovdqa64 zmm7, [rcx+DXC-64]
+    valignq zmm4, zmm4, zmm7, 6
+    vmovdqa64 [rcx+DXC], zmm4
+    vmovdqa64 zmm4, zmm7
+    vmovdqa64 zmm7, [rcx+N1C-64]
+    valignq zmm5, zmm5, zmm7, 6
+    vmovdqa64 [rcx+N1C], zmm5
+    vmovdqa64 zmm5, zmm7
+    vmovdqa64 zmm7, [rcx+N2C-64]
+    valignq zmm6, zmm6, zmm7, 6
+    vmovdqa64 [rcx+N2C], zmm6
+    vmovdqa64 zmm6, zmm7
+    sub rcx, 64
+    cmp rcx, r10
+    jne 771b
+772:
+    vmovdqa64 zmm7, [rcx+CXC-64]
+    valignq zmm0{k5}, zmm0, zmm7, 6
+    vpexpandq zmm0{k4}, zmm14
+    vmovdqa64 [rcx+CXC], zmm0
+    vmovdqa64 zmm7, [rcx+BXC-64]
+    valignq zmm1{k5}, zmm1, zmm7, 6
+    vpexpandq zmm1{k4}, zmm14
+    vmovdqa64 [rcx+BXC], zmm1
+    vmovdqa64 zmm7, [rcx+BYC-64]
+    valignq zmm2{k5}, zmm2, zmm7, 6
+    vpexpandq zmm2{k4}, zmm15
+    vmovdqa64 [rcx+BYC], zmm2
+    vmovdqa64 zmm7, [rcx+TYC-64]
+    valignq zmm3{k5}, zmm3, zmm7, 6
+    vpexpandq zmm3{k4}, zmm10
+    vmovdqa64 [rcx+TYC], zmm3
+    vmovdqa64 zmm7, [rcx+DXC-64]
+    valignq zmm4{k5}, zmm4, zmm7, 6
+    vpexpandq zmm4{k4}, zmm11
+    vmovdqa64 [rcx+DXC], zmm4
+    vmovdqa64 zmm7, [rcx+N1C-64]
+    valignq zmm5{k5}, zmm5, zmm7, 6
+    vpexpandq zmm5{k4}, zmm12
+    vmovdqa64 [rcx+N1C], zmm5
+    vmovdqa64 zmm7, [rcx+N2C-64]
+    valignq zmm6{k5}, zmm6, zmm7, 6
+    vpexpandq zmm6{k4}, zmm13
+    vmovdqa64 [rcx+N2C], zmm6
+    lea rcx, [r14+1]
+    and rcx, -16
+    mov r10, rdi
+    and r10, -16
+    mov eax, edi
+    and eax, 15
+    mov edx, 65535
+    shlx edx, edx, eax
+    kmovw k5, edx
+    mov edx, 3
+    shlx edx, edx, eax
+    kmovw k4, edx
+    vmovdqa64 zmm0, [r15+rcx*4+OREC]
+    cmp rcx, r10
+    je 774f
+773:
+    vmovdqa64 zmm7, [r15+rcx*4+OREC-64]
+    valignd zmm0, zmm0, zmm7, 14
+    vmovdqa64 [r15+rcx*4+OREC], zmm0
+    vmovdqa64 zmm0, zmm7
+    sub rcx, 16
+    cmp rcx, r10
+    jne 773b
+774:
+    vmovdqa64 zmm7, [r15+rcx*4+OREC-64]
+    valignd zmm0{k5}, zmm0, zmm7, 14
+    vpxord zmm0{k4}, zmm0, zmm0
+    vmovdqa64 [r15+rcx*4+OREC], zmm0
+.endm
+
 fn erase_small
     mov edx, 3
     shlx edx, edx, edi
@@ -1832,39 +2306,25 @@ endfn erase_small
 fn erase2
     cmp r14, 8
     jbe erase_small
-    lea rcx, [r14+6]
+    close_lanes2
     mov rax, rdi
-    mov edx, edi
-    shl rdx, 5
+    shl rax, 5
+    mov rcx, r14
+    shl rcx, 5
+    sub rcx, 64
+    test eax, 32
+    jz 1f
+    vmovdqa ymm0, [r15+rax+COLD+64]
+    vmovdqa [r15+rax+COLD], ymm0
+    add rax, 32
 1:
-    vmovdqu64 zmm0, [r15+rax*8+CXC+16]
-    vmovdqu64 zmm1, [r15+rax*8+BXC+16]
-    vmovdqu64 zmm2, [r15+rax*8+BYC+16]
-    vmovdqu64 zmm3, [r15+rax*8+TYC+16]
-    vmovdqu64 zmm4, [r15+rax*8+DXC+16]
-    vmovdqu64 zmm6, [r15+rax*8+N1C+16]
-    vmovdqu64 zmm7, [r15+rax*8+N2C+16]
-    vmovdqu ymm5, [r15+rax*4+OREC+8]
-    vmovdqu64 [r15+rax*8+N1C], zmm6
-    vmovdqu64 [r15+rax*8+N2C], zmm7
-    vmovdqu64 [r15+rax*8+CXC], zmm0
-    vmovdqu64 [r15+rax*8+BXC], zmm1
-    vmovdqu64 [r15+rax*8+BYC], zmm2
-    vmovdqu64 [r15+rax*8+TYC], zmm3
-    vmovdqu64 [r15+rax*8+DXC], zmm4
-    vmovdqu [r15+rax*4+OREC], ymm5
-    add rax, 8
     cmp rax, rcx
-    jb 1b
-    lea rax, [rdi+2]
-    cmp rax, r14
     jae 3f
 2:
-    vmovdqu64 zmm0, [r15+rdx+COLD+64]
-    vmovdqu64 [r15+rdx+COLD], zmm0
-    add rdx, 64
-    add rax, 2
-    cmp rax, r14
+    vmovdqa64 zmm0, [r15+rax+COLD+64]
+    vmovdqa64 [r15+rax+COLD], zmm0
+    add rax, 64
+    cmp rax, rcx
     jb 2b
 3:
     sub r14, 2
@@ -1872,45 +2332,25 @@ fn erase2
 endfn erase2
 
 fn open2
-    lea rax, [r14+7]
-    sub rax, rdi
-    and rax, -8
-    add rax, rdi
-1:
-    vmovdqu64 zmm0, [r15+rax*8+CXC]
-    vmovdqu64 zmm1, [r15+rax*8+BXC]
-    vmovdqu64 zmm2, [r15+rax*8+BYC]
-    vmovdqu64 zmm3, [r15+rax*8+TYC]
-    vmovdqu64 zmm4, [r15+rax*8+DXC]
-    vmovdqu64 zmm6, [r15+rax*8+N1C]
-    vmovdqu64 zmm7, [r15+rax*8+N2C]
-    vmovdqu ymm5, [r15+rax*4+OREC]
-    vmovdqu64 [r15+rax*8+N1C+16], zmm6
-    vmovdqu64 [r15+rax*8+N2C+16], zmm7
-    vmovdqu64 [r15+rax*8+CXC+16], zmm0
-    vmovdqu64 [r15+rax*8+BXC+16], zmm1
-    vmovdqu64 [r15+rax*8+BYC+16], zmm2
-    vmovdqu64 [r15+rax*8+TYC+16], zmm3
-    vmovdqu64 [r15+rax*8+DXC+16], zmm4
-    vmovdqu [r15+rax*4+OREC+8], ymm5
-    sub rax, 8
-    cmp rax, rdi
-    jge 1b
-    mov rax, r14
-    sub rax, rdi
-    jz 3f
-    dec rax
+    part_lanes2
+    lea rax, [r14-1]
     and rax, -2
-    add rax, rdi
-    mov edx, edi
-    shl rdx, 5
     shl rax, 5
-2:
-    vmovdqu64 zmm0, [r15+rax+COLD]
-    vmovdqu64 [r15+rax+COLD+64], zmm0
+    mov rdx, rdi
+    shl rdx, 5
+    cmp rax, rdx
+    jl 2f
+1:
+    vmovdqa64 zmm0, [r15+rax+COLD]
+    vmovdqa64 [r15+rax+COLD+64], zmm0
     sub rax, 64
     cmp rax, rdx
-    jge 2b
+    jge 1b
+2:
+    test edx, 32
+    jz 3f
+    vmovdqa ymm0, [r15+rdx+COLD]
+    vmovdqa [r15+rdx+COLD+64], ymm0
 3:
     add r14, 2
     capacity r14, MAXK-16
@@ -2082,7 +2522,10 @@ fn insert_pair
     ret
 9:
     call open2
-    mov qword ptr [r15+rdi*4+OREC], 0
+    mov eax, edi
+    and eax, 7
+    cmp eax, 7
+    jne 91f
     vmovdqu [r15+rdi*8+CXC], xmm14
     vmovdqu [r15+rdi*8+BXC], xmm14
     vmovdqu [r15+rdi*8+BYC], xmm15
@@ -2090,6 +2533,8 @@ fn insert_pair
     vmovdqu [r15+rdi*8+DXC], xmm11
     vmovdqu [r15+rdi*8+N1C], xmm12
     vmovdqu [r15+rdi*8+N2C], xmm13
+91:
+    mov qword ptr [r15+rdi*4+OREC], 0
     mov eax, edi
     shl rax, 5
     ret
@@ -6360,6 +6805,8 @@ fn cross_open
     mov ebx, edi
     shl rbx, 5
     lea rbx, [r15+rbx+COLD]
+    vmovdqu ymm5, [rbx]
+    vmovdqu ymm6, [rbx+32]
     mov eax, [rbx+META]
     mov ecx, [rbx+32+META]
     test eax, M_OPEN
@@ -6378,8 +6825,7 @@ fn cross_open
     neg ecx
     sub r11d, esi
     cmovnz ecx, r11d
-    mov [rbx+WC], eax
-    mov [rbx+32+WC], ecx
+    patch_pair eax, ecx, 32
     jmp 70f
 2:
     test ecx, M_OPEN
@@ -6521,30 +6967,9 @@ fn erase1
     dec r14
     ret
 1:
-    lea rcx, [r14+7]
-    mov rax, rdi
-    mov edx, edi
+    close_lanes1
+    mov rdx, rdi
     shl rdx, 5
-2:
-    vmovdqu64 zmm0, [r15+rax*8+CXC+8]
-    vmovdqu64 zmm1, [r15+rax*8+BXC+8]
-    vmovdqu64 zmm2, [r15+rax*8+BYC+8]
-    vmovdqu64 zmm3, [r15+rax*8+TYC+8]
-    vmovdqu64 zmm4, [r15+rax*8+DXC+8]
-    vmovdqu64 zmm6, [r15+rax*8+N1C+8]
-    vmovdqu64 zmm7, [r15+rax*8+N2C+8]
-    vmovdqu ymm5, [r15+rax*4+OREC+4]
-    vmovdqu64 [r15+rax*8+CXC], zmm0
-    vmovdqu64 [r15+rax*8+BXC], zmm1
-    vmovdqu64 [r15+rax*8+BYC], zmm2
-    vmovdqu64 [r15+rax*8+TYC], zmm3
-    vmovdqu64 [r15+rax*8+DXC], zmm4
-    vmovdqu64 [r15+rax*8+N1C], zmm6
-    vmovdqu64 [r15+rax*8+N2C], zmm7
-    vmovdqu [r15+rax*4+OREC], ymm5
-    add rax, 8
-    cmp rax, rcx
-    jb 2b
     lea rax, [rdi+1]
 3:
     vmovdqu64 zmm0, [r15+rdx+COLD+32]
@@ -6593,30 +7018,7 @@ fn open1
     inc r14
     ret
 1:
-    lea rax, [r14+7]
-    sub rax, rdi
-    and rax, -8
-    add rax, rdi
-2:
-    vmovdqu64 zmm0, [r15+rax*8+CXC]
-    vmovdqu64 zmm1, [r15+rax*8+BXC]
-    vmovdqu64 zmm2, [r15+rax*8+BYC]
-    vmovdqu64 zmm3, [r15+rax*8+TYC]
-    vmovdqu64 zmm4, [r15+rax*8+DXC]
-    vmovdqu64 zmm6, [r15+rax*8+N1C]
-    vmovdqu64 zmm7, [r15+rax*8+N2C]
-    vmovdqu ymm5, [r15+rax*4+OREC]
-    vmovdqu64 [r15+rax*8+CXC+8], zmm0
-    vmovdqu64 [r15+rax*8+BXC+8], zmm1
-    vmovdqu64 [r15+rax*8+BYC+8], zmm2
-    vmovdqu64 [r15+rax*8+TYC+8], zmm3
-    vmovdqu64 [r15+rax*8+DXC+8], zmm4
-    vmovdqu64 [r15+rax*8+N1C+8], zmm6
-    vmovdqu64 [r15+rax*8+N2C+8], zmm7
-    vmovdqu [r15+rax*4+OREC+4], ymm5
-    sub rax, 8
-    cmp rax, rdi
-    jge 2b
+    part_lanes1
     mov edx, edi
     shl rdx, 5
     mov rax, r14
@@ -6629,14 +7031,6 @@ fn open1
     vmovdqu64 [r15+rax+COLD+32], zmm0
     jmp 3b
 4:
-    mov dword ptr [r15+rdi*4+OREC], 0
-    vmovq [r15+rdi*8+CXC], xmm14
-    vmovq [r15+rdi*8+BXC], xmm14
-    vmovq [r15+rdi*8+BYC], xmm15
-    vmovq [r15+rdi*8+TYC], xmm10
-    vmovq [r15+rdi*8+DXC], xmm11
-    vmovq [r15+rdi*8+N1C], xmm12
-    vmovq [r15+rdi*8+N2C], xmm13
     inc r14
     capacity r14, MAXK-16
     ret
@@ -7682,7 +8076,7 @@ fn path_area
 endfn path_area
 
 fn strip_path
-    lea rax, [rdx+4]
+    lea rax, [rdx+8]
     shl rax, 4
     add rax, rdi
     sub rax, r15
@@ -7695,20 +8089,51 @@ fn strip_path
     vmovdqu xmm0, [rsi]
     vmovdqu [rcx], xmm0
     add rcx, 16
-1:
     add rsi, 16
-    cmp rsi, rdx
-    jae 2f
-    mov r8, [rsi]
-    mov r9, [rsi+8]
-    mov [rcx], r8
-    mov [rcx+8], r9
-    xor r8, [rcx-16]
-    xor r9, [rcx-8]
-    lea r10, [rcx+16]
-    or r8, r9
-    cmovnz rcx, r10
-    jmp 1b
+    mov r8d, 0x55
+    kmovb k3, r8d
+    lea r9, [rdx-64]
+    cmp rsi, r9
+    ja 11f
+.p2align 5
+1:
+    vmovdqu64 zmm0, [rsi]
+    vpcmpneqq k1, zmm0, [rsi-16]
+    kmovb eax, k1
+    add rsi, 64
+    mov r10d, eax
+    shr r10d, 1
+    or eax, r10d
+    and eax, r8d
+    lea eax, [rax+rax*2]
+    kmovb k2, eax
+    popcnt eax, eax
+    vpcompressq zmm0{k2}{z}, zmm0
+    vmovdqu64 [rcx], zmm0
+    lea rcx, [rcx+rax*8]
+    cmp rsi, r9
+    jbe 1b
+11:
+    mov r10, rdx
+    sub r10, rsi
+    jz 2f
+    shr r10d, 3
+    mov eax, -1
+    bzhi r10d, eax, r10d
+    kmovb k4, r10d
+    vmovdqu64 zmm0{k4}{z}, [rsi]
+    vpcmpneqq k1{k4}, zmm0, [rsi-16]
+    kmovb eax, k1
+    mov r10d, eax
+    shr r10d, 1
+    or eax, r10d
+    and eax, r8d
+    lea eax, [rax+rax*2]
+    kmovb k2, eax
+    popcnt eax, eax
+    vpcompressq zmm0{k2}{z}, zmm0
+    vmovdqu64 [rcx], zmm0
+    lea rcx, [rcx+rax*8]
 2:
     lea r8, [rcx-16]
     cmp r8, rdi
