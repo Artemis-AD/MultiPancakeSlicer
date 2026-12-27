@@ -714,8 +714,12 @@ FlexPreview preview_flex(const ModelObject &object, const DynamicPrintConfig &co
             const double low = region.sparse_infill_density.value, high = std::max(low + 1e-3, settings.adaptive_stress_max_density.value);
             out.level = shades(densities(part, low, high), part.grid, low, high);
         }
-        if (const int pairs = strip_pairs(settings); pairs > 0 && region.wall_loops.value > 1)
-            out.strips = strip_counts(part, mesh, config, region, pairs);
+        if (const int pairs = strip_pairs(settings); pairs > 0) {
+            const NonplanarMode mode = settings.nonplanar_mode.value;
+            out.no_strips            = mode == NonplanarMode::Off || curved_tops_mode(mode) ? why_no_wall_strips(region) : "it needs flat layers";
+            if (out.no_strips.empty())
+                out.strips = strip_counts(part, mesh, config, region, pairs);
+        }
     } catch (const std::exception &error) {
         why = error.what();
     }

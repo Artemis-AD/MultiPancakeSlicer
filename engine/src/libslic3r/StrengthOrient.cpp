@@ -40,7 +40,7 @@ double peak_mean(std::vector<std::pair<double, float>> &use)
     return taken > 0. ? sum / taken : 0.;
 }
 
-} // namespace
+}
 
 double layer_strength(const FlexSamples &samples, const Vec3d &up, double *pull)
 {
@@ -109,4 +109,4 @@ std::vector<StrengthPose> rank_for_strength(const TriangleMesh &mesh, const Matr
     return out;
 }
 
-} // namespace Slic3r
+}

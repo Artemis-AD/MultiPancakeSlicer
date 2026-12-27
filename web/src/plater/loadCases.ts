@@ -8,7 +8,7 @@ import type { LoadCase, P3, StressLoads } from './stressLoads';
 type V = THREE.Vector3;
 interface Side { part: StressPart; face: StressFace; tri: number; centre: V; normal: V; flat: boolean; area: number }
 
-const MOST_SIDES = 160, MOST_FEET = 6, HULL_GAP = 0.4;
+const MOST_SIDES = 160, MOST_FEET = 6, HULL_GAP = 0.4, SQUARE = Math.cos(8 * Math.PI / 180);
 
 function sidesOf(o: PlateObject, world: THREE.Matrix4): Side[] {
   const out: Side[] = [], a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
@@ -42,14 +42,19 @@ function cornersOf(o: PlateObject, world: THREE.Matrix4): V[] {
 }
 
 function longWay({ part, face }: Side, normal: V, world: THREE.Matrix4): V {
-  const at = world.clone().multiply(part.matrix), p = face.drawn.attributes.position, points = Array.from({ length: p.count }, (_, i) => new THREE.Vector3().fromBufferAttribute(p, i).applyMatrix4(at));
+  const at = world.clone().multiply(part.matrix), p = face.drawn.attributes.position, centre = face.centre.clone().applyMatrix4(at);
   const u = Math.abs(normal.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
   u.addScaledVector(normal, -u.dot(normal)).normalize();
   const v = normal.clone().cross(u);
-  const flat = points.map((q) => [q.dot(u), q.dot(v)]), mean = [0, 1].map((k) => flat.reduce((sum, q) => sum + q[k], 0) / flat.length);
-  const [uu, uv, vv] = flat.reduce((sum, [x, y]) => [sum[0] + (x - mean[0]) ** 2, sum[1] + (x - mean[0]) * (y - mean[1]), sum[2] + (y - mean[1]) ** 2], [0, 0, 0]);
+  let uu = 0, uv = 0, vv = 0;
+  for (let t = 0; t < p.count; t += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => new THREE.Vector3().fromBufferAttribute(p, t + k).applyMatrix4(at).sub(centre)), area = b.clone().sub(a).cross(c.clone().sub(a)).length();
+    const [x, y] = [u, v].map((way) => { const q = [a.dot(way), b.dot(way), c.dot(way)]; return [...q, q[0] + q[1] + q[2]]; });
+    const both = (m: number[], n: number[]) => area * (m[0] * n[0] + m[1] * n[1] + m[2] * n[2] + m[3] * n[3]);
+    uu += both(x, x); uv += both(x, y); vv += both(y, y);
+  }
   const angle = Math.hypot(uu - vv, 2 * uv) > 0.1 * (uu + vv) ? 0.5 * Math.atan2(2 * uv, uu - vv) : 0;
-  const way = u.clone().multiplyScalar(Math.cos(angle)).addScaledVector(v, Math.sin(angle));
+  const lean = u.clone().multiplyScalar(Math.cos(angle)).addScaledVector(v, Math.sin(angle)), way = [u, v, u.clone().negate(), v.clone().negate()].find((d) => d.dot(lean) > SQUARE)?.clone() ?? lean;
   return way.z > 0.1 ? way.negate() : way;
 }
 

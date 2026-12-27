@@ -55,6 +55,7 @@ struct FlexPreview
     std::vector<uint8_t> stress;
     std::vector<uint8_t> level;
     std::vector<uint8_t> strips;
+    std::string          no_strips;
     double               strength;
 };
 

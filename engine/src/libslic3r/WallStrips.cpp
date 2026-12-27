@@ -41,19 +41,6 @@ template<class F> void each(int count, const F &use)
 
 double cubic(const ExPolygons &area_of, double height) { return area(area_of) * sqr(SCALING_FACTOR) * height; }
 
-std::string why_not(const PrintRegionConfig &config)
-{
-    if (config.wall_loops.value < 2)
-        return "it needs at least 2 walls";
-    if (config.is_infill_first.value)
-        return "the infill is printed before the walls";
-    if (config.sparse_infill_density.value <= 0. || config.sparse_infill_pattern.value == ipLightning)
-        return "there is no infill next to the walls to hold them";
-    if (config.sparse_infill_density.value >= 100.)
-        return "the infill is already solid";
-    return {};
-}
-
 struct Room
 {
     LayerRegion            *layerm;
@@ -70,7 +57,7 @@ std::vector<Room> rooms_of(Layer &layer, int pairs, ExPolygons &inside)
         return out;
     inside = union_safety_offset_ex(inside);
     for (LayerRegion *layerm : layer.regions()) {
-        if (!why_not(layerm->region().config()).empty())
+        if (!why_no_wall_strips(layerm->region().config()).empty())
             continue;
         const ExPolygons sparse = to_expolygons(layerm->fill_surfaces.filter_by_type(stInternal));
         if (sparse.empty())
@@ -121,9 +108,22 @@ double away_from_wall(const Polyline &line, double from, double to, const AABBTr
     return sum / Looks;
 }
 
-} // namespace
+}
 
 int strip_pairs(const PrintObjectConfig &config) { return std::clamp(config.adaptive_stress_walls.value, 0, 6) / 2; }
+
+std::string why_no_wall_strips(const PrintRegionConfig &config)
+{
+    if (config.wall_loops.value < 2)
+        return "it needs at least 2 walls";
+    if (config.is_infill_first.value)
+        return "the infill is printed before the walls";
+    if (config.sparse_infill_density.value <= 0. || config.sparse_infill_pattern.value == ipLightning)
+        return "there is no infill next to the walls to hold them";
+    if (config.sparse_infill_density.value >= 100.)
+        return "the infill is already solid";
+    return {};
+}
 
 std::string why_no_wall_strips(const PrintObject &object)
 {
@@ -131,7 +131,7 @@ std::string why_no_wall_strips(const PrintObject &object)
         return "it does not work in vase mode";
     std::string first;
     for (size_t r = 0; r < object.num_printing_regions(); ++r) {
-        const std::string why = why_not(object.printing_region(r).config());
+        const std::string why = why_no_wall_strips(object.printing_region(r).config());
         if (why.empty())
             return {};
         if (first.empty())
@@ -304,4 +304,4 @@ bool is_wall_strip(const ExtrusionEntity &entity)
     return group != nullptr && group->no_sort && !group->entities.empty() && group->entities.front()->role() == erPerimeter;
 }
 
-} // namespace Slic3r
+}

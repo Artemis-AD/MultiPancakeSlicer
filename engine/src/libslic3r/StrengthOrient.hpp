@@ -27,4 +27,4 @@ double layer_strength(const FlexSamples &samples, const Vec3d &up, double *pull 
 
 std::vector<StrengthPose> rank_for_strength(const TriangleMesh &mesh, const Matrix3d &turn, const FlexSamples &samples, double overhang_angle);
 
-} // namespace Slic3r
+}

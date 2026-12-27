@@ -11,7 +11,7 @@ import { aloneOnBed, firstLayer, jobFields } from './slice-input';
 import { effectiveConfig, getState, subscribeStore, type PlateObject, type State } from './state/store';
 import { canPreviewStress, followsStress, previewUnsupported, readsStressFile, stressDigest, STRESS_FILE } from './stress';
 
-interface RawObject { index: number; cell: number; min: [number, number, number]; size: [number, number, number]; stress: string; level?: string; strips?: string; strength?: number; error?: string }
+interface RawObject { index: number; cell: number; min: [number, number, number]; size: [number, number, number]; stress: string; level?: string; strips?: string; no_strips?: string; strength?: number; error?: string }
 interface RawPreview { schema: string; objects: RawObject[] }
 
 export type AdaptiveSource = 'auto' | 'loads' | 'file';
@@ -117,9 +117,9 @@ async function request(at: string, id: number) {
       done: (status) => {
         if (running !== mine) return;
         try {
-          const { cell, min, size, views, strength } = decode(status.record as unknown as RawPreview | undefined);
+          const { cell, min, size, views, strength, no_strips } = decode(status.record as unknown as RawPreview | undefined);
           running = null;
-          const heat = buildHeat(o, { cell, min, size }, views, strength);
+          const heat = buildHeat(o, { cell, min, size }, views, strength, no_strips);
           keep(at, heat);
           if (key === at) show({ state: 'ready', object: id, heat });
         } catch (error) {

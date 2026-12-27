@@ -34,10 +34,10 @@ export default function StrengthPanel() {
   const force = load && (ui.turning ? new THREE.Vector3(...ui.turning) : worldForce(o, inst, load.force!));
   const picked = used && !!ui.picked && !!all[ui.picked.kind][ui.picked.index], marks = used && all.anchors.length + all.loads.length > 0;
   const set = (values: Record<string, string>, name: string) => setObjectValues(o, values, name);
-  const infill = infillRuns(plan), walls = wallsRun(plan), view = heatView(preview.heat, wanted), strength = preview.heat?.strength;
+  const infill = infillRuns(plan), walls = wallsRun(plan), view = wanted === 'stress' || wanted === 'infill' && infill || wanted === 'walls' && walls ? wanted : heatView(preview.heat, null), strength = preview.state === 'ready' ? preview.heat?.strength : undefined;
   const views: { id: StressView | 'off'; label: string; disabled?: boolean }[] = [{ id: 'off', label: 'Off' }, { id: 'stress', label: 'Stress' }, { id: 'infill', label: 'Infill', disabled: !infill }, { id: 'walls', label: 'Walls', disabled: !walls }];
   const problem = plan.on && plan.low >= plan.high ? 'Densest infill needs to be above the sparse infill density' : plan.walls > 0 && plan.loops < 2 ? 'Extra walls need at least 2 walls'
-    : preview.state === 'failed' ? preview.error : null;
+    : preview.state === 'failed' ? preview.error : walls && preview.state === 'ready' && preview.heat?.noWalls ? `No extra walls: ${preview.heat.noWalls}` : null;
   return (
     <div className="manip-panel strength-panel">
       <div className="manip-title">Strength</div>

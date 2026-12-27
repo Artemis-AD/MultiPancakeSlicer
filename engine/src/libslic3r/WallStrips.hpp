@@ -13,6 +13,7 @@ class ExtrusionEntity;
 class Layer;
 class PrintObject;
 class PrintObjectConfig;
+class PrintRegionConfig;
 
 using StressMask = std::function<Polygons(double z, float above)>;
 
@@ -24,6 +25,8 @@ struct StripRoom
 };
 
 int strip_pairs(const PrintObjectConfig &config);
+
+std::string why_no_wall_strips(const PrintRegionConfig &config);
 
 std::string why_no_wall_strips(const PrintObject &object);
 
@@ -39,4 +42,4 @@ void print_wall_strips(Layer &layer);
 
 bool is_wall_strip(const ExtrusionEntity &entity);
 
-} // namespace Slic3r
+}

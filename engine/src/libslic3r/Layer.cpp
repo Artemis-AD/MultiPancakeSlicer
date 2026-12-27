@@ -69,7 +69,7 @@ void Layer::release_sliced()
 {
     free_all(lslices_extrudable, sharp_tails, sharp_tails_height, cantilevers);
     for (LayerRegion *region : m_regions)
-        free_all(region->fill_expolygons, region->fill_no_overlap_expolygons, region->unsupported_bridge_edges);
+        free_all(region->fill_expolygons, region->fill_no_overlap_expolygons, region->unsupported_bridge_edges, region->wall_strips);
 }
 
 void Layer::release_printed()

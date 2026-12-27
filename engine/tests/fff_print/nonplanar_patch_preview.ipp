@@ -166,6 +166,8 @@ void write_stress_preview(const Args &args, const Model &model, const DynamicPri
                 entry["level"] = base64_values(preview.level);
             if (!preview.strips.empty())
                 entry["strips"] = base64_values(preview.strips);
+            if (!preview.no_strips.empty())
+                entry["no_strips"] = preview.no_strips;
         } else
             entry["error"] = why;
         out["objects"].push_back(std::move(entry));

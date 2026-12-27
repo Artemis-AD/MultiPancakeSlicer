@@ -5,7 +5,7 @@ import type { StressView } from './stressOverlay';
 
 export interface HeatGrid { cell: number; min: [number, number, number]; size: [number, number, number] }
 export type HeatViews = Partial<Record<StressView, Uint8Array>>;
-export interface Heat { views: Partial<Record<StressView, THREE.Data3DTexture>>; frame: THREE.Matrix4; placed: THREE.Matrix4; strength?: number; materials: Map<string, THREE.MeshStandardMaterial> }
+export interface Heat { views: Partial<Record<StressView, THREE.Data3DTexture>>; frame: THREE.Matrix4; placed: THREE.Matrix4; strength?: number; noWalls?: string; materials: Map<string, THREE.MeshStandardMaterial> }
 
 const RED = [0.13572138, 4.6153926, -42.66032258, 132.13108234, -152.94239396, 59.28637943];
 const GREEN = [0.09140261, 2.19418839, 4.84296658, -14.18503333, 4.27729857, 2.82956604];
@@ -53,7 +53,7 @@ export function heatView(heat: Heat | undefined, wanted: StressView | null): Str
   return wanted && heat?.views[wanted] ? wanted : wanted === null && heat?.views.infill ? 'infill' : wanted === null && heat?.views.walls ? 'walls' : 'stress';
 }
 
-export function buildHeat(o: PlateObject, grid: HeatGrid, views: HeatViews, strength?: number): Heat {
+export function buildHeat(o: PlateObject, grid: HeatGrid, views: HeatViews, strength?: number, noWalls?: string): Heat {
   const texture = (level: Uint8Array) => {
     const levels = new THREE.Data3DTexture(grown(level, grid.size), ...grid.size);
     levels.format = THREE.RedFormat;
@@ -65,7 +65,7 @@ export function buildHeat(o: PlateObject, grid: HeatGrid, views: HeatViews, stre
   const placed = engineFrame(o), corner = partBox(o, placed).min.add(new THREE.Vector3(...grid.min));
   const frame = new THREE.Matrix4().makeScale(...grid.size.map((n) => 1 / (n * grid.cell)) as [number, number, number])
     .multiply(new THREE.Matrix4().makeTranslation(-corner.x, -corner.y, -corner.z)).multiply(placed);
-  return { views: Object.fromEntries(Object.entries(views).map(([k, level]) => [k, texture(level)])), frame, placed, strength, materials: new Map() };
+  return { views: Object.fromEntries(Object.entries(views).map(([k, level]) => [k, texture(level)])), frame, placed, strength, noWalls, materials: new Map() };
 }
 
 export function heatMaterial(heat: Heat, view: StressView, matrix?: number[]): THREE.MeshStandardMaterial {
