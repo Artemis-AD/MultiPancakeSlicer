@@ -2338,6 +2338,10 @@ void mesh_only(const Args &args)
             }
             try {
                 auto solid = MeshBoolean::cgal::triangle_mesh_to_cgal(candidate);
+                if (MeshBoolean::cgal::does_self_intersect(*solid)) {
+                    err = "mesh self-intersects";
+                    return nullptr;
+                }
                 if (!MeshBoolean::cgal::does_bound_a_volume(*solid)) {
                     err = "mesh does not bound a volume";
                     return nullptr;
