@@ -17,6 +17,10 @@
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Polyline.hpp"
 #include "FillGyroid.hpp"
+#include "AsmFill.hpp"
+#ifdef SLIC3R_ASMFILL
+#include "GyroidClip.hpp"
+#endif
 #include "libslic3r/Polygon.hpp"
 #include "libslic3r/DynamicPrintConfig.hpp"
 #include "FillTpmsAdaptive.hpp"
@@ -128,32 +132,37 @@ static inline double f(double x, double z_sin, double z_cos, bool vertical, bool
     }
 }
 
-static inline Polyline make_wave(
-    const std::vector<Vec2d>& one_period, double x_min, double x_max, double offset, double scaleFactor, bool vertical, const Point& origin)
+template<class Emit>
+static void visit_wave(const std::vector<Vec2d> &one_period, double x_min, double x_max, Emit emit)
 {
     const double period = one_period.back().x();
-    const size_t n  = one_period.size() - 1;
-    double       x0 = std::floor(x_min / period) * period;
-    size_t       i  = 0;
+    const size_t n = one_period.size() - 1;
+    double x0 = std::floor(x_min / period) * period;
+    size_t i = 0;
     while (i + 1 < n && x0 + one_period[i + 1].x() <= x_min)
         ++i;
-
-    Polyline polyline;
-    polyline.points.reserve(size_t((x_max - x0) / period + 1.) * n + 1);
     for (;;) {
-        Vec2d      point(x0 + one_period[i].x(), one_period[i].y() + offset);
-        const bool last = point.x() >= x_max;
-        if (vertical)
-            std::swap(point(0), point(1));
-        polyline.points.emplace_back((point * scaleFactor).cast<coord_t>() + origin);
-        if (last)
+        const double x = x0 + one_period[i].x();
+        emit(x, one_period[i].y());
+        if (x >= x_max)
             break;
         if (++i == n) {
             i = 0;
             x0 += period;
         }
     }
-    return polyline;
+}
+
+static Polyline make_wave(const std::vector<Vec2d> &period, double x_min, double x_max, double offset,
+                          double scale, bool vertical, const Point &origin)
+{
+    Polyline line;
+    line.points.reserve(size_t((x_max - x_min) / period.back().x() + 2.) * (period.size() - 1) + 1);
+    visit_wave(period, x_min, x_max, [&](double x, double y) {
+        const coord_t u = coord_t(x * scale), v = coord_t((y + offset) * scale);
+        line.points.emplace_back((vertical ? Point(v, u) : Point(u, v)) + origin);
+    });
+    return line;
 }
 
 static std::vector<Vec2d> make_one_period(double scaleFactor, double z_cos, double z_sin, bool vertical, bool flip, double tolerance)
@@ -208,7 +217,8 @@ static inline double compute_omega_factor(double density_adjusted, double line_s
     return std::clamp(raw, 1.0, 2.0);
 }
 
-static Polylines make_gyroid_waves(double gridZ, double density_adjusted, double line_spacing, const BoundingBox &bbox, const Point &origin)
+static Polylines make_gyroid_waves(double gridZ, double density_adjusted, double line_spacing, const BoundingBox &bbox, const Point &origin,
+                                     const ExPolygon *boundary, bool &clipped)
 {
     struct PeriodCacheEntry {
         double             gridZ            = std::numeric_limits<double>::quiet_NaN();
@@ -278,6 +288,37 @@ static Polylines make_gyroid_waves(double gridZ, double density_adjusted, double
     const int i_begin = int(std::ceil((lo.y() - entry->f_max - lower_bound) / M_PI));
     const int i_end   = int(std::floor((hi.y() - entry->f_min - lower_bound) / M_PI));
     Polylines result;
+#ifdef SLIC3R_ASMFILL
+    if (boundary && AsmFill::available() && i_end >= i_begin) {
+        AsmFill::GyroidClip clip(vertical);
+        AsmFill::WaveRow rows[2];
+        const coord_t base = origin[!vertical];
+        bool valid = clip.prepare(*boundary);
+        for (int i = i_begin; valid && lower_bound + i * M_PI + entry->f_min <= hi.y(); ++i) {
+            auto &row = rows[i % 2 != 0];
+            if (row.along.empty()) {
+                const auto &period = i % 2 == 0 ? entry->one_period_odd : entry->one_period_even;
+                visit_wave(period, lo.x(), hi.x(), [&](double x, double y) {
+                    row.along.push_back(coord_t(x * scaleFactor) + origin[vertical]);
+                    row.phase.push_back(y);
+                });
+                if (std::adjacent_find(row.along.begin(), row.along.end(), std::greater_equal<>()) != row.along.end()) {
+                    valid = false;
+                    break;
+                }
+                row.phase.resize((row.phase.size() + 7) & ~size_t(7));
+            }
+            const double offset = lower_bound + i * M_PI;
+            valid = clip.add(row, base, offset, scaleFactor,
+                             coord_t((entry->f_min + offset) * scaleFactor) + base,
+                             coord_t((entry->f_max + offset) * scaleFactor) + base);
+        }
+        if (valid && clip.finish(result)) {
+            clipped = true;
+            return result;
+        }
+    }
+#endif
     if (i_end >= i_begin)
         result.reserve(size_t(i_end - i_begin + 1));
     for (int i = i_begin; lower_bound + i * M_PI + entry->f_min <= hi.y(); ++i) {
@@ -319,6 +360,7 @@ void FillGyroid::_fill_surface_single(
     bb.offset(scale_(this->spacing * params.multiline));
 
     Polylines polylines;
+    bool clipped = false;
     if (params.tpms_adaptive != TpmsAdaptiveMode::Disabled && this->tpms_radial_field != nullptr) {
         auto frequency = [&params, this](double density) { return density * DensityAdjust / (params.multiline * this->spacing); };
         polylines = make_adaptive_tpms({gyroid, frequency(params.density), frequency(params.tpms_interior_density), params.tpms_adaptive_gradient},
@@ -336,12 +378,14 @@ void FillGyroid::_fill_surface_single(
         marchsq::GyroidField sf(bb, this->z, period, float(omega));
         polylines = marchsq::get_gyroid_polylines(sf, SCALED_SPARSE_INFILL_RESOLUTION);
     } else {
-        polylines = make_gyroid_waves(scale_(this->z), density_adjusted, this->spacing, bb, origin);
+        polylines = make_gyroid_waves(scale_(this->z), density_adjusted, this->spacing, bb, origin,
+                                       params.multiline == 1 ? &expolygon : nullptr, clipped);
     }
 
-    multiline_fill(polylines, params, spacing);
-
-	polylines = intersection_pl(std::move(polylines), expolygon);
+    if (!clipped) {
+        multiline_fill(polylines, params, spacing);
+        polylines = intersection_pl(std::move(polylines), expolygon);
+    }
 
     if (! polylines.empty()) {
         const double minlength = scale_(0.8 * this->spacing);
