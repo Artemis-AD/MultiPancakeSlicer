@@ -15,10 +15,7 @@
 #include <cstring>
 #include <new>
 #include <oneapi/tbb/scalable_allocator.h>
-#if defined(PANCAKE_X86_ASM) && !defined(USINGZ)
-#define CLIPPER2_LANES
-#include <immintrin.h>
-#endif
+#include "clipper.wide.h"
 
 // https://github.com/AngusJohnson/Clipper2/discussions/334
 // #discussioncomment-4248602
@@ -86,12 +83,6 @@ namespace Clipper2Lib {
     first_bytes_ = 0;
     count_ = 64;
   }
-
-#ifdef CLIPPER2_LANES
-#define LANE_TARGET __attribute__((target("avx512f,avx512dq,avx512vl,bmi,bmi2,lzcnt,popcnt")))
-  static const bool use_lanes = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") &&
-    __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("bmi2") && !std::getenv("PANCAKE_DISABLE_LANES");
-#endif
 
   static const Rect64 invalid_rect = Rect64(false);
 
