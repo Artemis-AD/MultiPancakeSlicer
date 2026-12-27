@@ -70,6 +70,7 @@
 #include "Support/SupportSpotsGenerator.hpp"
 #include "Support/TreeSupport.hpp"
 #include "Surface.hpp"
+#include "RepeatedLayers.hpp"
 #include "SharedWalls.hpp"
 #include "Slicing.hpp"
 #include "Tesselate.hpp"
@@ -583,16 +584,26 @@ void PrintObject::make_perimeters()
     seal_floor_edges(*this);
 
     BOOST_LOG_TRIVIAL(debug) << "Generating perimeters in parallel - start";
+    const std::vector<size_t> sources = find_layer_sources(*this);
     tbb::parallel_for(
         tbb::blocked_range<size_t>(0, m_layers.size()),
-        [this](const tbb::blocked_range<size_t>& range) {
+        [this, &sources](const tbb::blocked_range<size_t>& range) {
             for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
                 m_print->throw_if_canceled();
-                m_layers[layer_idx]->make_perimeters();
+                if (sources[layer_idx] == layer_idx)
+                    m_layers[layer_idx]->make_perimeters();
             }
         }
     );
     Arachne::WallToolPaths::forget_repeated();
+    m_print->throw_if_canceled();
+    tbb::parallel_for(size_t(0), m_layers.size(), [this, &sources](size_t layer_idx) {
+        if (sources[layer_idx] == layer_idx)
+            return;
+        copy_perimeters(*m_layers[layer_idx], *m_layers[sources[layer_idx]]);
+        for (LayerRegion *layerm : m_layers[layer_idx]->regions())
+            layerm->m_nonplanar_perimeters_projected = false;
+    });
     m_print->throw_if_canceled();
     BOOST_LOG_TRIVIAL(debug) << "Generating perimeters in parallel - end";
 
@@ -2680,6 +2691,8 @@ void PrintObject::detect_surfaces_type()
 
     for (Layer *l : m_layers) l->wave_overhang_shadow_polygons.clear();
 
+    const std::vector<size_t> sources = find_layer_sources(*this);
+
     for (size_t region_id = 0; region_id < this->num_printing_regions(); ++ region_id) {
         BOOST_LOG_TRIVIAL(debug) << "Detecting solid surfaces for region " << region_id << " in parallel - start";
 #ifdef SLIC3R_DEBUG_SLICE_PROCESSING
@@ -2695,7 +2708,7 @@ void PrintObject::detect_surfaces_type()
             	spiral_mode ?
             		((num_layers > 1) ? num_layers - 1 : num_layers) :
             		m_layers.size()),
-            [this, region_id, interface_shells, &surfaces_new](const tbb::blocked_range<size_t>& range) {
+            [this, region_id, interface_shells, &surfaces_new, &sources](const tbb::blocked_range<size_t>& range) {
                 bool bottom_is_fully_supported = this->has_support() && m_config.support_top_z_distance.value == 0 && is_auto(m_config.support_type.value);
                 if (m_config.support_type.value == stNormalAuto)
                     bottom_is_fully_supported &= !m_config.bridge_no_support.value;
@@ -2706,6 +2719,8 @@ void PrintObject::detect_surfaces_type()
                 const bool  only_flat_is_held = bottom_is_fully_supported && flat_interface(*this) == FlatInterface::Fill;
                 for (size_t idx_layer = range.begin(); idx_layer < range.end(); ++ idx_layer) {
                     m_print->throw_if_canceled();
+                    if (sources[idx_layer] != idx_layer)
+                        continue;
                     Layer       *layer  = m_layers[idx_layer];
                     LayerRegion *layerm = layer->m_regions[region_id];
                     Layer       *upper_layer = (idx_layer + 1 < this->layer_count()) ? m_layers[idx_layer + 1] : nullptr;
@@ -2897,6 +2912,9 @@ void PrintObject::detect_surfaces_type()
                 }
             }
         );
+        for (size_t idx_layer = 0; idx_layer < m_layers.size(); ++ idx_layer)
+            if (sources[idx_layer] != idx_layer)
+                m_layers[idx_layer]->m_regions[region_id]->slices = m_layers[sources[idx_layer]]->m_regions[region_id]->slices;
         m_print->throw_if_canceled();
 
         if (interface_shells) {
