@@ -140,20 +140,6 @@ bool PackedOutline::build(const Linesf &lines, bool gaps)
     return true;
 }
 
-bool PackedOutline::build(const Linesf3 &lines)
-{
-    if (!enabled())
-        return false;
-    Linesf planar;
-    planar.reserve(lines.size());
-    for (const Linef3 &line : lines) {
-        if (line.a.z() != 0. || line.b.z() != 0.)
-            return false;
-        planar.emplace_back(line.a.head<2>(), line.b.head<2>());
-    }
-    return build(planar);
-}
-
 int PackedOutline::faces_wall(const Vec2d &point, double half_width, double inset) const
 {
     const double radius = 0.7 + half_width + inset;
@@ -178,7 +164,6 @@ double PackedOutline::distance(const Vec2d &point, int side) const
 #else
 bool PackedOutline::enabled() { return false; }
 bool PackedOutline::build(const Linesf &, bool) { return false; }
-bool PackedOutline::build(const Linesf3 &) { return false; }
 int PackedOutline::faces_wall(const Vec2d &, double, double) const { return -1; }
 double PackedOutline::nearest(const Vec2d &) const { return std::numeric_limits<double>::infinity(); }
 double PackedOutline::distance(const Vec2d &, int) const { return std::numeric_limits<double>::quiet_NaN(); }

@@ -21,7 +21,6 @@ public:
 
     static bool enabled();
     bool build(const Linesf &lines, bool gaps = false);
-    bool build(const Linesf3 &lines);
     bool empty() const { return nodes.empty(); }
     int faces_wall(const Vec2d &point, double half_width, double inset) const;
     double nearest(const Vec2d &point) const;

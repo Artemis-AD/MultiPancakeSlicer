@@ -1723,9 +1723,11 @@ void SeamPlacer::calculate_overhangs_and_layer_embedding(const PrintObject *po) 
     std::optional<SeamDistancer> bands;
 
     PerimeterDistancer(Linesf &&lines, bool strong) {
-      if (AABBTreeLines::PackedOutline::enabled() && !strong)
+      if (AABBTreeLines::PackedOutline::enabled()) {
+        if (strong)
+          outline = OutlineDistancer<Linef>(Linesf(lines));
         bands.emplace(std::move(lines));
-      else
+      } else
         outline = OutlineDistancer<Linef>(std::move(lines));
     }
 
