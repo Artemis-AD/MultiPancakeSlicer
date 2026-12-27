@@ -1308,6 +1308,53 @@ fn add_max
     jmp 1b
 endfn add_max
 
+.macro swap_columns
+    vmovdqu ymm5, [rbx]
+    vmovdqu ymm6, [rbx+32]
+    mov eax, edi
+    and eax, 7
+    cmp eax, 7
+    je 777f
+    mov rcx, rdi
+    and rcx, -8
+    shl eax, 6
+    lea rdx, [rip+c_swaps]
+    vmovdqa64 zmm0, [rdx+rax]
+    vpermq zmm1, zmm0, [r15+rcx*8+CXC]
+    vpermq zmm2, zmm0, [r15+rcx*8+BXC]
+    vpermq zmm3, zmm0, [r15+rcx*8+BYC]
+    vpermq zmm4, zmm0, [r15+rcx*8+TYC]
+    vpermq zmm7, zmm0, [r15+rcx*8+DXC]
+    vpermq zmm8, zmm0, [r15+rcx*8+N1C]
+    vpermq zmm9, zmm0, [r15+rcx*8+N2C]
+    vmovdqa64 [r15+rcx*8+CXC], zmm1
+    vmovdqa64 [r15+rcx*8+BXC], zmm2
+    vmovdqa64 [r15+rcx*8+BYC], zmm3
+    vmovdqa64 [r15+rcx*8+TYC], zmm4
+    vmovdqa64 [r15+rcx*8+DXC], zmm7
+    vmovdqa64 [r15+rcx*8+N1C], zmm8
+    vmovdqa64 [r15+rcx*8+N2C], zmm9
+    jmp 778f
+777:
+    vpermilpd xmm0, [r15+rdi*8+CXC], 1
+    vpermilpd xmm1, [r15+rdi*8+BXC], 1
+    vpermilpd xmm2, [r15+rdi*8+BYC], 1
+    vpermilpd xmm3, [r15+rdi*8+TYC], 1
+    vpermilpd xmm4, [r15+rdi*8+DXC], 1
+    vpermilpd xmm7, [r15+rdi*8+N1C], 1
+    vpermilpd xmm8, [r15+rdi*8+N2C], 1
+    vmovupd [r15+rdi*8+N1C], xmm7
+    vmovupd [r15+rdi*8+N2C], xmm8
+    vmovupd [r15+rdi*8+CXC], xmm0
+    vmovupd [r15+rdi*8+BXC], xmm1
+    vmovupd [r15+rdi*8+BYC], xmm2
+    vmovupd [r15+rdi*8+TYC], xmm3
+    vmovupd [r15+rdi*8+DXC], xmm4
+778:
+    vmovdqu [rbx], ymm6
+    vmovdqu [rbx+32], ymm5
+.endm
+
 fn cross
     push rbx
     mov ebx, edi
@@ -1462,24 +1509,7 @@ fn cross
 70:
     rol qword ptr [r15+rdi*4+OREC], 32
 71:
-    vpermilpd xmm0, [r15+rdi*8+CXC], 1
-    vpermilpd xmm1, [r15+rdi*8+BXC], 1
-    vpermilpd xmm2, [r15+rdi*8+BYC], 1
-    vpermilpd xmm3, [r15+rdi*8+TYC], 1
-    vpermilpd xmm4, [r15+rdi*8+DXC], 1
-    vpermilpd xmm7, [r15+rdi*8+N1C], 1
-    vpermilpd xmm8, [r15+rdi*8+N2C], 1
-    vmovupd [r15+rdi*8+N1C], xmm7
-    vmovupd [r15+rdi*8+N2C], xmm8
-    vmovdqu ymm5, [rbx]
-    vmovdqu ymm6, [rbx+32]
-    vmovupd [r15+rdi*8+CXC], xmm0
-    vmovupd [r15+rdi*8+BXC], xmm1
-    vmovupd [r15+rdi*8+BYC], xmm2
-    vmovupd [r15+rdi*8+TYC], xmm3
-    vmovupd [r15+rdi*8+DXC], xmm4
-    vmovdqu [rbx], ymm6
-    vmovdqu [rbx+32], ymm5
+    swap_columns
     pop rbx
     ret
 90:
@@ -4408,6 +4438,57 @@ fn sweep
     mov r13, rbp
     jmp .Lwd_beam
 .Lwd_unsorted:
+    vmovdqa64 zmm1, zmm25
+    xor ecx, ecx
+    xor r8d, r8d
+    xor edi, edi
+.p2align 4
+1:
+    vmovdqa64 zmm0, [r15+rcx*8+CXC]
+    valignq zmm2, zmm0, zmm1, 7
+    vmovdqa64 zmm1, zmm0
+    vpcmpgtq k1, zmm2, zmm0
+    kmovb eax, k1
+    popcnt edx, eax
+    add r8d, edx
+    tzcnt edx, eax
+    add edx, ecx
+    test eax, eax
+    cmovnz edi, edx
+    add ecx, 8
+    cmp ecx, r14d
+    jb 1b
+    cmp r8d, 1
+    jne .Lwd_many
+    mov rax, [r15+rdi*8+CXC-8]
+    cmp rax, [r15+rdi*8+CXC+8]
+    jg .Lwd_many
+    mov rax, [r15+rdi*8+CXC]
+    cmp rax, [r15+rdi*8+CXC-16]
+    jl .Lwd_many
+    mov esi, edi
+    dec edi
+    call node_point
+    call cross
+    joins_after_cross
+    mov eax, edi
+    shr eax, 6
+    lea ecx, [rdi+1]
+    test ecx, 63
+    jz .Lwd_beam
+    mov rcx, [r15+rax*8+H_SPOT]
+    shrx rdx, rcx, rdi
+    mov rsi, rdx
+    shr rsi, 1
+    xor rdx, rsi
+    and edx, 1
+    lea edx, [rdx+rdx*2]
+    shlx rdx, rdx, rdi
+    xor rcx, rdx
+    mov [r15+rax*8+H_SPOT], rcx
+    mov rbx, [r15+H_SPOT]
+    jmp .Lwd_events
+.Lwd_many:
     call intersect
     jmp .Lwd_beam
 
@@ -6354,24 +6435,7 @@ fn cross_open
     shr rdi, 5
 70:
     rol qword ptr [r15+rdi*4+OREC], 32
-    vpermilpd xmm0, [r15+rdi*8+CXC], 1
-    vpermilpd xmm1, [r15+rdi*8+BXC], 1
-    vpermilpd xmm2, [r15+rdi*8+BYC], 1
-    vpermilpd xmm3, [r15+rdi*8+TYC], 1
-    vpermilpd xmm4, [r15+rdi*8+DXC], 1
-    vpermilpd xmm7, [r15+rdi*8+N1C], 1
-    vpermilpd xmm8, [r15+rdi*8+N2C], 1
-    vmovupd [r15+rdi*8+N1C], xmm7
-    vmovupd [r15+rdi*8+N2C], xmm8
-    vmovdqu ymm5, [rbx]
-    vmovdqu ymm6, [rbx+32]
-    vmovupd [r15+rdi*8+CXC], xmm0
-    vmovupd [r15+rdi*8+BXC], xmm1
-    vmovupd [r15+rdi*8+BYC], xmm2
-    vmovupd [r15+rdi*8+TYC], xmm3
-    vmovupd [r15+rdi*8+DXC], xmm4
-    vmovdqu [rbx], ymm6
-    vmovdqu [rbx+32], ymm5
+    swap_columns
     pop rbx
     ret
 endfn cross_open
