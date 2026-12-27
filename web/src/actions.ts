@@ -415,6 +415,7 @@ export function fillBed() {
 export { outputKind } from './slice-input';
 export { confirmDialog, numberDialog, promptDialog };
 
+const PROFILES_MOVED = 'Your selected profiles were changed in another tab or device. Slice again to use the latest version.';
 export async function jobRequest(s = getState(), saving = false): Promise<JobRequest> {
   if (!saving) {
     if(s.profileLibraryLoad.state!=='ready')throw new Error(s.profileLibraryLoad.state==='failed'?s.profileLibraryLoad.error:'Hang tight—finishing profile setup before slicing.');
@@ -427,7 +428,7 @@ export async function jobRequest(s = getState(), saving = false): Promise<JobReq
     const [{readLibrary},{getRecord}]=await Promise.all([import('./persist/profile-library'),import('./profiles/records')]), remote=await readLibrary();
     for (const { key, revision } of profiles) {
       const persisted = getRecord(remote, key);
-      if (!persisted || revision !== persisted.revision) throw new Error('Heads up: one of your selected profiles was updated elsewhere. Reload it or save your current edits before slicing.');
+      if (!persisted || revision !== persisted.revision) throw Object.assign(new Error(PROFILES_MOVED), { code: 'profiles_moved' });
     }
     const configs = [effectiveConfig(s, 'process'), ...s.objects.flatMap((o) =>
       [o.settings, ...o.volumes?.map((v) => v.settings) ?? [], ...o.ranges?.map((r) => r.settings) ?? []])];
@@ -655,7 +656,12 @@ export async function slice(calib?: { kind: string; params: string; head?: strin
       s = getState();
       signature = plateSignature(s);
       return s;
-    }).catch((e: unknown) => String(e));
+    }).catch(async (e: unknown) => {
+      if ((e as { code?: string }).code !== 'profiles_moved' || !unchanged()) return String(e);
+      await (await import('./profiles/transactions')).refreshLibrary();
+      if (current()) setState({ job: { state: 'failed', pct: 0, stage: '', error: PROFILES_MOVED, errorCode: 'slice_refused' } });
+      return null;
+    });
   if (!unchanged() || request === null) return;
   if (typeof request === 'string') return void setState({ job: { state: 'failed', pct: 0, stage: '', error: request, errorCode: 'slice_refused' } });
   const navigation = beginSlicePreview(signature), calibration = calib && calibrationRun(s, calib.kind, calib.params);

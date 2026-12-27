@@ -26,49 +26,19 @@ import (
 )
 
 type workspaceStore struct {
-	mu             sync.Mutex
-	root           string
-	cached         *workspaceData
-	index          []byte
-	fresh          *workspaceData
-	stamp          [2]int64
-	blocked        error
-	blockedAt      time.Time
-	views          map[string]any
-	leases         map[string]*projectLease
-	resume         *resumeTable
-	changed        func(id string, p workspaceProject, session string)
-	watch          sync.Mutex
-	sessionChanged chan struct{}
-	blobs          *blobStore
-}
-
-func (st *workspaceStore) sessionWritten() {
-	st.watch.Lock()
-	if st.sessionChanged != nil {
-		close(st.sessionChanged)
-	}
-	st.sessionChanged = make(chan struct{})
-	st.watch.Unlock()
-}
-
-func (st *workspaceStore) sessionWait() <-chan struct{} {
-	st.watch.Lock()
-	defer st.watch.Unlock()
-	if st.sessionChanged == nil {
-		st.sessionChanged = make(chan struct{})
-	}
-	return st.sessionChanged
-}
-
-func (st *workspaceStore) sessionRevision() uint64 {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	d, err := st.read()
-	if err != nil {
-		return 0
-	}
-	return d.Values["session"].Revision
+	mu        sync.Mutex
+	root      string
+	cached    *workspaceData
+	index     []byte
+	fresh     *workspaceData
+	stamp     [2]int64
+	blocked   error
+	blockedAt time.Time
+	views     map[string]any
+	leases    map[string]*projectLease
+	resume    *resumeTable
+	changed   func(id string, p workspaceProject, session string)
+	blobs     *blobStore
 }
 
 type workspaceProject struct {
@@ -908,9 +878,7 @@ func (st *workspaceStore) putValue(w http.ResponseWriter, r *http.Request, kind 
 		}
 		v = workspaceValue{v.Revision + 1, in.Document}
 		d.Values[kind] = v
-		if st.commit(w, d, in.OperationID, digest, map[string]any{"revision": v.Revision, "operationId": in.OperationID}) && kind == "session" {
-			st.sessionWritten()
-		}
+		st.commit(w, d, in.OperationID, digest, map[string]any{"revision": v.Revision, "operationId": in.OperationID})
 	})
 }
 func (st *workspaceStore) assetPath(key string) string {

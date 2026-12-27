@@ -115,7 +115,7 @@ var apiGroups = []apiGroup{
 		{"printerSlots", "Filament slots on one printer"},
 		{"chooseSlotFilament", "Say which library filament is on a spool"},
 		{"clearSlotFilament", "Forget the filament chosen for a spool"},
-		{"liveEvents", "Stream printer, queue, library and project changes as server-sent events"},
+		{"liveEvents", "Stream printer and queue changes, and project edits made by agents and scripts, as server-sent events"},
 	}},
 	{"Profiles and settings", [][2]string{
 		{"listPrinters", "Library printers and the bundled catalog"},

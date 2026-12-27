@@ -1,9 +1,6 @@
-import { appUrl } from '../app-url';
 import type { Config } from '../api/types';
 import { getState, setState, subscribeStore, type State } from '../state/store';
-import { patchServiceSession, serviceSessionSnapshot, sessionDocument, sessionSettled } from './service-session';
-import { serviceJson } from './service';
-import { onLiveEvent } from '../live-events';
+import { patchServiceSession, sessionDocument } from './service-session';
 import { movePlateSetup } from '../state/plate-setup';
 
 export interface BlankSetup { printer?: string; dirty: State['dirty']; processVariant: State['processVariant']; filamentEdits: Record<string, Config>;
@@ -57,14 +54,11 @@ let started = false, adopting = false;
 let times: Record<string, number> = {};
 let clock = 0;
 const stamp = () => clock = Math.max(Date.now(), clock + 1);
-let writing: Promise<void> = Promise.resolve();
-const write = (value: BlankSetup | null) => { patchServiceSession({ blankSetup: value }); writing = sessionSettled(); };
+const write = (value: BlankSetup | null) => patchServiceSession({ blankSetup: value });
 export function watchBlankSetup(blank: () => boolean): void {
   if (started) return;
   started = true;
-  let booted = false;
   const adopt = (stored: BlankSetup | null | undefined) => {
-    const told = booted; booted = true;
     if (!blank() || !stored) return;
     const { plateSetup, ...moved } = movePlateSetup(stored);
     const remote: BlankSetup = { ...moved, times: stored.times };
@@ -81,22 +75,11 @@ export function watchBlankSetup(blank: () => boolean): void {
       const before = getState();
       try { setState({ dirty: merged.dirty, processVariant: merged.processVariant, filamentEdits: { ...before.filamentEdits, ...merged.filamentEdits } }); }
       finally { adopting = false; }
-      const after = getState();
-      if (told) void Promise.all([import('../profiles/shared-draft'), import('../flow/library-sync'), import('../profiles/format'), import('../options')])
-        .then(([{ sharedChanges }, { librarySync }, { display }, { OPTIONS }]) => librarySync.send({ type: 'SETUP_CHANGED_ELSEWHERE',
-          moves: sharedChanges(before, after, (k, from, to) => ({ label: OPTIONS[k]?.label || k, from: display(k, from), to: display(k, to) })) }));
     }
     const shared = remote.printer === undefined || remote.printer === merged.printer ? merged : mergeSetups(local, remote)!;
     if (!same(shared, remote) || !sameTimes(shared.times, remote.times)) void write(shared);
   };
   adopt(sessionDocument().blankSetup as BlankSetup | undefined);
-  onLiveEvent('session', (data) => {
-    const revision = Number((JSON.parse(data || '{}') as { revision?: unknown }).revision);
-    void writing.then(() => {
-      if (Number.isSafeInteger(revision) && revision <= serviceSessionSnapshot().revision) return adopt(sessionDocument().blankSetup as BlankSetup | undefined);
-      return serviceJson<{ document: { blankSetup?: BlankSetup } }>(appUrl('/api/session')).then((r) => adopt(r?.document.blankSetup ?? null));
-    }).catch(() => {});
-  });
   let last = setupOf(getState());
   subscribeStore(() => {
     const now = setupOf(getState());
