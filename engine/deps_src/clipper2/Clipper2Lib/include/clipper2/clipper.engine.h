@@ -143,6 +143,8 @@ namespace Clipper2Lib {
 		OutRec* recursive_split = nullptr;
 		Rect64 bounds = {};
 		Path64 path;
+		const Point64* flat = nullptr;
+		size_t flat_size = 0;
 		bool is_open = false;
 
 		~OutRec() {
@@ -348,14 +350,16 @@ namespace Clipper2Lib {
 		void SweepBeams(int64_t y);
 		void SweepLanes(int64_t y);
 		enum class Halt { AtStop, Crossed, Rough, Joining, Full, Empty };
-		static void LoadLane(Lanes& lanes, size_t i, Active& e, const int64_t y);
 		void LoadLanes(Lanes& lanes, const int64_t y) const;
-		static void MarkLane(Lanes& lanes, size_t i);
+		static void MarkLanes(Lanes& lanes, size_t from, size_t to);
 		template <int V> Halt RunLanes(Lanes& lanes, int64_t& y, const int64_t stop);
 		Halt RunBeams(Lanes& lanes, int64_t& y, const int64_t stop);
 		bool CrossLanes(Lanes& lanes);
 		bool EndLanes(Lanes& lanes);
+		void StepLane(Lanes& lanes, size_t i);
 		void EndBeam(Lanes& lanes);
+		Active* NewBound(LocalMinima& minima, bool ascending);
+		bool InsertMinimaIntoLanes(Lanes& lanes, const int64_t y);
 		inline void DoIntersections(const int64_t top_y);
 		void AddNewIntersectNode(Active &e1, Active &e2, const int64_t top_y);
 		bool BuildIntersectList(const int64_t top_y);
@@ -405,6 +409,8 @@ namespace Clipper2Lib {
 		bool ExecuteInternal(ClipType ct, FillRule ft, bool use_polytrees);
 		bool ExecuteNearInternal(ClipType ct, FillRule ft, bool use_polytrees, PathIndex64& subject, PathIndex64& clip);
 		void CleanCollinear(OutRec* outrec);
+		size_t FlattenPlain(const OutRec& outrec);
+		std::vector<Point64> flat_points_;
 		bool CheckBounds(OutRec* outrec);
 		bool CheckSplitOwner(OutRec* outrec, OutRecList* splits);
 		void RecursiveCheckOwners(OutRec* outrec, PolyPath* polypath);
