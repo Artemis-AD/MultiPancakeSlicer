@@ -48,8 +48,12 @@ struct LayerWalls
     {
         lower.above = lower.touching(upper);
         upper.below = upper.touching(lower);
-        lower.points.clear();
-        lower.points.shrink_to_fit();
+    }
+
+    void release_points()
+    {
+        points.clear();
+        points.shrink_to_fit();
     }
 
     bool follow(const std::vector<int32_t> &touching, const LayerWalls &other, float ratio)
@@ -75,9 +79,78 @@ struct LayerWalls
     }
 
 private:
+    struct Grid
+    {
+        std::vector<uint32_t> starts;
+        std::vector<uint32_t> cells;
+        std::vector<Vec2f>    points;
+        std::vector<int32_t>  walls;
+    };
+
+    static constexpr float reach = 0.6f;
+
+    static int cell(float v) { return int(std::floor(v / reach)); }
+
     std::vector<int32_t> touching(const LayerWalls &other) const
     {
-        static constexpr float    reach = 0.6f;
+        const size_t count = other.points.size();
+        Vec2f        low = Vec2f::Constant(unlimited), high = Vec2f::Constant(-unlimited);
+        for (const Vec2f &point : other.points) {
+            low  = low.cwiseMin(point);
+            high = high.cwiseMax(point);
+        }
+        constexpr float widest = 1e6f;
+        if (count == 0)
+            return std::vector<int32_t>(points.size(), -1);
+        if (!(low.x() > -widest && low.y() > -widest && high.x() < widest && high.y() < widest))
+            return this->touching_sparse(other);
+        const int    first_x = cell(low.x()) - 2, first_y = cell(low.y()) - 2;
+        const size_t columns = size_t(cell(high.x()) + 3 - first_x), rows = size_t(cell(high.y()) + 3 - first_y);
+        if (columns * rows > 65536 + 16 * count)
+            return this->touching_sparse(other);
+
+        thread_local Grid grid;
+        grid.starts.assign(columns * rows + 1, 0);
+        grid.cells.resize(count);
+        grid.points.resize(count);
+        grid.walls.resize(count);
+        for (size_t p = 0; p < count; ++p) {
+            grid.cells[p] = uint32_t(size_t(cell(other.points[p].x()) - first_x) * rows + size_t(cell(other.points[p].y()) - first_y));
+            ++grid.starts[grid.cells[p]];
+        }
+        uint32_t total = 0;
+        for (uint32_t &start : grid.starts)
+            start = total += start;
+        for (size_t wall = 0; wall < other.starts.size(); ++wall)
+            for (size_t p = other.starts[wall], end = wall + 1 < other.starts.size() ? other.starts[wall + 1] : count; p < end; ++p) {
+                const uint32_t slot = --grid.starts[grid.cells[p]];
+                grid.points[slot]   = other.points[p];
+                grid.walls[slot]    = int32_t(wall);
+            }
+
+        std::vector<int32_t> out(points.size(), -1);
+        for (size_t p = 0; p < points.size(); ++p) {
+            const Vec2f &point = points[p];
+            if (!(point.x() > low.x() - 2.f * reach && point.x() < high.x() + 2.f * reach && point.y() > low.y() - 2.f * reach && point.y() < high.y() + 2.f * reach))
+                continue;
+            const int x = cell(point.x()) - first_x, y = cell(point.y()) - first_y;
+            if (x < 1 || y < 1 || x + 1 >= int(columns) || y + 1 >= int(rows))
+                continue;
+            float nearest = reach * reach;
+            for (int column = x - 1; column <= x + 1; ++column) {
+                const uint32_t *start = grid.starts.data() + size_t(column) * rows + size_t(y - 1);
+                for (uint32_t q = start[0]; q < start[3]; ++q)
+                    if (const float d = (grid.points[q] - point).squaredNorm(); d < nearest) {
+                        nearest = d;
+                        out[p]  = grid.walls[q];
+                    }
+            }
+        }
+        return out;
+    }
+
+    std::vector<int32_t> touching_sparse(const LayerWalls &other) const
+    {
         static constexpr uint64_t empty = uint64_t(1) << 63;
 
         size_t size = 16;
@@ -85,7 +158,6 @@ private:
             size *= 2;
         std::vector<uint64_t> keys(size, empty);
         std::vector<uint32_t> found(size);
-        const auto cell = [](float v) { return int(std::floor(v / reach)); };
         const auto slot = [&keys, size](int x, int y) {
             const uint64_t key = (uint64_t(uint32_t(x)) << 32) | uint32_t(y);
             size_t         i   = size_t((key * 0x9E3779B97F4A7C15ull) >> 32) & (size - 1);
