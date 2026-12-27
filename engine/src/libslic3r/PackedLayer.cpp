@@ -356,14 +356,15 @@ private:
     void ring(Points &points)
     {
         points.resize(size_t(m_in.number()));
-        Reader in = m_in;
-        Point  at(m_point.x(), m_point.y());
+        Reader  in = m_in;
+        int64_t x = m_point.x(), y = m_point.y();
         for (Point &point : points) {
-            const auto [x, y] = in.two_signed_numbers();
-            point = at = Point(int64_t(at.x()) + x, int64_t(at.y()) + y);
+            const auto [dx, dy] = in.two_signed_numbers();
+            point.x() = coord_t(x += dx);
+            point.y() = coord_t(y += dy);
         }
         m_in    = in;
-        m_point = Point3(at, m_point.z());
+        m_point = Point3(x, y, int64_t(m_point.z()));
     }
     void polygon(ExPolygon &expolygon)
     {
@@ -453,16 +454,16 @@ private:
 
         const uint64_t shape = m_in.number();
         const bool     level = (shape & 2) != 0;
-        path.polyline.points.reserve(size_t(shape >> 2));
-        Reader in = m_in;
-        Point3 at = m_point;
-        for (uint64_t i = 0; i < shape >> 2; ++i) {
-            const int64_t x = in.signed_number(), y = in.signed_number(), z = level ? 0 : in.signed_number();
-            at = Point3(int64_t(at.x()) + x, int64_t(at.y()) + y, int64_t(at.z()) + z);
-            path.polyline.points.push_back(at);
+        path.polyline.points.resize(size_t(shape >> 2));
+        Reader  in = m_in;
+        int64_t x = m_point.x(), y = m_point.y(), z = m_point.z();
+        for (Point3 &point : path.polyline.points) {
+            point.x() = coord_t(x += in.signed_number());
+            point.y() = coord_t(y += in.signed_number());
+            point.z() = coord_t(z += level ? 0 : in.signed_number());
         }
         m_in    = in;
-        m_point = at;
+        m_point = Point3(x, y, z);
         if ((shape & 1) == 0)
             return;
         path.polyline.fitting_result.resize(size_t(m_in.number()));
