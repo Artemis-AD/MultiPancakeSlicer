@@ -1103,6 +1103,13 @@ namespace Clipper2Lib {
 
   void ClipperBase::CleanUpReuse()
   {
+#ifndef USINGZ
+    if (sweep_done_)
+    {
+      sweep_done_ = false;
+      return;
+    }
+#endif
     actives_ = nullptr;
     active_count_ = 0;
     side_active_[0] = side_active_[1] = 0;
@@ -1131,6 +1138,12 @@ namespace Clipper2Lib {
   void ClipperBase::ClearReuse()
   {
 #ifndef USINGZ
+    if (sweep_)
+    {
+      SweepRelease();
+      has_open_paths_ = false;
+      return;
+    }
     SweepRelease();
 #endif
     CleanUpReuse();

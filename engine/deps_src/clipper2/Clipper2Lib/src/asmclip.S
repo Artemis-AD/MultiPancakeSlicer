@@ -85,7 +85,8 @@ region LINES, MAXN/8+512, 1408
 .set H_SEGEND, 108
 .set H_JOINEND, 112
 .set H_STACKN, 116
-.set H_PTSEND, 120
+.set H_PTSEND, 468
+.set H_CLEAN, 472
 .set H_CONTRIB, 124
 .set H_BOTY, 128
 .set H_RSP, 136
@@ -180,6 +181,8 @@ region LINES, MAXN/8+512, 1408
 .set REQ_OPEN, 52
 
 .section .rodata
+.p2align 6
+c_starts:   .long MINS, RECS+16, NODES, SEGS, JOINS, 0, 0, 0
 .p2align 6
 c_tenth:    .double 0.25
 c_third:    .double 0.35
@@ -303,6 +306,19 @@ c_signbit16: .quad 0x8000000000000000, 0
     xor ebx, eax
 .endm
 
+.macro close_owners n
+    mov eax, edi
+    lea ecx, [r14-\n]
+771:
+    cmp eax, ecx
+    jae 772f
+    mov edx, [r15+rax*4+OREC+4*\n]
+    mov [r15+rax*4+OREC], edx
+    inc eax
+    jmp 771b
+772:
+.endm
+
 .macro capacity reg, limit
     cmp \reg, \limit
     jae fail_capacity
@@ -358,6 +374,7 @@ fn asmclip_trim
     ret
 1:
     mov dword ptr [rdi+H_OPSEND], 0
+    mov dword ptr [rdi+H_CLEAN], 0
     add rdi, 4096
     mov esi, CTX_BYTES-4096
     mov edx, 4
@@ -415,13 +432,9 @@ fn init_job
     call init_load
 endfn init_job
 fn init_run
+    vmovdqa ymm0, [rip+c_starts]
+    vmovdqu [r15+H_MINCUR], ymm0
     mov dword ptr [r15+H_OPEN], 0
-    mov dword ptr [r15+H_MINCUR], MINS
-    mov dword ptr [r15+H_RECEND], RECS+16
-    mov dword ptr [r15+H_NODEEND], NODES
-    mov dword ptr [r15+H_SEGEND], SEGS
-    mov dword ptr [r15+H_JOINEND], JOINS
-    mov dword ptr [r15+H_STACKN], 0
     mov dword ptr [r15+H_SPLITEND], SPLITS+8
     mov dword ptr [r15+H_NTREE], 0
     mov rax, [r15+H_REQ]
@@ -431,6 +444,11 @@ fn init_run
     mov [r15+H_OUTPEND], rax
     lea rax, [r15+OUTC]
     mov [r15+H_OUTCEND], rax
+    mov dword ptr [r15+H_COOL], 0
+    mov dword ptr [r15+H_WAIT], 4
+    cmp dword ptr [r15+H_CLEAN], 0
+    mov dword ptr [r15+H_CLEAN], 0
+    jne 1f
     mov rax, 0x7fffffffffffffff
     vpbroadcastq zmm0, rax
     vmovdqa64 [r15+CXC], zmm0
@@ -448,9 +466,8 @@ fn init_run
     mov qword ptr [r15+BYC-8], 0
     mov qword ptr [r15+DXC-8], 0
     mov dword ptr [r15+H_HW], 0
-    mov dword ptr [r15+H_COOL], 0
-    mov dword ptr [r15+H_WAIT], 4
     mov dword ptr [r15+OREC-4], 2
+1:
     ret
 endfn init_run
 
@@ -644,8 +661,9 @@ fn load_path
     mov r8d, 1
     lea rax, [rcx-16]
     sub rax, r15
-    vpermilpd xmm6, [rcx-16], 1
-    vmovupd [r11], xmm6
+    mov [r11+MY], r9
+    mov r9, [rcx-16]
+    mov [r11+MX], r9
     mov [r11+MVB], eax
     or eax, r13d
     mov [r11+MVF], eax
@@ -662,8 +680,9 @@ fn load_path
     je 3f
     test r8d, r8d
     jnz 3f
-    vpermilpd xmm6, [rcx-16], 1
-    vmovupd [r11], xmm6
+    mov [r11+MY], r9
+    mov r9, [rcx-16]
+    mov [r11+MX], r9
     mov [r11+MVB], eax
     or eax, r13d
     mov [r11+MVF], eax
@@ -752,24 +771,30 @@ fn insertion32
 1:
     cmp rdx, rdi
     jae 4f
-    vmovdqu ymm0, [rdx]
-    vmovq r8, xmm0
+    mov r8, [rdx]
     mov r9, [rdx+8]
-    mov rcx, rdx
-2:
-    cmp r8, [rcx-32]
+    cmp r8, [rdx-32]
     jl 3f
-    jg 5f
-    cmp r9, [rcx-24]
+    jg 2f
+    cmp r9, [rdx-24]
     jge 3f
-5:
+2:
+    vmovdqu ymm0, [rdx]
+    mov rcx, rdx
+21:
     vmovdqu ymm1, [rcx-32]
     vmovdqu [rcx], ymm1
     sub rcx, 32
     cmp rcx, rsi
-    ja 2b
-3:
+    jbe 22f
+    cmp r8, [rcx-32]
+    jl 22f
+    jg 21b
+    cmp r9, [rcx-24]
+    jl 21b
+22:
     vmovdqu [rcx], ymm0
+3:
     add rdx, 32
     jmp 1b
 4:
@@ -1144,13 +1169,30 @@ fn join_recs
     push rbx
     mov ebx, [r15+rdi*4+OREC]
     mov edx, [r15+rsi*4+OREC]
-    mov dword ptr [r15+rdi*4+OREC], 0
-    mov dword ptr [r15+rsi*4+OREC], 0
     mov ecx, ebx
     and ecx, 1
     and edx, -2
     or ecx, edx
     vpbroadcastd zmm0, ecx
+    xor eax, eax
+1:
+    vpcmpeqd k1, zmm0, [r15+rax*4+OREC]
+    kortestw k1, k1
+    jnz 2f
+    add rax, 16
+    cmp rax, r14
+    jb 1b
+    jmp 3f
+2:
+    kmovw ecx, k1
+    tzcnt ecx, ecx
+    add rax, rcx
+    cmp rax, r14
+    jae 3f
+    mov [r15+rax*4+OREC], ebx
+3:
+    mov dword ptr [r15+rdi*4+OREC], 0
+    mov dword ptr [r15+rsi*4+OREC], 0
     mov eax, ebx
     and eax, -2
     mov r10d, [r15+rax+RPTS]
@@ -1171,24 +1213,6 @@ fn join_recs
     mov [r15+r10+ONEXT], edx
     mov [r15+r11+ONEXT], eax
     mov [r15+rax+OPREV], r11d
-    xor eax, eax
-1:
-    vpcmpeqd k1, zmm0, [r15+rax*4+OREC]
-    kortestw k1, k1
-    jnz 2f
-    add rax, 16
-    cmp rax, r14
-    jb 1b
-    pop rbx
-    ret
-2:
-    kmovw ecx, k1
-    tzcnt ecx, ecx
-    add rax, rcx
-    cmp rax, r14
-    jae 3f
-    mov [r15+rax*4+OREC], ebx
-3:
     pop rbx
     ret
 5:
@@ -2302,9 +2326,7 @@ fn erase_small
     vmovdqa64 [r15+TYC], zmm0
     vmovdqa64 [r15+N1C], zmm1
     vmovdqa64 [r15+N2C], zmm2
-    vmovdqu ymm1, [r15+OREC]
-    vpcompressd ymm1{k5}, ymm1
-    vmovdqu [r15+OREC], ymm1
+    close_owners 2
     sub r14, 2
     ret
 endfn erase_small
@@ -4417,10 +4439,8 @@ fn sweep
     vmovdqa64 zmm0, zmm24
     vmovdqa64 zmm1, [r15+CXC]
     vpcompressq zmm0{k5}, zmm1
-    vmovdqu ymm1, [r15+OREC]
-    vpcompressd ymm1{k5}, ymm1
     vmovdqa64 [r15+CXC], zmm0
-    vmovdqu [r15+OREC], ymm1
+    close_owners 2
     top_max_8 22
     sub r14, 2
     test ebx, ebx
@@ -4653,10 +4673,19 @@ fn sweep
     vmovdqa64 ymm0, ymm24
     vmovdqa64 ymm1, [r15+CXC]
     vpcompressq ymm0{k5}, ymm1
-    vmovdqu xmm1, [r15+OREC]
-    vpcompressd xmm1{k5}, xmm1
     vmovdqa64 [r15+CXC], ymm0
-    vmovdqu [r15+OREC], xmm1
+    xor eax, eax
+    test edi, edi
+    mov ecx, 2
+    cmovz eax, ecx
+    mov edx, 3
+    cmp edi, 2
+    mov ecx, 1
+    cmove edx, ecx
+    mov eax, [r15+rax*4+OREC]
+    mov edx, [r15+rdx*4+OREC]
+    mov [r15+OREC], eax
+    mov [r15+OREC+4], edx
     top_max_4 22
     sub r14, 2
     test ebx, ebx
@@ -5191,6 +5220,7 @@ fn sweep
     mov rbp, rax
     jmp .Lsw_outer
 .Lsw_done:
+    mov dword ptr [r15+H_CLEAN], 1
     pop rax
     ret
 endfn sweep
@@ -6781,8 +6811,10 @@ fn load_open_views
 endfn load_open_views
 
 .macro open_minimum flags
-    vpermilpd xmm6, [r15+r9], 1
-    vmovupd [r11], xmm6
+    mov rax, [r15+r9]
+    mov [r11+MX], rax
+    mov rax, [r15+r9+8]
+    mov [r11+MY], rax
     mov eax, r9d
     mov [r11+MVB], eax
     or eax, \flags
@@ -7208,9 +7240,7 @@ fn erase1
     squeeze1 TYC, zmm25
     squeeze1 N1C, zmm25
     squeeze1 N2C, zmm25
-    vmovdqu ymm1, [r15+OREC]
-    vpcompressd ymm1{k5}, ymm1
-    vmovdqu [r15+OREC], ymm1
+    close_owners 1
     dec r14
     ret
 1:
@@ -8122,6 +8152,7 @@ fn open_sweep
     mov rbp, 0x8000000000000000
     jmp .Los_outer
 .Los_done:
+    mov dword ptr [r15+H_CLEAN], 1
     pop rax
     ret
 .Los_lazy:
