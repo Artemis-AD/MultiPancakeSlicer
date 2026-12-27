@@ -41,8 +41,10 @@ private:
 		Paths64 paths_in;
     std::optional<size_t> lowest_path_idx{};
 		bool is_reversed = false;
+		bool is_prepared = false;
 		JoinType join_type;
 		EndType end_type;
+		void Prepare();
 		Group(const Paths64& _paths, JoinType _join_type, EndType _end_type);
 		Group(Paths64&& _paths, JoinType _join_type, EndType _end_type);
 	};
