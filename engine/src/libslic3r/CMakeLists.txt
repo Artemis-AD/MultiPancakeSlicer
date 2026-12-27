@@ -696,7 +696,6 @@ if (PANCAKE_MESH_FORMAT_PLUGIN)
     add_dependencies(libslic3r_core pancake_assimp)
 else ()
     target_sources(libslic3r_core PRIVATE ${mesh_codec_sources})
-    target_link_libraries(libslic3r_core PRIVATE assimp::assimp draco::draco)
 endif ()
 
 set(OCCT_LIBS
@@ -749,6 +748,9 @@ target_link_libraries(libslic3r_core
     PRIVATE
         libslic3r_cgal
     )
+if (NOT PANCAKE_MESH_FORMAT_PLUGIN)
+    target_link_libraries(libslic3r_core PRIVATE assimp::assimp draco::draco)
+endif ()
 target_link_libraries(libslic3r_fill PUBLIC libslic3r_core)
 target_link_libraries(libslic3r_nonplanar PUBLIC libslic3r_core)
 target_link_libraries(libslic3r PUBLIC libslic3r_core PRIVATE libslic3r_fill libslic3r_nonplanar)
