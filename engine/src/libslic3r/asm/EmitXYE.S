@@ -85,6 +85,7 @@ pancake_emit_xye:
     vpaddb ymm5,ymm5,[rip+.Ltemplate]
     kmovd eax,k2
     lea rsi,[rip+.Lxy]
+    lea r8,[rip+.Le]
     shr eax,4
     movzx ecx,ah
     movzx edx,al
@@ -92,7 +93,7 @@ pancake_emit_xye:
     shr ecx,1
     mov ecx,[rsi+rcx*4]
     shl ecx,9
-    or ecx,[rsi+rax*4+.Le-.Lxy]
+    or ecx,[r8+rax*4]
     or ecx,[rsi+rdx*4]
     or ecx,(3<<2)|(3<<11)|(3<<20)
     kmovd k2,ecx
