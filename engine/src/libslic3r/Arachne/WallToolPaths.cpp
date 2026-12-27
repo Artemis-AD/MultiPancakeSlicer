@@ -961,7 +961,7 @@ int lines_near_plain(const BlockRange &a, const BlockRange &b, const PackedWalls
             for (size_t p = i * block_size; p < (i + 1) * block_size; ++p)
                 for (size_t q = j * block_size; q < (j + 1) * block_size; ++q) {
                     const double dx = walls.x[p] - walls.x[q], dy = walls.y[p] - walls.y[q], limit = double(reach(walls.w[p], walls.w[q]));
-                    if (dx * dx + dy * dy <= limit * limit)
+                    if (limit >= 0. && dx * dx + dy * dy <= limit * limit)
                         return 1;
                 }
         }
@@ -1031,6 +1031,8 @@ WallToolPaths::ExtrusionLineSet WallToolPaths::getRegionOrder(const std::vector<
     coord_t           max_w = 0;
     for (const Wall &wall : walls)
         max_w = std::max(max_w, wall.max_w);
+    if (max_w == 0)
+        return order_requirements;
     const double max_reach = double(reach(max_w, max_w));
     for (size_t outer = 0, inner_begin = 0; outer < walls.size(); ++outer) {
         const Wall &a = walls[outer];
