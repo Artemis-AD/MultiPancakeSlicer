@@ -53,6 +53,7 @@
 #include "Line.hpp"
 #include "ObjectID.hpp"
 #include "Layer.hpp"
+#include "LayerWorkQueue.hpp"
 #include "LayerGaps.hpp"
 #include "VaseSlopes.hpp"
 #include "Polygon.hpp"
@@ -2733,7 +2734,7 @@ static void set_mass_locator(GCodeProcessor &processor, const Print &print)
             object_masses[o.first_instance + instance].assembly = assembly;
         bodies_total += int(count * object->instances().size());
         std::vector<std::optional<IslandLocator>> islands(layers.size());
-        tbb::parallel_for(size_t(0), layers.size(), [&layers, &islands](size_t i) {
+        LayerWorkQueue(layers).run([&layers, &islands](size_t i) {
             const LoadedLayer loaded(*layers[i], Layer::Slices);
             islands[i].emplace(layers[i]->lslices, scaled<coord_t>(1.));
             islands[i]->keep(layers[i]->lslices, false);
@@ -2765,7 +2766,7 @@ static void set_mass_locator(GCodeProcessor &processor, const Print &print)
                 o.crowded.back() = j != i && boxes[i].overlap(boxes[j]);
         }
         if (std::find(o.crowded.begin(), o.crowded.end(), true) != o.crowded.end())
-            tbb::parallel_for(size_t(0), o.islands.size(), [&o](size_t i) {
+            LayerWorkQueue(o.object->layers()).run([&o](size_t i) {
                 const Layer      &layer = *o.object->layers()[i];
                 const LoadedLayer loaded(layer, Layer::Slices);
                 o.islands[i].keep(layer.lslices, true);

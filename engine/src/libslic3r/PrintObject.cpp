@@ -24,6 +24,7 @@
 #include "Geometry.hpp"
 #include "I18N.hpp"
 #include "Layer.hpp"
+#include "LayerWorkQueue.hpp"
 #include "MeshBoolean.hpp"
 #include "Nonplanar/HeadEnvelope.hpp"
 #include "Nonplanar/RegionMask.hpp"
@@ -584,15 +585,10 @@ void PrintObject::make_perimeters()
     seal_floor_edges(*this);
 
     BOOST_LOG_TRIVIAL(debug) << "Generating perimeters in parallel - start";
-    tbb::parallel_for(
-        tbb::blocked_range<size_t>(0, m_layers.size()),
-        [this](const tbb::blocked_range<size_t>& range) {
-            for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
-                m_print->throw_if_canceled();
-                m_layers[layer_idx]->make_perimeters();
-            }
-        }
-    );
+    LayerWorkQueue(m_layers).run([this](size_t layer_idx) {
+        m_print->throw_if_canceled();
+        m_layers[layer_idx]->make_perimeters();
+    });
     Arachne::WallToolPaths::forget_repeated();
     m_print->throw_if_canceled();
     BOOST_LOG_TRIVIAL(debug) << "Generating perimeters in parallel - end";
@@ -825,15 +821,10 @@ void PrintObject::infill()
         m_print->set_status(35, L("Generating infill toolpath"));
 
         BOOST_LOG_TRIVIAL(debug) << "Filling layers in parallel - start";
-        tbb::parallel_for(
-            tbb::blocked_range<size_t>(0, m_layers.size()),
-            [this](const tbb::blocked_range<size_t>& range) {
-                for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
-                    m_print->throw_if_canceled();
-                    m_layers[layer_idx]->make_fills(&m_adaptive_fill_octrees, this->m_lightning_generator.get());
-                }
-            }
-        );
+        LayerWorkQueue(m_layers).run([this](size_t layer_idx) {
+            m_print->throw_if_canceled();
+            m_layers[layer_idx]->make_fills(&m_adaptive_fill_octrees, this->m_lightning_generator.get());
+        });
         Arachne::WallToolPaths::forget_repeated();
         m_print->throw_if_canceled();
         plan_z_rivets(*this);
@@ -1676,15 +1667,10 @@ void PrintObject::simplify_extrusion_path()
     if (this->set_started(posSimplifyPath)) {
         m_print->set_status(75, L("Optimizing toolpath"));
         BOOST_LOG_TRIVIAL(debug) << "Simplify extrusion path of object in parallel - start";
-        tbb::parallel_for(
-            tbb::blocked_range<size_t>(0, m_layers.size()),
-            [this](const tbb::blocked_range<size_t>& range) {
-                for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
-                    m_print->throw_if_canceled();
-                    change_layer(*m_layers[layer_idx], &Layer::simplify_wall_extrusion_path, false);
-                }
-            }
-        );
+        LayerWorkQueue(m_layers).run([this](size_t layer_idx) {
+            m_print->throw_if_canceled();
+            change_layer(*m_layers[layer_idx], &Layer::simplify_wall_extrusion_path, false);
+        });
         m_print->throw_if_canceled();
         BOOST_LOG_TRIVIAL(debug) << "Simplify wall extrusion path of object in parallel - end";
         this->set_done(posSimplifyPath);
@@ -1693,15 +1679,10 @@ void PrintObject::simplify_extrusion_path()
     if (this->set_started(posSimplifyInfill)) {
         m_print->set_status(75, L("Optimizing toolpath"));
         BOOST_LOG_TRIVIAL(debug) << "Simplify infill extrusion path of object in parallel - start";
-        tbb::parallel_for(
-            tbb::blocked_range<size_t>(0, m_layers.size()),
-            [this, packs_layers = m_print->packs_layers()](const tbb::blocked_range<size_t>& range) {
-                for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++layer_idx) {
-                    m_print->throw_if_canceled();
-                    change_layer(*m_layers[layer_idx], &Layer::simplify_infill_extrusion_path, packs_layers);
-                }
-            }
-        );
+        LayerWorkQueue(m_layers).run([this, packs_layers = m_print->packs_layers()](size_t layer_idx) {
+            m_print->throw_if_canceled();
+            change_layer(*m_layers[layer_idx], &Layer::simplify_infill_extrusion_path, packs_layers);
+        });
         m_print->throw_if_canceled();
         BOOST_LOG_TRIVIAL(debug) << "Simplify infill extrusion path of object in parallel - end";
         this->set_done(posSimplifyInfill);
@@ -2702,6 +2683,8 @@ void PrintObject::detect_surfaces_type()
 
     for (Layer *l : m_layers) l->wave_overhang_shadow_polygons.clear();
 
+    const LayerWorkQueue schedule(m_layers);
+    const size_t detect_layers = spiral_mode && num_layers > 1 ? num_layers - 1 : num_layers;
     for (size_t region_id = 0; region_id < this->num_printing_regions(); ++ region_id) {
         BOOST_LOG_TRIVIAL(debug) << "Detecting solid surfaces for region " << region_id << " in parallel - start";
 #ifdef SLIC3R_DEBUG_SLICE_PROCESSING
@@ -2712,12 +2695,8 @@ void PrintObject::detect_surfaces_type()
         if (interface_shells)
             surfaces_new.assign(num_layers, Surfaces());
 
-        tbb::parallel_for(
-            tbb::blocked_range<size_t>(0,
-            	spiral_mode ?
-            		((num_layers > 1) ? num_layers - 1 : num_layers) :
-            		m_layers.size()),
-            [this, region_id, interface_shells, &surfaces_new](const tbb::blocked_range<size_t>& range) {
+        schedule.run_workers(
+            [this, region_id, interface_shells, detect_layers, &surfaces_new](const auto &take) {
                 bool bottom_is_fully_supported = this->has_support() && m_config.support_top_z_distance.value == 0 && is_auto(m_config.support_type.value);
                 if (m_config.support_type.value == stNormalAuto)
                     bottom_is_fully_supported &= !m_config.bridge_no_support.value;
@@ -2726,7 +2705,10 @@ void PrintObject::detect_surfaces_type()
                 }
                 SurfaceType surface_type_bottom_other = bottom_is_fully_supported ? stBottom : stBottomBridge;
                 const bool  only_flat_is_held = bottom_is_fully_supported && flat_interface(*this) == FlatInterface::Fill;
-                for (size_t idx_layer = range.begin(); idx_layer < range.end(); ++ idx_layer) {
+                size_t idx_layer;
+                while (take(idx_layer)) {
+                    if (idx_layer >= detect_layers)
+                        continue;
                     m_print->throw_if_canceled();
                     Layer       *layer  = m_layers[idx_layer];
                     LayerRegion *layerm = layer->m_regions[region_id];
@@ -3057,18 +3039,14 @@ void PrintObject::detect_surfaces_type()
         }
 
         BOOST_LOG_TRIVIAL(debug) << "Detecting solid surfaces for region " << region_id << " - clipping in parallel - start";
-        tbb::parallel_for(
-            tbb::blocked_range<size_t>(0, m_layers.size()),
-            [this, region_id](const tbb::blocked_range<size_t>& range) {
-                for (size_t idx_layer = range.begin(); idx_layer < range.end(); ++ idx_layer) {
-                    m_print->throw_if_canceled();
-                    LayerRegion *layerm = m_layers[idx_layer]->m_regions[region_id];
-                    layerm->slices_to_fill_surfaces_clipped();
+        schedule.run([this, region_id](size_t idx_layer) {
+            m_print->throw_if_canceled();
+            LayerRegion *layerm = m_layers[idx_layer]->m_regions[region_id];
+            layerm->slices_to_fill_surfaces_clipped();
 #ifdef SLIC3R_DEBUG_SLICE_PROCESSING
-                    layerm->export_region_fill_surfaces_to_svg_debug("1_detect_surfaces_type-final");
+            layerm->export_region_fill_surfaces_to_svg_debug("1_detect_surfaces_type-final");
 #endif
-                }
-            });
+        });
         m_print->throw_if_canceled();
         BOOST_LOG_TRIVIAL(debug) << "Detecting solid surfaces for region " << region_id << " - clipping in parallel - end";
     }
@@ -3811,19 +3789,15 @@ void PrintObject::process_external_surfaces()
 	    BOOST_LOG_TRIVIAL(debug) << "Collecting surfaces covered with extrusions in parallel - end";
 	}
 
-	for (size_t region_id = 0; region_id < this->num_printing_regions(); ++region_id) {
+    const LayerWorkQueue schedule(m_layers);
+    for (size_t region_id = 0; region_id < this->num_printing_regions(); ++region_id) {
         BOOST_LOG_TRIVIAL(debug) << "Processing external surfaces for region " << region_id << " in parallel - start";
-        tbb::parallel_for(
-            tbb::blocked_range<size_t>(0, m_layers.size()),
-            [this, &surfaces_covered, region_id](const tbb::blocked_range<size_t>& range) {
-                for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
-                    m_print->throw_if_canceled();
-                    m_layers[layer_idx]->get_region(int(region_id))->process_external_surfaces(
-                    	(layer_idx == 0) ? nullptr : m_layers[layer_idx - 1],
-                    	(layer_idx == 0 || surfaces_covered.empty() || surfaces_covered[layer_idx - 1].empty()) ? nullptr : &surfaces_covered[layer_idx - 1]);
-                }
-            }
-        );
+        schedule.run([this, &surfaces_covered, region_id](size_t layer_idx) {
+            m_print->throw_if_canceled();
+            m_layers[layer_idx]->get_region(int(region_id))->process_external_surfaces(
+                (layer_idx == 0) ? nullptr : m_layers[layer_idx - 1],
+                (layer_idx == 0 || surfaces_covered.empty() || surfaces_covered[layer_idx - 1].empty()) ? nullptr : &surfaces_covered[layer_idx - 1]);
+        });
         m_print->throw_if_canceled();
         BOOST_LOG_TRIVIAL(debug) << "Processing external surfaces for region " << region_id << " in parallel - end";
     }
@@ -3843,6 +3817,7 @@ void PrintObject::discover_vertical_shells()
     };
     bool     spiral_mode      = this->print()->config().spiral_mode.value;
     size_t   num_layers       = spiral_mode ? std::min(size_t(this->printing_region(0).config().bottom_shell_layers), m_layers.size()) : m_layers.size();
+    const LayerWorkQueue schedule(m_layers, num_layers);
     std::vector<DiscoverVerticalShellsCacheEntry> cache_top_botom_regions(num_layers, DiscoverVerticalShellsCacheEntry());
     bool top_bottom_surfaces_all_regions = this->num_printing_regions() > 1 && ! m_config.interface_shells.value;
     static constexpr const float top_bottom_expansion_coeff = 0.05f;
@@ -3858,13 +3833,12 @@ void PrintObject::discover_vertical_shells()
         if (! has_extra_layers)
             return;
         BOOST_LOG_TRIVIAL(debug) << "Discovering vertical shells in parallel - start : cache top / bottom";
-        size_t grain_size = std::max(num_layers / 16, size_t(1));
-        tbb::parallel_for(
-            tbb::blocked_range<size_t>(0, num_layers, grain_size),
-            [this, &cache_top_botom_regions](const tbb::blocked_range<size_t>& range) {
+        schedule.run_workers(
+            [this, &cache_top_botom_regions](const auto &take) {
                 const std::initializer_list<SurfaceType> surfaces_bottom { stBottom, stBottomBridge };
                 const size_t num_regions = this->num_printing_regions();
-                for (size_t idx_layer = range.begin(); idx_layer < range.end(); ++ idx_layer) {
+                size_t idx_layer;
+                while (take(idx_layer)) {
                     m_print->throw_if_canceled();
                     const Layer                      &layer = *m_layers[idx_layer];
                     DiscoverVerticalShellsCacheEntry &cache = cache_top_botom_regions[idx_layer];
@@ -3924,15 +3898,13 @@ void PrintObject::discover_vertical_shells()
         if (region.config().ensure_vertical_shell_thickness.value != evstAll )
             continue;
 
-        size_t grain_size = std::max(num_layers / 16, size_t(1));
-
         if (! top_bottom_surfaces_all_regions) {
             BOOST_LOG_TRIVIAL(debug) << "Discovering vertical shells for region " << region_id << " in parallel - start : cache top / bottom";
-            tbb::parallel_for(
-                tbb::blocked_range<size_t>(0, num_layers, grain_size),
-                [this, region_id, &cache_top_botom_regions](const tbb::blocked_range<size_t>& range) {
+            schedule.run_workers(
+                [this, region_id, &cache_top_botom_regions](const auto &take) {
                     const std::initializer_list<SurfaceType> surfaces_bottom { stBottom, stBottomBridge };
-                    for (size_t idx_layer = range.begin(); idx_layer < range.end(); ++ idx_layer) {
+                    size_t idx_layer;
+                    while (take(idx_layer)) {
                         m_print->throw_if_canceled();
                         Layer       &layer                = *m_layers[idx_layer];
                         LayerRegion &layerm               = *layer.m_regions[region_id];
@@ -3957,12 +3929,10 @@ void PrintObject::discover_vertical_shells()
         }
 
         BOOST_LOG_TRIVIAL(debug) << "Discovering vertical shells for region " << region_id << " in parallel - start : ensure vertical wall thickness";
-        grain_size = 1;
-        tbb::parallel_for(
-            tbb::blocked_range<size_t>(0, num_layers, grain_size),
-            [this, region_id, &cache_top_botom_regions]
-            (const tbb::blocked_range<size_t>& range) {
-                for (size_t idx_layer = range.begin(); idx_layer < range.end(); ++ idx_layer) {
+        schedule.run_workers(
+            [this, region_id, &cache_top_botom_regions](const auto &take) {
+                size_t idx_layer;
+                while (take(idx_layer)) {
                     m_print->throw_if_canceled();
 #ifdef SLIC3R_DEBUG_SLICE_PROCESSING
         			static size_t debug_idx = 0;
@@ -4280,10 +4250,12 @@ void PrintObject::bridge_over_infill()
         }
     }
 
+    const LayerWorkQueue schedule(m_layers);
     {
         tbb::concurrent_vector<CandidateSurface> candidate_surfaces;
-        tbb::parallel_for(tbb::blocked_range<size_t>(0, this->layers().size()), [po = static_cast<const PrintObject *>(this), &candidate_surfaces](tbb::blocked_range<size_t> r) {
-            for (size_t lidx = r.begin(); lidx < r.end(); lidx++) {
+        schedule.run_workers([po = static_cast<const PrintObject *>(this), &candidate_surfaces](const auto &take) {
+            size_t lidx;
+            while (take(lidx)) {
                 const Layer *layer = po->get_layer(lidx);
                 if (layer->lower_layer == nullptr) {
                     continue;
@@ -5070,8 +5042,9 @@ void PrintObject::bridge_over_infill()
 
     BOOST_LOG_TRIVIAL(info) << "Bridge over infill - Directions and expanded surfaces computed" << log_memory_info();
 
-    tbb::parallel_for(tbb::blocked_range<size_t>(0, this->layers().size()), [po = this, &surfaces_by_layer](tbb::blocked_range<size_t> r) {
-        for (size_t lidx = r.begin(); lidx < r.end(); lidx++) {
+    schedule.run_workers([po = this, &surfaces_by_layer](const auto &take) {
+        size_t lidx;
+        while (take(lidx)) {
             if (surfaces_by_layer.find(lidx) == surfaces_by_layer.end() && surfaces_by_layer.find(lidx + 1) == surfaces_by_layer.end())
                 continue;
             Layer *layer = po->get_layer(lidx);
