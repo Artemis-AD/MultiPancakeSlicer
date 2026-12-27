@@ -609,6 +609,34 @@ add_library(libslic3r_fill STATIC ${fill_sources})
 add_library(libslic3r_nonplanar STATIC ${nonplanar_core_sources})
 add_library(libslic3r STATIC ${libslic3r_sources})
 set(libslic3r_modules libslic3r_core libslic3r_fill libslic3r_nonplanar libslic3r)
+if (SLIC3R_UNITY_BUILD)
+    set_target_properties(${libslic3r_modules} PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 8)
+    set_source_files_properties(
+        AABBMesh.cpp AppConfig.cpp Arachne/SkeletalTrapezoidation.cpp ClipperUtils.cpp ClipperZUtils.cpp
+        Config.cpp Emboss.cpp Feature/FuzzySkin/FuzzySkin.cpp FilamentGroup.cpp Format/AssimpImport.cpp
+        Format/objparser.cpp Geometry.cpp Geometry/VoronoiOffset.cpp Geometry/VoronoiUtilsCgal.cpp IMEXHelpers.cpp MinAreaBoundingBox.cpp
+        miniz_extension.cpp MultiPoint.cpp PerimeterGenerator.cpp PlaceholderParser.cpp Polygon.cpp
+        Preset.cpp PresetBundle.cpp PrintConfig.cpp ShortestPath.cpp SLA/IndexedMesh.cpp
+        TriangleMesh.cpp TriangleMeshSlicer.cpp TriangleSelector.cpp utils.cpp WaveOverhangs/WaveOverhangs.cpp
+        Fill/FillAdaptive.cpp Fill/FillBase.cpp Fill/FillRectilinear.cpp Fill/FillTpmsAdaptive.cpp
+        Arrange.cpp ArrangeGrid.cpp Brim.cpp calib.cpp CutUtils.cpp Fill/Fill.cpp
+        Format/3mf.cpp Format/AMF.cpp Format/bbs_3mf.cpp Format/DRC.cpp Format/OBJ.cpp Format/STEP.cpp Format/STL.cpp
+        GCode.cpp GCode/AvoidCrossingPerimeters.cpp GCode/ClearanceRepair.cpp GCode/ClearanceVerifier.cpp
+        GCode/ConformalEmit.cpp GCode/CoolingBuffer.cpp GCode/GCodeProcessor.cpp GCode/MoveArchive.cpp
+        GCode/SeamPlacer.cpp GCode/ThreadSeams.cpp GCode/ToolOrdering.cpp GCode/WipeTower.cpp GCode/WipeTower2.cpp
+        GCodeWriter.cpp FlexSolver.cpp LayerRegion.cpp SharedWalls.cpp Model.cpp MultiMaterialSegmentation.cpp Orient.cpp
+        Print.cpp PrintApply.cpp PrintObject.cpp PrintObjectSlice.cpp Support/SupportCommon.cpp
+        Support/SupportMaterial.cpp Support/TreeModelVolumes.cpp Support/TreeSupport.cpp Support/TreeSupport3D.cpp
+        Nonplanar/FieldOrder.cpp Nonplanar/LayerFieldOpt.cpp Nonplanar/NpField.cpp Nonplanar/AutoMode.cpp
+        Nonplanar/Calibration.cpp Nonplanar/ConformalBottom.cpp Nonplanar/ConformalVolume.cpp
+        Nonplanar/RotarySkin.cpp Nonplanar/StrengthRoads.cpp
+        Nonplanar/ConformalLayers.cpp Nonplanar/ConformalShells.cpp Nonplanar/CurvedOverhang.cpp
+        Nonplanar/CurvedTopsSchedule.cpp Nonplanar/DeformSlice.cpp Nonplanar/LayerSources.cpp
+        Nonplanar/Multiplanar.cpp Nonplanar/MultiplanarConfirm.cpp Nonplanar/NativePrint.cpp
+        Nonplanar/OrientationField.cpp Nonplanar/PatchTools.cpp Nonplanar/ShellPaths.cpp Nonplanar/StressField.cpp
+        ${nonplanar_research_sources} ${nonplanar_research_core_sources} MacUtils.mm Format/ModelIO.mm
+        PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+endif ()
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${core_sources} ${fill_sources} ${nonplanar_core_sources}
     ${libslic3r_sources})
 
@@ -796,12 +824,13 @@ if (WIN32)
     target_compile_definitions(libslic3r_core PUBLIC "WIN32_LEAN_AND_MEAN=" "NOMINMAX")
 endif ()
 
+set_source_files_properties(ClipperZUtils.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 foreach (_module IN LISTS libslic3r_modules)
     target_link_libraries(${_module} PRIVATE libslic3r_deps)
     encoding_check(${_module})
     if (SLIC3R_PCH AND NOT SLIC3R_SYNTAXONLY)
         if (_module STREQUAL "libslic3r_core")
-            target_precompile_headers(${_module} PRIVATE pchheader.hpp)
+            target_precompile_headers(${_module} PRIVATE pchheader.hpp <clipper2/clipper.h> Point.hpp Polygon.hpp PrintConfig.hpp)
         else ()
             target_precompile_headers(${_module} REUSE_FROM libslic3r_core)
         endif ()
