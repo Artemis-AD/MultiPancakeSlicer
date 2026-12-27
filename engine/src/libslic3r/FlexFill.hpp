@@ -48,4 +48,4 @@ struct FlexPreview
 
 FlexPreview preview_flex_infill(const ModelObject &object, const DynamicPrintConfig &config, std::string &why);
 
-} // namespace Slic3r
+}

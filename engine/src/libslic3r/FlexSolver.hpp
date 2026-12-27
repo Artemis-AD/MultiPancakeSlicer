@@ -40,4 +40,4 @@ float stress_above(const FlexGrid &grid, const std::vector<float> &stress, const
 
 std::vector<FlexVec> flex_warp(const FlexGrid &grid, const std::vector<float> &turns, const std::function<void()> &throw_if_canceled);
 
-} // namespace Slic3r
+}

@@ -336,7 +336,7 @@ template<class R, class P> Polylines contours(int w, int h, const R &read, const
     return out;
 }
 
-} // namespace
+}
 
 bool flex_infill(const PrintRegionConfig &config)
 {
@@ -544,4 +544,4 @@ FlexPreview preview_flex_infill(const ModelObject &object, const DynamicPrintCon
     return out;
 }
 
-} // namespace Slic3r
+}

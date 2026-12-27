@@ -637,7 +637,7 @@ std::vector<std::vector<size_t>> bodies_of(const FlexGrid &grid, std::vector<int
     return out;
 }
 
-} // namespace
+}
 
 float stress_above(const FlexGrid &grid, const std::vector<float> &stress, const std::vector<size_t> &cells, double share)
 {
@@ -739,4 +739,4 @@ std::vector<FlexVec> flex_warp(const FlexGrid &grid, const std::vector<float> &t
     return out;
 }
 
-} // namespace Slic3r
+}
