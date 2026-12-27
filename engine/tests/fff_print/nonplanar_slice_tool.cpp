@@ -914,6 +914,21 @@ struct WallFragmentation
             near_end_mm += std::min(m_run_mm, 2.), ++runs;
         m_in_run = false, m_run_mm = 0.;
     }
+    void add_runs(const std::vector<double> &lengths, const std::vector<uint32_t> &ends, const Vec3d &tip)
+    {
+        size_t i = 0;
+        for (size_t run = 0; run <= ends.size(); ++run) {
+            const size_t end = run < ends.size() ? ends[run] : lengths.size();
+            m_in_run |= i < end;
+            double wall = wall_mm, length = m_run_mm;
+            for (; i < end; ++i)
+                wall += lengths[i], length += lengths[i];
+            wall_mm = wall, m_run_mm = length;
+            if (run < ends.size())
+                this->finish();
+        }
+        m_tip = m_last = tip;
+    }
 
 private:
     double m_run_mm = 0.;
@@ -949,6 +964,19 @@ struct VerticalSpeed
         }
         m_samples.clear();
     }
+    void start(const Vec3d &tip)
+    {
+        commanded = actual = 0., actual_line = 0, m_tip = tip, m_first = false;
+        m_samples.clear();
+    }
+    void add_later(const VerticalSpeed &later)
+    {
+        commanded = std::max(commanded, later.commanded);
+        if (later.actual > actual)
+            actual = later.actual, actual_line = later.actual_line;
+        m_tip     = later.m_tip;
+        m_samples = later.m_samples;
+    }
 
 private:
     Vec3d                                       m_tip = Vec3d::Zero();
@@ -958,36 +986,65 @@ private:
 
 struct MoveTimes
 {
+    struct Group
+    {
+        uint8_t role;
+        uint8_t kind;
+        bool    extrude;
+        bool    curved;
+
+        bool operator==(const Group &rhs) const { return role == rhs.role && kind == rhs.kind && extrude == rhs.extrude && curved == rhs.curved; }
+    };
+    struct Run
+    {
+        Group    group;
+        uint32_t end;
+    };
+
     double                        curved_extrude = 0., curved_other = 0.;
     std::map<std::string, double> curved_kinds, roles, features;
 
-    void add(const ScannedMove &scanned)
+    static Group group(const GCodeProcessorResult::MoveVertex &m, const Vec3f &d, bool curved)
+    {
+        const bool extrude = m.type == EMoveType::Extrude, xy = std::abs(d.x()) + std::abs(d.y()) > 1e-4f, z = std::abs(d.z()) > 1e-4f;
+        const int  kind    = m.type == EMoveType::Retract || m.type == EMoveType::Unretract ? 0 : xy && z ? 1 : xy ? 2 : z ? 3 : 4;
+        return { uint8_t(extrude ? m.extrusion_role : erNone), uint8_t(extrude ? 0 : kind), extrude, curved };
+    }
+    void add(const GCodeProcessorResult::MoveVertex &m, bool curved)
+    {
+        const float t = m.time[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
+        this->add(group(m, m_first ? Vec3f(Vec3f::Zero()) : Vec3f(m.position - m_last), curved), &t, 1);
+        this->follow(m.position);
+    }
+    void add(const Group &group, const float *times, size_t count)
     {
         static constexpr std::array<const char *, 5> kinds = { "retract", "xyz", "xy", "z", "other" };
-        const auto  &m       = scanned.move;
-        const Vec3f  d       = m_first ? Vec3f(Vec3f::Zero()) : Vec3f(m.position - m_last);
-        const double t       = m.time[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
-        const bool   extrude = m.type == EMoveType::Extrude, xy = std::abs(d.x()) + std::abs(d.y()) > 1e-4f, z = std::abs(d.z()) > 1e-4f;
-        const size_t kind    = m.type == EMoveType::Retract || m.type == EMoveType::Unretract ? 0 : xy && z ? 1 : xy ? 2 : z ? 3 : 4;
-        const size_t role    = size_t(uint8_t(m.extrusion_role));
-        if (scanned.curved && extrude)
-            curved_extrude += t;
-        else if (scanned.curved) {
-            curved_other += t;
-            curved_kinds[kinds[kind]] += t;
+        const auto add_all = [times, count](double &total) {
+            double sum = total;
+            for (size_t i = 0; i < count; ++i)
+                sum += times[i];
+            total = sum;
+        };
+        const ExtrusionRole role = ExtrusionRole(group.role);
+        if (group.curved && group.extrude)
+            add_all(curved_extrude);
+        else if (group.curved) {
+            add_all(curved_other);
+            add_all(curved_kinds[kinds[group.kind]]);
         }
-        double *&role_slot = m_role_slots[extrude ? 1 + role : 0];
+        double *&role_slot = m_role_slots[group.extrude ? 1 + group.role : 0];
         if (role_slot == nullptr)
-            role_slot = &roles[extrude ? ExtrusionEntity::role_to_string(m.extrusion_role) : std::string("Travel and other")];
-        *role_slot += t;
-        double *&feature_slot = m_feature_slots[scanned.curved][extrude ? kinds.size() + role : kind];
+            role_slot = &roles[group.extrude ? ExtrusionEntity::role_to_string(role) : std::string("Travel and other")];
+        double *&feature_slot = m_feature_slots[group.curved][group.extrude ? kinds.size() + group.role : group.kind];
         if (feature_slot == nullptr)
-            feature_slot = &features[(scanned.curved ? "np " : "planar ") + (extrude ? ExtrusionEntity::role_to_string(m.extrusion_role) :
-                                                                              kind == 0 || kind == 4 ? std::string(kinds[kind]) : std::string("move ") + kinds[kind])];
-        *feature_slot += t;
-        m_last  = m.position;
-        m_first = false;
+            feature_slot = &features[(group.curved ? "np " : "planar ") + (group.extrude ? ExtrusionEntity::role_to_string(role) :
+                                                                            group.kind == 0 || group.kind == 4 ? std::string(kinds[group.kind]) : std::string("move ") + kinds[group.kind])];
+        double role_time = *role_slot, feature_time = *feature_slot;
+        for (size_t i = 0; i < count; ++i)
+            role_time += times[i], feature_time += times[i];
+        *role_slot = role_time, *feature_slot = feature_time;
     }
+    void follow(const Vec3f &position) { m_last = position, m_first = false; }
 
 private:
     Vec3f                                    m_last = Vec3f::Zero();
@@ -1008,6 +1065,13 @@ struct TravelTotals
         if (scanned.move.type == EMoveType::Travel && !m_first) travel_mm += (scanned.tip - from).norm();
         m_first = false;
     }
+    void add_later(size_t later_retractions, const std::vector<double> &lengths, const Vec3d &tip)
+    {
+        retractions += later_retractions;
+        for (const double length : lengths)
+            travel_mm += length;
+        m_tip = tip, m_first = false;
+    }
 
 private:
     Vec3d m_tip = Vec3d::Zero();
@@ -1025,10 +1089,12 @@ struct MoveStats
     {
         constexpr size_t block_size = MoveReader::block_size;
         const size_t     total = result.moves.size();
+        if (total == 0)
+            return;
         std::vector<Scan> scans;
         scans.reserve(blocks_at_once);
         for (size_t k = 0; k < blocks_at_once; ++k)
-            scans.push_back({ MoveReader(result), {} });
+            scans.emplace_back(result);
         size_t next = 0;
         tbb::parallel_pipeline(blocks_at_once,
             tbb::make_filter<void, size_t>(tbb::filter_mode::serial_in_order, [&](tbb::flow_control &control) -> size_t {
@@ -1038,21 +1104,33 @@ struct MoveStats
             }) &
             tbb::make_filter<size_t, Scan *>(tbb::filter_mode::parallel, [&](size_t block) {
                 Scan &scan = scans[block % blocks_at_once];
-                scan.block.clear();
-                scan.block.reserve(block_size);
-                const ScannedMove *before = nullptr;
-                for (size_t i = block * block_size; i < std::min((block + 1) * block_size, total); ++i) {
-                    const auto  &m    = scan.moves[i];
-                    ScannedMove &move = scan.block.emplace_back(ScannedMove{ m, result.state(m).nonplanar_patch_shell != 0xFF, emitted_tip(scan.moves, i, rotary), -1. });
-                    if (m.internal_only && i != 0)
-                        continue;
-                    if (before != nullptr && m.type == EMoveType::Extrude)
-                        move.step = (move.tip - before->tip).norm();
-                    before = &move;
-                }
+                scan.read(result, block * block_size, std::min((block + 1) * block_size, total), rotary);
                 return &scan;
             }) &
-            total_up(walls) & total_up(vz) & total_up(times) & total_up(travel) &
+            tbb::make_filter<Scan *, Scan *>(tbb::filter_mode::serial_in_order, [this](Scan *scan) {
+                for (const ScannedMove &move : scan->head) {
+                    walls.add(move);
+                    vz.add(move);
+                }
+                if (scan->head_ends) {
+                    walls.add_runs(scan->walls, scan->wall_ends, scan->wall_tip);
+                    vz.add_later(scan->vz);
+                }
+                return scan;
+            }) &
+            tbb::make_filter<Scan *, Scan *>(tbb::filter_mode::serial_in_order, [this](Scan *scan) {
+                const ScannedMove &first = scan->head.front();
+                times.add(first.move, first.curved);
+                size_t begin = 0;
+                for (const MoveTimes::Run &run : scan->runs) {
+                    times.add(run.group, scan->times.data() + begin, run.end - begin);
+                    begin = run.end;
+                }
+                times.follow(scan->last_position);
+                travel.add(first);
+                travel.add_later(scan->retractions, scan->travels, scan->last_tip);
+                return scan;
+            }) &
             tbb::make_filter<Scan *, void>(tbb::filter_mode::serial_in_order, [](Scan *) {}));
         walls.finish();
     }
@@ -1060,17 +1138,75 @@ struct MoveStats
 private:
     struct Scan
     {
-        MoveReader               moves;
-        std::vector<ScannedMove> block;
+        MoveReader                  moves;
+        std::vector<ScannedMove>    head;
+        bool                        head_ends{ false };
+        std::vector<double>         walls;
+        std::vector<uint32_t>       wall_ends;
+        Vec3d                       wall_tip;
+        VerticalSpeed               vz;
+        std::vector<float>          times;
+        std::vector<MoveTimes::Run> runs;
+        Vec3f                       last_position;
+        size_t                      retractions{ 0 };
+        std::vector<double>         travels;
+        Vec3d                       last_tip;
+
+        explicit Scan(const GCodeProcessorResult &result) : moves(result) {}
+
+        void read(const GCodeProcessorResult &result, size_t begin, size_t end, bool rotary)
+        {
+            head.clear();
+            walls.clear();
+            wall_ends.clear();
+            times.clear();
+            runs.clear();
+            travels.clear();
+            head_ends   = false;
+            retractions = 0;
+            unsigned int curved_state = unsigned(-1);
+            bool         curved       = false;
+            for (size_t i = begin; i < end; ++i) {
+                const auto &m   = moves[i];
+                const Vec3d tip = emitted_tip(moves, i, rotary);
+                if (m.state != curved_state) {
+                    curved_state = m.state;
+                    curved       = result.state(m).nonplanar_patch_shell != 0xFF;
+                }
+                const bool external = !m.internal_only || i == 0;
+                if (!head_ends) {
+                    head.push_back({ m, curved, tip, -1. });
+                    if (external) {
+                        head_ends = true;
+                        wall_tip  = tip;
+                        vz.start(tip);
+                    }
+                } else {
+                    vz.add({ m, curved, tip, -1. });
+                    if (external) {
+                        if (m.type == EMoveType::Extrude && m.delta_extruder > 0.f && is_perimeter(m.extrusion_role))
+                            walls.emplace_back((tip - wall_tip).norm());
+                        else if (wall_ends.empty() || wall_ends.back() < walls.size())
+                            wall_ends.emplace_back(uint32_t(walls.size()));
+                        wall_tip = tip;
+                    }
+                }
+                if (i > begin) {
+                    const MoveTimes::Group group = MoveTimes::group(m, m.position - last_position, curved);
+                    if (runs.empty() || !(runs.back().group == group))
+                        runs.push_back({ group, uint32_t(times.size()) });
+                    times.emplace_back(m.time[size_t(PrintEstimatedStatistics::ETimeMode::Normal)]);
+                    runs.back().end = uint32_t(times.size());
+                    if (m.type == EMoveType::Retract)
+                        ++retractions;
+                    else if (m.type == EMoveType::Travel)
+                        travels.emplace_back((tip - last_tip).norm());
+                }
+                last_position = m.position;
+                last_tip      = tip;
+            }
+        }
     };
-    template<class Totals> static tbb::filter<Scan *, Scan *> total_up(Totals &totals)
-    {
-        return tbb::make_filter<Scan *, Scan *>(tbb::filter_mode::serial_in_order, [&totals](Scan *scan) {
-            for (const ScannedMove &move : scan->block)
-                totals.add(move);
-            return scan;
-        });
-    }
 };
 
 indexed_triangle_set plate_mesh(const Model &model)
@@ -4258,7 +4394,7 @@ int main(int argc, char **argv)
             }
 
         const bool                rotary_layout = print.config().nonplanar_kinematics.value != RotaryLayout::None;
-        const MoveStats           stats(result, rotary_layout, args.low_memory ? 2 : 12);
+        const MoveStats           stats(result, rotary_layout, args.low_memory ? 2 : std::clamp<size_t>(tbb::this_task_arena::max_concurrency(), 12, 24));
         const WallFragmentation  &frag = stats.walls;
         const double              np_extrude = stats.times.curved_extrude, np_other = stats.times.curved_other;
         const std::map<std::string, double> &np_kind = stats.times.curved_kinds, &role_time = stats.times.roles, &feature_time = stats.times.features;
