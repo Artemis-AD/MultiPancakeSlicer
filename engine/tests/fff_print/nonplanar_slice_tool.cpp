@@ -89,6 +89,7 @@
 #include <boost/filesystem/operations.hpp>
 #include <boost/filesystem/path.hpp>
 #include <boost/iostreams/device/mapped_file.hpp>
+#include <boost/log/core.hpp>
 #include <boost/nowide/fstream.hpp>
 #include <boost/nowide/args.hpp>
 #include <boost/nowide/filesystem.hpp>
@@ -220,6 +221,7 @@ struct Args
     bool        progress = false;
     bool        moves_extended = false;
     bool        low_memory = false;
+    bool        clean_exit = false;
     bool        allow_mixed_temperatures = false;
     int         calib_fit = -1;
     int         plate_index = 0;
@@ -324,7 +326,7 @@ Model read_input(const std::string &file)
                  "       [--atom TOOLPATH] [--verify] [--explain] [--auto-orient | --orient-only | --orient-scores] [--floating] [--save-3mf PROJECT.3mf]\n"
                  "       [--plate-index N] [--layer-profile adaptive:QUALITY | ramp:H_BOTTOM:H_TOP | range:DEPTH:H | file:PATH] [--calib-head ID]\n"
                  "       -o OUT.gcode (MODEL | PROJECT.3mf | --plate PLATE.json | --project SPEC.json | --calib TEST)\n"
-                 "       [--moves-out FILE [--moves-extended]] [--progress] [--low-memory] [--calib-params key=value,...]\n"
+                 "       [--moves-out FILE [--moves-extended]] [--progress] [--low-memory] [--clean-exit] [--calib-params key=value,...]\n"
                  "       [--stage-cache DIR [--stage-cache-max-mb N]]\n"
                  "       [--research NAME=VALUE]...   (a research switch, Nonplanar/Research.hpp; the engine reads no environment)\n"
                  "       (plate JSON objects take \"plate\": N; a plate JSON of several plates slices with --plate-index N)\n"
@@ -580,6 +582,7 @@ Args parse_args(int argc, char **argv)
         else if (arg == "--moves-out") a.moves_out = next();
         else if (arg == "--moves-extended") a.moves_extended = true;
         else if (arg == "--low-memory") a.low_memory = true;
+        else if (arg == "--clean-exit") a.clean_exit = true;
         else if (arg == "--dump-options") a.dump_options = next();
         else if (arg == "--flatten-catalog") a.flatten_catalog = next();
         else if (arg == "--fold-candidates") a.fold_candidates = next();
@@ -3910,6 +3913,16 @@ struct CodedWarnings
     }
 };
 
+[[noreturn]] static void exit_now()
+{
+    boost::log::core::get()->flush();
+    std::cout.flush();
+    std::cerr.flush();
+    std::clog.flush();
+    std::fflush(nullptr);
+    std::_Exit(0);
+}
+
 int main(int argc, char **argv)
 {
 #ifdef _WIN32
@@ -3963,6 +3976,12 @@ int main(int argc, char **argv)
         const fs::path datadir = args.datadir.empty() ? fs::temp_directory_path() / fs::unique_path("np_slice_%%%%%%%%") :
                                                         fs::path(args.datadir);
         fs::create_directories(datadir);
+        const auto remove_own_datadir = [&args, &datadir] {
+            boost::system::error_code ec;
+            if (args.datadir.empty())
+                fs::remove_all(datadir, ec);
+        };
+        ScopeGuard datadir_guard(remove_own_datadir);
         set_data_dir(datadir.string());
         set_temporary_dir(datadir.string());
         std::future<void> heads = std::async(std::launch::async, []() { Nonplanar::HeadLibrary::instance().reload(); });
@@ -4075,6 +4094,15 @@ int main(int argc, char **argv)
         std::unique_ptr<PlateData> source_plate;
         std::vector<SourcePlate> source_plates;
         std::optional<Model> full_model;
+        const auto remove_backups = [&model, &full_model] {
+            try {
+                model.remove_backup_path_if_exist();
+                if (full_model)
+                    full_model->remove_backup_path_if_exist();
+            } catch (const std::exception &) {
+            }
+        };
+        ScopeGuard backup_guard(remove_backups);
         std::optional<DynamicPrintConfig> full_config;
         PlateLayout layout;
         std::vector<ObjectID> source_objects;
@@ -4867,6 +4895,13 @@ int main(int argc, char **argv)
             std::cout << "gcode_3mf " << args.gcode_3mf << "\n";
             progress("package", 100);
         }
+        if (heads.valid())
+            heads.wait();
+        result.archive.reset();
+        remove_backups();
+        remove_own_datadir();
+        if (!args.clean_exit)
+            exit_now();
     } catch (const std::exception &e) {
         std::string code = "slicing_failed", object, params = "{}";
         if (const auto *coded_error = dynamic_cast<const SlicingError *>(&e); coded_error != nullptr && !coded_error->code().empty())
