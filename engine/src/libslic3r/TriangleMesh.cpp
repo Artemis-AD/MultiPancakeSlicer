@@ -59,11 +59,16 @@
 
 #include <assert.h>
 #include "ExtrusionEntity.hpp"
+#include "asm/MeshAsm.hpp"
 
 namespace Slic3r {
 
 static void update_bounding_box(const indexed_triangle_set &its, TriangleMeshStats &out)
 {
+    if (mesh_asm::bounds(its.vertices, out.min, out.max)) {
+        out.size = out.max - out.min;
+        return;
+    }
     BoundingBoxf3 bbox      = Slic3r::bounding_box(its);
     out.min                 = bbox.min.cast<float>();
     out.max                 = bbox.max.cast<float>();
@@ -75,6 +80,11 @@ static void fill_initial_stats(const indexed_triangle_set &its, TriangleMeshStat
     out.number_of_facets    = its.indices.size();
     out.volume              = its_volume(its);
     update_bounding_box(its, out);
+
+    if (mesh_asm::closed_parts(its, out.number_of_parts)) {
+        out.open_edges = 0;
+        return;
+    }
 
     const std::vector<Vec3i32> face_neighbors = its_face_neighbors_par(its);
     out.number_of_parts = its_number_of_patches(its, face_neighbors);
@@ -175,6 +185,12 @@ bool TriangleMesh::from_stl(stl_file& stl, bool repair)
 
 bool TriangleMesh::ReadSTLFile(const char *input_file, bool repair, ImportstlProgressFn stlFn, int custom_header_length)
 {
+    if (repair)
+        if (const mesh_asm::StlLoad loaded = mesh_asm::load_stl(input_file, custom_header_length, stlFn, this->its, m_stats); loaded != mesh_asm::StlLoad::Unsupported) {
+            if (loaded == mesh_asm::StlLoad::Loaded)
+                update_bounding_box(this->its, m_stats);
+            return loaded == mesh_asm::StlLoad::Loaded;
+        }
     stl_file stl;
     if (!stl_open(&stl, input_file, stlFn, custom_header_length))
         return false;
@@ -1907,6 +1923,9 @@ float its_volume(const indexed_triangle_set &its)
 {
     if (its.empty()) return 0.;
 
+    if (float fast; mesh_asm::volume(its, fast))
+        return fast;
+
     auto p0 = its.vertices.front();
     std::vector<float> parts(its.indices.size());
     tbb::parallel_for(tbb::blocked_range<size_t>(0, parts.size(), 4096), [&its, &p0, &parts](const tbb::blocked_range<size_t> &range) {
@@ -1987,6 +2006,8 @@ size_t its_number_of_patches(const indexed_triangle_set &its)
 }
 size_t its_number_of_patches(const indexed_triangle_set &its, const std::vector<Vec3i32> &face_neighbors)
 {
+    if (size_t fast; mesh_asm::count_patches(face_neighbors, fast))
+        return fast;
     return its_number_of_patches<>(ItsNeighborsWrapper{ its, face_neighbors });
 }
 
@@ -2042,6 +2063,8 @@ std::vector<Vec3i32> its_face_neighbors(const indexed_triangle_set &its)
 
 std::vector<Vec3i32> its_face_neighbors_par(const indexed_triangle_set &its)
 {
+    if (std::vector<Vec3i32> fast; mesh_asm::face_neighbors(its, fast))
+        return fast;
     return create_face_neighbors_index(ex_tbb, its);
 }
 
