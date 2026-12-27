@@ -677,6 +677,23 @@ bool TreeSupport::belt_polygon_landed(const ExPolygon &poly, double print_z) con
 
 static bool has_floating_region(const PrintObject &object, coord_t line_width)
 {
+    std::vector<std::vector<int>> rested_on(object.layer_count());
+    tbb::parallel_for(tbb::blocked_range<size_t>(1, std::max<size_t>(1, rested_on.size()), 1), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t layer_nr = range.begin(); layer_nr < range.end(); ++layer_nr) {
+            const Layer *layer = object.get_layer(int(layer_nr)), *lower = layer_rested_on(*layer);
+            const auto   first_below = [lower](const ExPolygons &pieces) {
+                const BoundingBox box = get_extents(pieces);
+                for (size_t j = 0; j < lower->lslices.size(); ++j)
+                    if (box.overlap(lower->lslices_bboxes[j]) && overlaps(pieces, lower->lslices[j]))
+                        return int(j);
+                return -1;
+            };
+            for (const ExPolygon &island : layer->lslices) {
+                const int found = first_below({ island });
+                rested_on[layer_nr].emplace_back(found >= 0 ? found : first_below(offset_ex(island, 0.1 * line_width)));
+            }
+        }
+    });
     std::vector<double> below, below_gap;
     for (size_t layer_nr = 0; layer_nr < object.layer_count(); ++layer_nr) {
         const Layer *layer = object.get_layer(int(layer_nr));
@@ -686,6 +703,8 @@ static bool has_floating_region(const PrintObject &object, coord_t line_width)
             if (lower != layer->lower_layer)
                 below = std::move(below_gap);
             for (size_t i = 0; i < layer->lslices.size(); ++i) {
+                if (const int j = rested_on[layer_nr][i]; j >= 0 && below[j] < 0.)
+                    continue;
                 const ExPolygon &island = layer->lslices[i];
                 const auto start_of = [&](const ExPolygons &pieces) {
                     double start = layer->print_z - layer->height;

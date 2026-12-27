@@ -10,6 +10,10 @@
 #include <cmath>
 #include <limits>
 #include <utility>
+#include <vector>
+
+#include <tbb/blocked_range.h>
+#include <tbb/parallel_for.h>
 
 namespace Slic3r {
 
@@ -32,18 +36,41 @@ static std::vector<std::pair<double, double>> air_gaps(const PrintObject &object
             continue;
         const Transform3d           trafo = object.trafo_centered() * volume->get_matrix();
         const indexed_triangle_set &its   = volume->mesh().its;
-        std::vector<double>         zs;
-        zs.reserve(its.vertices.size());
-        for (const stl_vertex &v : its.vertices)
-            zs.push_back((trafo * v.cast<double>()).z());
-        for (const stl_triangle_vertex_indices &f : its.indices) {
-            const auto [lo, hi] = std::minmax({ zs[f[0]], zs[f[1]], zs[f[2]] });
-            if (hi < 0.)
-                continue;
-            ++opened[at(lo)];
-            --opened[at(hi) + 1];
-            lowest[at(lo)]  = std::min(lowest[at(lo)], lo);
-            highest[at(hi)] = std::max(highest[at(hi)], hi);
+        std::vector<double>         zs(its.vertices.size());
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, zs.size(), 8192), [&](const tbb::blocked_range<size_t> &range) {
+            for (size_t i = range.begin(); i < range.end(); ++i)
+                zs[i] = (trafo * its.vertices[i].cast<double>()).z();
+        });
+        struct Spans {
+            std::vector<int>    opened;
+            std::vector<double> lowest, highest;
+        };
+        const size_t       faces = its.indices.size();
+        std::vector<Spans> pieces(std::clamp<size_t>(faces / 32768, 1, 16));
+        tbb::parallel_for(size_t(0), pieces.size(), [&](size_t piece) {
+            Spans &spans = pieces[piece];
+            spans.opened.assign(count + 1, 0);
+            spans.lowest.assign(count, std::numeric_limits<double>::max());
+            spans.highest.assign(count, 0.);
+            for (size_t i = faces * piece / pieces.size(); i < faces * (piece + 1) / pieces.size(); ++i) {
+                const stl_triangle_vertex_indices &f = its.indices[i];
+                const auto [lo, hi] = std::minmax({ zs[f[0]], zs[f[1]], zs[f[2]] });
+                if (hi < 0.)
+                    continue;
+                const size_t from = at(lo), to = at(hi);
+                ++spans.opened[from];
+                --spans.opened[to + 1];
+                spans.lowest[from] = std::min(spans.lowest[from], lo);
+                spans.highest[to]  = std::max(spans.highest[to], hi);
+            }
+        });
+        for (const Spans &spans : pieces) {
+            for (size_t i = 0; i < count; ++i) {
+                lowest[i]  = std::min(lowest[i], spans.lowest[i]);
+                highest[i] = std::max(highest[i], spans.highest[i]);
+            }
+            for (size_t i = 0; i <= count; ++i)
+                opened[i] += spans.opened[i];
         }
     }
     std::vector<std::pair<double, double>> gaps;

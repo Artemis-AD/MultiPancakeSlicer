@@ -4277,6 +4277,12 @@ void PrintObject::bridge_over_infill()
                 if (layer->lower_layer == nullptr) {
                     continue;
                 }
+                std::vector<std::pair<const LayerRegion *, const Surface *>> solids;
+                for (const LayerRegion *region : layer->regions())
+                    for (const Surface *s : region->fill_surfaces.filter_by_type(stInternalSolid))
+                        solids.emplace_back(region, s);
+                if (solids.empty())
+                    continue;
                 double spacing = layer->regions().front()->flow(frSolidInfill).scaled_spacing();
                 Polygons   unsupported_area;
                 Polygons   lower_layer_solids, lower_layer_strips;
@@ -4298,53 +4304,80 @@ void PrintObject::bridge_over_infill()
                 if(po->config().dont_filter_internal_bridges.value !=ibfDisabled){
                     expansion_multiplier = 1;
                 }
+                unsupported_area   = shrink(unsupported_area, expansion_multiplier * spacing);
+                std::vector<BoundingBox> unsupported_boxes;
+                auto find_unsupported_boxes = [&unsupported_boxes](const Polygons &unsupported) {
+                    unsupported_boxes.clear();
+                    unsupported_boxes.reserve(unsupported.size());
+                    for (const Polygon &polygon : unsupported)
+                        unsupported_boxes.emplace_back(get_extents(polygon));
+                };
+                auto reaches = [&unsupported_boxes](const Surface *s) {
+                    const BoundingBox surface_box = get_extents(s->expolygon);
+                    return std::any_of(unsupported_boxes.begin(), unsupported_boxes.end(), [&surface_box](const BoundingBox &box) { return box.overlap(surface_box); });
+                };
+                auto nothing_to_bridge = [&](const Polygons &most_unsupported) {
+                    if (po->config().dont_filter_internal_bridges.value == ibfNofilter)
+                        return false;
+                    find_unsupported_boxes(most_unsupported);
+                    solids.erase(std::remove_if(solids.begin(), solids.end(), [&](const std::pair<const LayerRegion *, const Surface *> &solid) {
+                        if (!reaches(solid.second))
+                            return true;
+                        const double whole = area(to_polygons(solid.second->expolygon));
+                        return whole > spacing * spacing &&
+                               area(intersection(to_polygons(solid.second->expolygon), most_unsupported)) < std::min(0.9 * whole, 8. * spacing * spacing);
+                    }), solids.end());
+                    return solids.empty();
+                };
+                if (nothing_to_bridge(unsupported_area))
+                    continue;
                 lower_layer_solids = shrink(lower_layer_solids, 1 * spacing);
+                if (!lower_layer_solids.empty()) {
+                    const double detail  = 0.1 * spacing;
+                    Polygons     outline = lower_layer_solids;
+                    for (Polygon &polygon : outline)
+                        polygon.douglas_peucker(detail);
+                    remove_degenerate(outline);
+                    const Polygons surely_solid = expand(outline, float((1 + expansion_multiplier) * spacing - 3. * detail), jtRound, 0.5 * detail);
+                    if (nothing_to_bridge(diff(unsupported_area, surely_solid)))
+                        continue;
+                }
                 lower_layer_solids = expand(lower_layer_solids, (1 + expansion_multiplier) * spacing);
                 if (!lower_layer_strips.empty())
                     append(lower_layer_solids, expand(lower_layer_strips, expansion_multiplier * spacing));
-                unsupported_area   = shrink(unsupported_area, expansion_multiplier * spacing);
                 unsupported_area   = diff(unsupported_area, lower_layer_solids);
-                std::vector<BoundingBox> unsupported_boxes;
-                unsupported_boxes.reserve(unsupported_area.size());
-                for (const Polygon &polygon : unsupported_area)
-                    unsupported_boxes.emplace_back(get_extents(polygon));
-                
-                for (const LayerRegion *region : layer->regions()) {
-                    SurfacesPtr region_internal_solids = region->fill_surfaces.filter_by_type(stInternalSolid);
-                    for (const Surface *s : region_internal_solids) {
-                        const BoundingBox surface_box = get_extents(s->expolygon);
-                        const bool        reaches     = std::any_of(unsupported_boxes.begin(), unsupported_boxes.end(),
-                                                                    [&surface_box](const BoundingBox &box) { return box.overlap(surface_box); });
-                        Polygons unsupported         = reaches ? intersection(to_polygons(s->expolygon), unsupported_area) : Polygons{};
-                        
-                        if (po->config().dont_filter_internal_bridges.value == ibfNofilter){
-                            unsupported = expand(unsupported, 4 * spacing);
-                            candidate_surfaces.push_back(CandidateSurface(s, lidx, unsupported, region, 0));
-                        }else{
-                            bool     partially_supported = area(unsupported) < area(to_polygons(s->expolygon)) - EPSILON;
-                            if (!unsupported.empty() && (!partially_supported || area(unsupported) > 3 * 3 * spacing * spacing)) {
-                                Polygons worth_bridging = intersection(to_polygons(s->expolygon), expand(unsupported, 4 * spacing));
-                                for (const Polygon& p : diff(to_polygons(s->expolygon), expand(worth_bridging, spacing))) {
-                                    double area = p.area();
-                                    if (area < spacing * scale_(12.0) && area > spacing * spacing) {
-                                        worth_bridging.push_back(p);
-                                    }
+                find_unsupported_boxes(unsupported_area);
+
+                for (const auto &[region, s] : solids) {
+                    Polygons unsupported         = reaches(s) ? intersection(to_polygons(s->expolygon), unsupported_area) : Polygons{};
+                    
+                    if (po->config().dont_filter_internal_bridges.value == ibfNofilter){
+                        unsupported = expand(unsupported, 4 * spacing);
+                        candidate_surfaces.push_back(CandidateSurface(s, lidx, unsupported, region, 0));
+                    }else{
+                        bool     partially_supported = area(unsupported) < area(to_polygons(s->expolygon)) - EPSILON;
+                        if (!unsupported.empty() && (!partially_supported || area(unsupported) > 3 * 3 * spacing * spacing)) {
+                            Polygons worth_bridging = intersection(to_polygons(s->expolygon), expand(unsupported, 4 * spacing));
+                            for (const Polygon& p : diff(to_polygons(s->expolygon), expand(worth_bridging, spacing))) {
+                                double area = p.area();
+                                if (area < spacing * scale_(12.0) && area > spacing * spacing) {
+                                    worth_bridging.push_back(p);
                                 }
-                                worth_bridging = intersection(closing(worth_bridging, float(SCALED_EPSILON)), s->expolygon);
-                                candidate_surfaces.push_back(CandidateSurface(s, lidx, worth_bridging, region, 0));
-                                
-#ifdef DEBUG_BRIDGE_OVER_INFILL
-                                debug_draw(std::to_string(lidx) + "_candidate_surface_" + std::to_string(area(s->expolygon)),
-                                           to_lines(region->layer()->lslices), to_lines(s->expolygon), to_lines(worth_bridging),
-                                           to_lines(unsupported_area));
-#endif
-#ifdef DEBUG_BRIDGE_OVER_INFILL
-                                debug_draw(std::to_string(lidx) + "_candidate_processing_" + std::to_string(area(unsupported)),
-                                           to_lines(unsupported), to_lines(intersection(to_polygons(s->expolygon), expand(unsupported, 5 * spacing))),
-                                           to_lines(diff(to_polygons(s->expolygon), expand(worth_bridging, spacing))),
-                                           to_lines(unsupported_area));
-#endif
                             }
+                            worth_bridging = intersection(closing(worth_bridging, float(SCALED_EPSILON)), s->expolygon);
+                            candidate_surfaces.push_back(CandidateSurface(s, lidx, worth_bridging, region, 0));
+                            
+#ifdef DEBUG_BRIDGE_OVER_INFILL
+                            debug_draw(std::to_string(lidx) + "_candidate_surface_" + std::to_string(area(s->expolygon)),
+                                       to_lines(region->layer()->lslices), to_lines(s->expolygon), to_lines(worth_bridging),
+                                       to_lines(unsupported_area));
+#endif
+#ifdef DEBUG_BRIDGE_OVER_INFILL
+                            debug_draw(std::to_string(lidx) + "_candidate_processing_" + std::to_string(area(unsupported)),
+                                       to_lines(unsupported), to_lines(intersection(to_polygons(s->expolygon), expand(unsupported, 5 * spacing))),
+                                       to_lines(diff(to_polygons(s->expolygon), expand(worth_bridging, spacing))),
+                                       to_lines(unsupported_area));
+#endif
                         }
                     }
                 }

@@ -1,5 +1,6 @@
 #include "BoundingBox.hpp"
 #include "TriangleMesh.hpp"
+#include "MeshEdges.hpp"
 #include "Polygon.hpp"
 #include "TriangleMeshSlicer.hpp"
 #include "MeshSplitImpl.hpp"
@@ -47,6 +48,7 @@
 #include <boost/format.hpp>
 #include <tbb/blocked_range.h>
 #include <tbb/parallel_for.h>
+#include <tbb/parallel_invoke.h>
 #include <tbb/parallel_reduce.h>
 #include <tbb/parallel_sort.h>
 #include <boost/log/trivial.hpp>
@@ -516,99 +518,179 @@ struct EdgeToFace {
     int  vertex_high;
     int  face;
     int  face_edge;
-    bool operator==(const EdgeToFace &other) const { return vertex_low == other.vertex_low && vertex_high == other.vertex_high; }
-    bool operator<(const EdgeToFace &other) const { return vertex_low < other.vertex_low || (vertex_low == other.vertex_low && vertex_high < other.vertex_high); }
+    uint64_t key() const { return uint64_t(uint32_t(vertex_low)) << 32 | uint32_t(vertex_high); }
+    bool operator==(const EdgeToFace &other) const { return key() == other.key(); }
+    bool operator<(const EdgeToFace &other) const { return key() < other.key(); };
 };
 
-template<typename FaceFilter, typename ThrowOnCancelCallback>
-static std::vector<EdgeToFace> create_edge_map(
-    const indexed_triangle_set &its, FaceFilter face_filter, ThrowOnCancelCallback throw_on_cancel)
+static void sort_edges(EdgeToFace *first, EdgeToFace *last, int depth)
 {
-    std::vector<EdgeToFace> edges_map;
-    edges_map.reserve(its.indices.size() * 3);
-    for (uint32_t facet_idx = 0; facet_idx < its.indices.size(); ++ facet_idx)
-        if (face_filter(facet_idx))
-            for (int i = 0; i < 3; ++ i) {
-                edges_map.push_back({});
-                EdgeToFace &e2f = edges_map.back();
-                e2f.vertex_low  = its.indices[facet_idx][i];
-                e2f.vertex_high = its.indices[facet_idx][(i + 1) % 3];
-                e2f.face        = facet_idx;
-                e2f.face_edge   = i + 1;
-                if (e2f.vertex_low > e2f.vertex_high) {
-                    std::swap(e2f.vertex_low, e2f.vertex_high);
-                    e2f.face_edge = - e2f.face_edge;
-                }
-            }
-    throw_on_cancel();
-    if (edges_map.size() < 30000) {
-        std::sort(edges_map.begin(), edges_map.end());
-        return edges_map;
-    }
-
-    std::vector<EdgeToFace> sorted = edges_map;
-    tbb::parallel_sort(sorted.begin(), sorted.end());
-    for (size_t i = 2; i < sorted.size(); ++ i)
-        if (sorted[i] == sorted[i - 2]) {
-            std::sort(edges_map.begin(), edges_map.end());
-            return edges_map;
+    while (last - first > 16) {
+        if (depth == 0) {
+            std::partial_sort(first, last, last);
+            return;
         }
-    return sorted;
+        -- depth;
+        EdgeToFace *low = first + 1, *middle = first + (last - first) / 2, *high = last - 1;
+        std::iter_swap(first, *low < *middle ? (*middle < *high ? middle : *low < *high ? high : low) :
+                                               (*low < *high ? low : *middle < *high ? high : middle));
+        const EdgeToFace pivot = *first;
+        for (high = last;; ++ low) {
+            while (*low < pivot)
+                ++ low;
+            do
+                -- high;
+            while (pivot < *high);
+            if (low >= high)
+                break;
+            std::iter_swap(low, high);
+        }
+        if (last - first > 8192) {
+            tbb::parallel_invoke([=]() { sort_edges(low, last, depth); }, [=]() { sort_edges(first, low, depth); });
+            return;
+        }
+        sort_edges(low, last, depth);
+        last = low;
+    }
+    for (EdgeToFace *edge = first + 1; edge < last; ++ edge) {
+        const EdgeToFace moved = *edge;
+        EdgeToFace      *place = edge;
+        for (; place > first && moved < place[-1]; -- place)
+            *place = place[-1];
+        *place = moved;
+    }
 }
 
-template<typename FaceFilter, typename ThrowOnCancelCallback>
-static inline std::vector<Vec3i32> its_face_edge_ids_impl(const indexed_triangle_set &its, FaceFilter face_filter, ThrowOnCancelCallback throw_on_cancel)
+static void add_facet_edges(const stl_triangle_vertex_indices &facet, int facet_idx, EdgeToFace *out)
+{
+    for (int i = 0; i < 3; ++ i) {
+        const int a = facet[i], b = facet[(i + 1) % 3];
+        out[i] = { std::min(a, b), std::max(a, b), facet_idx, a > b ? - (i + 1) : i + 1 };
+    }
+}
+
+struct EdgeMap {
+    std::unique_ptr<EdgeToFace[]> edges;
+    size_t                        count;
+    EdgeToFace& operator[](size_t i) { return edges[i]; }
+    size_t size() const { return count; }
+};
+
+static EdgeMap create_edge_map(const indexed_triangle_set &its, const std::vector<bool> *face_mask)
+{
+    EdgeMap map{ std::unique_ptr<EdgeToFace[]>(new EdgeToFace[its.indices.size() * 3]), 0 };
+    if (face_mask == nullptr) {
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, its.indices.size(), 8192), [&its, &map](const tbb::blocked_range<size_t> &range) {
+            for (size_t i = range.begin(); i < range.end(); ++ i)
+                add_facet_edges(its.indices[i], int(i), &map[3 * i]);
+        });
+        map.count = its.indices.size() * 3;
+    } else
+        for (size_t i = 0; i < its.indices.size(); ++ i)
+            if ((*face_mask)[i]) {
+                add_facet_edges(its.indices[i], int(i), &map[map.count]);
+                map.count += 3;
+            }
+    if (map.count > 0)
+        sort_edges(map.edges.get(), map.edges.get() + map.count, 2 * int(std::log2(double(map.count))));
+    return map;
+}
+
+template<typename ThrowOnCancelCallback>
+static inline std::vector<Vec3i32> its_face_edge_ids_impl(const indexed_triangle_set &its, const std::vector<bool> *face_mask,
+                                                          std::vector<Vec2i32> *edge_corners, ThrowOnCancelCallback throw_on_cancel)
 {
     std::vector<Vec3i32> out(its.indices.size(), Vec3i32(-1, -1, -1));
 
-    std::vector<EdgeToFace> edges_map = create_edge_map(its, face_filter, throw_on_cancel);
+    EdgeMap edges_map = create_edge_map(its, face_mask);
+    throw_on_cancel();
 
-    int num_edges = 0;
-    for (size_t i = 0; i < edges_map.size(); ++ i) {
-        EdgeToFace &edge_i = edges_map[i];
-        if (edge_i.face == -1)
-            continue;
-        size_t j;
-        bool found = false;
-        for (j = i + 1; j < edges_map.size() && edge_i == edges_map[j]; ++ j)
-            if (edge_i.face_edge * edges_map[j].face_edge < 0 && edges_map[j].face != -1) {
-                found = true;
-                break;
-            }
-        if (! found) {
-            for (j = i + 1; j < edges_map.size() && edge_i == edges_map[j]; ++ j)
-                if (edges_map[j].face != -1) {
+    const size_t        num_pieces = std::max<size_t>(1, edges_map.size() / 8192);
+    std::vector<size_t> starts(num_pieces + 1, edges_map.size());
+    std::vector<int>    first_edge(num_pieces + 1, 0);
+    starts.front() = 0;
+    for (size_t piece = 1; piece < num_pieces; ++ piece) {
+        size_t start = std::max(starts[piece - 1], edges_map.size() * piece / num_pieces);
+        while (start > 0 && start < edges_map.size() && edges_map[start] == edges_map[start - 1])
+            ++ start;
+        starts[piece] = start;
+    }
+    auto for_each_piece = [num_pieces](auto &&fn) {
+        if (num_pieces == 1)
+            fn(size_t(0));
+        else
+            tbb::parallel_for(size_t(0), num_pieces, fn);
+    };
+    for_each_piece([&](size_t piece) {
+        int num_edges = 0;
+        for (size_t i = starts[piece], j; i < starts[piece + 1]; i = j) {
+            for (j = i + 1; j < starts[piece + 1] && edges_map[i] == edges_map[j]; ++ j) ;
+            num_edges += int(j - i + 1) / 2;
+        }
+        first_edge[piece + 1] = num_edges;
+    });
+    std::partial_sum(first_edge.begin(), first_edge.end(), first_edge.begin());
+    if (edge_corners != nullptr)
+        edge_corners->resize(first_edge.back());
+    throw_on_cancel();
+
+    for_each_piece([&](size_t piece) {
+        const size_t end       = starts[piece + 1];
+        int          num_edges = first_edge[piece];
+        for (size_t i = starts[piece]; i < end; ++ i) {
+            const EdgeToFace &edge_i = edges_map[i];
+            if (edge_i.face == -1)
+                continue;
+            size_t j;
+            bool found = false;
+            for (j = i + 1; j < end && edge_i == edges_map[j]; ++ j)
+                if (edge_i.face_edge * edges_map[j].face_edge < 0 && edges_map[j].face != -1) {
                     found = true;
                     break;
                 }
+            if (! found) {
+                for (j = i + 1; j < end && edge_i == edges_map[j]; ++ j)
+                    if (edges_map[j].face != -1) {
+                        found = true;
+                        break;
+                    }
+            }
+            Vec2i32 corners(3 * edge_i.face + std::abs(edge_i.face_edge) - 1, -1);
+            out[edge_i.face](std::abs(edge_i.face_edge) - 1) = num_edges;
+            if (found) {
+                EdgeToFace &edge_j = edges_map[j];
+                corners(1) = 3 * edge_j.face + std::abs(edge_j.face_edge) - 1;
+                out[edge_j.face](std::abs(edge_j.face_edge) - 1) = num_edges;
+                edge_j.face = -1;
+            }
+            if (edge_corners != nullptr)
+                (*edge_corners)[num_edges] = corners;
+            ++ num_edges;
         }
-        out[edge_i.face](std::abs(edge_i.face_edge) - 1) = num_edges;
-        if (found) {
-            EdgeToFace &edge_j = edges_map[j];
-            out[edge_j.face](std::abs(edge_j.face_edge) - 1) = num_edges;
-            edge_j.face = -1;
-        }
-        ++ num_edges;
-        if ((i & 0x0ffff) == 0)
-            throw_on_cancel();
-    }
+    });
+    throw_on_cancel();
 
     return out;
 }
 
 std::vector<Vec3i32> its_face_edge_ids(const indexed_triangle_set &its)
 {
-    return its_face_edge_ids_impl(its, [](const uint32_t){ return true; }, [](){});
+    return its_face_edge_ids_impl(its, nullptr, nullptr, [](){});
 }
 
 std::vector<Vec3i32> its_face_edge_ids(const indexed_triangle_set &its, std::function<void()> throw_on_cancel_callback)
 {
-    return its_face_edge_ids_impl(its, [](const uint32_t){ return true; }, throw_on_cancel_callback);
+    return its_face_edge_ids_impl(its, nullptr, nullptr, throw_on_cancel_callback);
 }
 
 std::vector<Vec3i32> its_face_edge_ids(const indexed_triangle_set &its, const std::vector<bool> &face_mask)
 {
-    return its_face_edge_ids_impl(its, [&face_mask](const uint32_t idx){ return face_mask[idx]; }, [](){});
+    return its_face_edge_ids_impl(its, &face_mask, nullptr, [](){});
+}
+
+std::vector<Vec3i32> its_face_edge_ids(const indexed_triangle_set &its, const std::vector<bool> *face_mask, std::vector<Vec2i32> &edge_corners)
+{
+    return its_face_edge_ids_impl(its, face_mask, &edge_corners, [](){});
 }
 
 std::vector<Vec3i32> its_face_edge_ids(const indexed_triangle_set &its, std::vector<Vec3i32> &face_neighbors, bool assign_unbound_edges, int *num_edges)
