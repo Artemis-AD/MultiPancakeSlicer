@@ -40,7 +40,7 @@ public:
 
     STHalfEdge* getNextUnconnected();
 
-    bool collapsed = false;
+    bool removed() const { return data.collapsed; }
 };
 
 class STHalfEdgeNode : public HalfEdgeNode<SkeletalTrapezoidationJoint, SkeletalTrapezoidationEdge, STHalfEdgeNode, STHalfEdge>
@@ -58,6 +58,8 @@ public:
     bool isCentral() const;
 
     bool isLocalMaximum(bool strict = false) const;
+
+    bool removed() const { return collapsed; }
 };
 
 class SkeletalTrapezoidationGraph: public HalfEdgeGraph<SkeletalTrapezoidationJoint, SkeletalTrapezoidationEdge, STHalfEdgeNode, STHalfEdge>
