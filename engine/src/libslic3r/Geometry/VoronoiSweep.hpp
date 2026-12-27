@@ -14,11 +14,14 @@
 #include <memory>
 #include <new>
 #include <queue>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #ifdef PANCAKE_X86_ASM
+#include <sys/mman.h>
 #include "libslic3r/asm/Dispatch.hpp"
+#include "libslic3r/asm/asmvoronoi.h"
 #endif
 #include "VoronoiSketch.hpp"
 #include "VoronoiTraits.hpp"
@@ -1067,6 +1070,69 @@ private:
     Formation                                                              m_formation;
 };
 
+#ifdef PANCAKE_X86_ASM
+class AsmVoronoiArena
+{
+public:
+    ~AsmVoronoiArena() { this->release(); }
+
+    void* get(size_t bytes)
+    {
+        if (bytes > m_size) {
+            this->release();
+            m_base = ::mmap(nullptr, 2 * bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            if (m_base == MAP_FAILED)
+                m_base = nullptr;
+            else
+                m_size = 2 * bytes;
+        }
+        return m_base;
+    }
+
+    static bool enabled()
+    {
+        static const bool enabled = avx512_enabled("PANCAKE_DISABLE_VORONOI_ASM") && __builtin_cpu_supports("avx512cd") && __builtin_cpu_supports("avx512ifma");
+        return enabled;
+    }
+
+private:
+    void release()
+    {
+        if (m_base != nullptr)
+            ::munmap(m_base, m_size);
+        m_base = nullptr;
+        m_size = 0;
+    }
+
+    void  *m_base = nullptr;
+    size_t m_size = 0;
+};
+
+template<typename T> T* sized_storage(const std::vector<T> &from, size_t count)
+{
+    std::vector<T> &to = const_cast<std::vector<T>&>(from);
+    struct Parts { T *first, *last, *end; };
+    static_assert(sizeof(Parts) == sizeof(to) && std::is_trivially_copyable_v<T>);
+    to.clear();
+    to.reserve(count);
+    reinterpret_cast<Parts&>(to).last = to.data() + count;
+    return to.data();
+}
+
+inline bool build_voronoi_asm(const std::vector<av_segment> &segments, boost::polygon::voronoi_diagram<double> *diagram)
+{
+    static thread_local AsmVoronoiArena arena;
+    void *memory = arena.get(av_arena_bytes(segments.size()));
+    av_diagram built;
+    if (memory == nullptr || av_build(segments.data(), uint32_t(segments.size()), memory, &built) != 0)
+        return false;
+    using Boost = boost::polygon::voronoi_diagram<double>;
+    static_assert(sizeof(Boost::cell_type) == 24 && sizeof(Boost::vertex_type) == 32 && sizeof(Boost::edge_type) == 48);
+    av_export_boost(&built, sized_storage(diagram->cells(), built.cells), sized_storage(diagram->vertices(), built.vertices), sized_storage(diagram->edges(), built.edges));
+    return true;
+}
+#endif
+
 template<typename SegmentIterator, typename Diagram>
 void build_voronoi(SegmentIterator begin, SegmentIterator end, Diagram *diagram)
 {
@@ -1089,6 +1155,20 @@ void build_voronoi(SegmentIterator begin, SegmentIterator end, Diagram *diagram)
         builder.construct(diagram);
         return;
     }
+#ifdef PANCAKE_X86_ASM
+    if constexpr (std::is_same_v<Diagram, boost::polygon::voronoi_diagram<double>>)
+        if (AsmVoronoiArena::enabled()) {
+            static thread_local std::vector<av_segment> segments;
+            segments.clear();
+            segments.reserve(size_t(std::distance(begin, end)));
+            for (SegmentIterator it = begin; it != end; ++it) {
+                const Point from = to_point(Traits::get(*it, boost::polygon::LOW)), to = to_point(Traits::get(*it, boost::polygon::HIGH));
+                segments.push_back({ from.x(), from.y(), to.x(), to.y() });
+            }
+            if (build_voronoi_asm(segments, diagram))
+                return;
+        }
+#endif
     VoronoiSweep<Diagram> sweep(*diagram);
     sweep.reserve(size_t(std::distance(begin, end)));
     for (; begin != end; ++begin)
