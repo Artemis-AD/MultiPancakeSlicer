@@ -2551,7 +2551,17 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 open   = end;
                 points = ends_with(end, "<vertices>");
             } else if (const std::string_view tag = points ? "</vertices>" : "</triangles>"; open != std::string::npos && ends_with(end, tag)) {
-                lists.push_back({ open, end - tag.size(), points });
+                const size_t limit = end - tag.size();
+                constexpr size_t chunk = 512 * 1024;
+                while (limit - open > chunk) {
+                    const size_t stop = std::string_view(text.data() + open, limit - open).find("/>", chunk);
+                    if (stop == std::string_view::npos)
+                        break;
+                    lists.push_back({ open, open + stop + 2, points });
+                    open += stop + 2;
+                }
+                if (open < limit)
+                    lists.push_back({ open, limit, points });
                 open = std::string::npos;
             }
         }
@@ -2719,8 +2729,13 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                         continue;
                     while (list != lists.end() && begin + list->begin < at)
                         ++list;
-                    const bool          known = list != lists.end() && begin + list->begin == at && _adopt_plain_list(*list);
-                    const PlainElements plain = known ? PlainElements{ at + list->size, list->lines } : points ?
+                    PlainElements parsed{ at, 0 };
+                    while (list != lists.end() && begin + list->begin == parsed.end && _adopt_plain_list(*list)) {
+                        parsed.end += list->size;
+                        parsed.lines += list->lines;
+                        ++list;
+                    }
+                    const PlainElements plain = parsed.end != at ? parsed : points ?
                         read_plain_elements(at, end, "<vertex ", true, [this](const char** attributes, unsigned int count) { _handle_start_vertex(attributes, count); }) :
                         read_plain_elements(at, end, "<triangle ", false, [this](const char** attributes, unsigned int count) { _handle_start_triangle(attributes, count); });
                     from = at = plain.end;
