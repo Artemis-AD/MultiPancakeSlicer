@@ -40,6 +40,7 @@ struct Edge
 {
     Vec2d a, b, center = Vec2d::Zero();
     double sweep = 0.;
+    bool sampled = false;
 };
 
 struct Wire
@@ -78,7 +79,6 @@ Section section(const TopoDS_Shape &shape, double z)
     for (int i = 1; i <= wires->Length(); ++i) {
         Wire wire;
         Points points;
-        bool analytic = true;
         for (BRepTools_WireExplorer it(TopoDS::Wire(wires->Value(i))); it.More(); it.Next()) {
             ++visited;
             const BRepAdaptor_Curve curve(it.Current());
@@ -98,7 +98,7 @@ Section section(const TopoDS_Shape &shape, double z)
                 const gp_Circ circle = curve.Circle();
                 edge.center = xy(circle.Location());
                 edge.sweep = (b - a) * (circle.Axis().Direction().Z() < 0 ? -1. : 1.);
-                const double step = 2. * std::acos(std::max(0., 1. - deflection / circle.Radius()));
+                const double step = 4. * std::asin(std::sqrt(std::min(0.5, 0.5 * deflection / circle.Radius())));
                 const int n = std::max(3, int(std::ceil(std::abs(edge.sweep) / step)));
                 for (int j = 1; j < n; ++j)
                     add(xy(curve.Value(a + (b - a) * j / n)));
@@ -107,9 +107,17 @@ Section section(const TopoDS_Shape &shape, double z)
                 ++out.lines;
             } else {
                 GCPnts_TangentialDeflection samples(curve, 0.05, deflection, 3);
-                for (int j = 2; j < samples.NbPoints(); ++j)
-                    add(xy(samples.Value(reverse ? samples.NbPoints() + 1 - j : j)));
-                analytic = false;
+                edge.sampled = true;
+                for (int j = 2; j < samples.NbPoints(); ++j) {
+                    const Vec2d p = xy(samples.Value(reverse ? samples.NbPoints() + 1 - j : j));
+                    if ((p - edge.a).norm() < 1e-6)
+                        continue;
+                    add(p);
+                    Edge segment = edge;
+                    segment.b = p;
+                    wire.edges.push_back(segment);
+                    edge.a = p;
+                }
                 ++out.sampled;
             }
             wire.edges.push_back(edge);
@@ -122,8 +130,7 @@ Section section(const TopoDS_Shape &shape, double z)
             throw SlicingError("Degenerate STEP section at Z " + std::to_string(z));
         rings.emplace_back(std::move(points));
         wire.ccw = rings.back().is_counter_clockwise();
-        if (analytic)
-            out.wires.push_back(std::move(wire));
+        out.wires.push_back(std::move(wire));
     }
     if (visited != edges->Length())
         throw SlicingError("Incomplete STEP section at Z " + std::to_string(z));
@@ -151,7 +158,7 @@ NativeStep::NativeStep(Model &model, const std::string &path, bool mesh_guide, d
         if (source.load() != Step::Step_Status::LOAD_SUCCESS || source.solids().size() != 1)
             throw SlicingError("Native STEP needs one solid.");
         TopExp_Explorer solids(source.solids().front().solid, TopAbs_SOLID);
-        if (!solids.More())
+        if (!solids.More() || TopExp_Explorer(source.solids().front().solid, TopAbs_FACE, TopAbs_SOLID).More())
             throw SlicingError("Native STEP needs a closed solid.");
         data->solid = solids.Current();
         solids.Next();
@@ -217,6 +224,8 @@ NativeStep *NativeStep::find(const PrintObject *object)
 
 std::vector<ExPolygons> NativeStep::slice(const std::vector<float> &zs, const std::function<void()> &cancel, bool keep_curves)
 {
+    if (keep_curves)
+        data->sections.clear();
     std::vector<Section> layers(zs.size());
     tbb::parallel_for(size_t(0), zs.size(), [&](size_t i) {
         cancel();
@@ -342,10 +351,18 @@ bool inset_wire(std::vector<Edge> &edges, double left)
     }
     for (size_t i = 0; i < edges.size(); ++i) {
         Edge &prev = edges[i], &next = edges[(i + 1) % edges.size()];
-        if ((prev.b - next.a).norm() < 1e-5)
+        const double gap = (prev.b - next.a).norm();
+        if (gap < 1e-5)
             continue;
-        if (prev.sweep != 0. || next.sweep != 0.)
-            return false;
+        if (prev.sweep != 0. || next.sweep != 0.) {
+            if (gap > 0.005 || !(prev.sampled || next.sampled))
+                return false;
+            if (prev.sampled)
+                prev.b = next.a;
+            else
+                next.a = prev.b;
+            continue;
+        }
         const Vec2d u = prev.b - prev.a, v = next.b - next.a;
         if (std::abs(cross2(u, v)) < 1e-10)
             return false;
@@ -354,7 +371,7 @@ bool inset_wire(std::vector<Edge> &edges, double left)
             return false;
         prev.b = next.a = joint;
     }
-    return true;
+    return std::all_of(edges.begin(), edges.end(), [](const Edge &e) { return length_mm(e) > 1e-6; });
 }
 
 bool match_wall(const std::vector<Edge> &edges, const Points3 &points, double gap, size_t &start, double &t)
@@ -405,7 +422,7 @@ Polyline3 wall_path(const std::vector<Edge> &edges, size_t start, double t, doub
         const double len = length_mm(e);
         const double end = edges.size() == 1 ? t + remaining / len : std::min(1., t + remaining / len);
         const double sweep = (end - t) * e.sweep;
-        const int pieces = std::max(1, int(std::ceil(std::abs(sweep) / PI)));
+        const int pieces = std::max(1, int(std::ceil(std::abs(sweep) / PI - 1e-10)));
         for (int j = 0; j < pieces; ++j) {
             const size_t first = path.points.size() - 1;
             const double from = t + (end - t) * j / pieces, to = t + (end - t) * (j + 1) / pieces;
@@ -424,7 +441,10 @@ Polyline3 wall_path(const std::vector<Edge> &edges, size_t start, double t, doub
                 if (!move.arc_data.is_valid() || std::abs(move.arc_data.angle_radians) > PI + 1e-4)
                     return {};
             }
-            path.fitting_result.push_back(move);
+            if (move.is_linear_move() && !path.fitting_result.empty() && path.fitting_result.back().is_linear_move())
+                path.fitting_result.back().end_point_index = move.end_point_index;
+            else
+                path.fitting_result.push_back(move);
         }
         remaining -= (end - t) * len;
         t = 0.;
