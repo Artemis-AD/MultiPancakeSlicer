@@ -23,6 +23,9 @@
 #include <utility>
 #include "libslic3r/BoundingBox.hpp"
 
+#include <tbb/parallel_for.h>
+#include <tbb/task_arena.h>
+
 namespace Slic3r {
 namespace Algorithm {
 
@@ -343,19 +346,27 @@ static Polygons propagate_wave_from_boundary(
 
 std::vector<RegionExpansion> propagate_waves(const WaveSeeds &seeds, const ExPolygons &boundary, const RegionExpansionParameters &params)
 {
-    std::vector<RegionExpansion> out;
-    VecOfPoints                  paths;
-    for (auto it_seed = seeds.begin(); it_seed != seeds.end();) {
-        auto it = it_seed;
-        paths.clear();
-        for (; it != seeds.end() && it->boundary == it_seed->boundary && it->src == it_seed->src; ++ it)
-            paths.emplace_back(it->path);
-        RegionExpansion re;
-        for (Polygon &polygon : propagate_wave_from_boundary(paths, boundary[it_seed->boundary], params.initial_step, params.other_step, params.num_other_steps, params.max_inflation, params.arc_tolerance))
-            out.push_back({ std::move(polygon), it_seed->src, it_seed->boundary });
-        it_seed = it;
-    }
+    std::vector<size_t> starts;
+    for (size_t i = 0; i < seeds.size(); ++ i)
+        if (i == 0 || seeds[i].boundary != seeds[i - 1].boundary || seeds[i].src != seeds[i - 1].src)
+            starts.emplace_back(i);
+    std::vector<Polygons> waves(starts.size());
+    auto propagate = [&](size_t group) {
+        VecOfPoints  paths;
+        const size_t end = group + 1 < starts.size() ? starts[group + 1] : seeds.size();
+        for (size_t i = starts[group]; i < end; ++ i)
+            paths.emplace_back(seeds[i].path);
+        waves[group] = propagate_wave_from_boundary(paths, boundary[seeds[starts[group]].boundary], params.initial_step, params.other_step, params.num_other_steps, params.max_inflation, params.arc_tolerance);
+    };
+    if (starts.size() == 1)
+        propagate(0);
+    else
+        tbb::this_task_arena::isolate([&]() { tbb::parallel_for(size_t(0), starts.size(), propagate); });
 
+    std::vector<RegionExpansion> out;
+    for (size_t group = 0; group < starts.size(); ++ group)
+        for (Polygon &polygon : waves[group])
+            out.push_back({ std::move(polygon), seeds[starts[group]].src, seeds[starts[group]].boundary });
     return out;
 }
 

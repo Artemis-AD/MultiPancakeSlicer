@@ -981,13 +981,16 @@ static bool mirrored_in_thin_plate(const Layer &layer, const Surface &surface, c
     const auto        covered = [&surface, &box](const Layer &other) {
         return area(intersection_ex(ExPolygons{ surface.expolygon }, outlines_near(other, box))) > 0.5 * surface.expolygon.area();
     };
-    const Layer *top = &layer;
+    const Layer *top   = &layer;
+    const size_t index = layer.id() - first.id();
+    if (index == 0)
+        return false;
     while (top->upper_layer != nullptr && covered(*top->upper_layer)) {
         top = top->upper_layer;
-        if (top->print_z > z_limit)
+        if (top->print_z > z_limit || top->id() - first.id() + 1 > 2 * index)
             return false;
     }
-    const size_t count = top->id() - first.id() + 1, index = layer.id() - first.id();
+    const size_t count = top->id() - first.id() + 1;
     if (count % 2 != 0 || count == 2 || 2 * index < count || !covered(first))
         return false;
     ExPolygons sparse;
