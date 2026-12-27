@@ -1610,7 +1610,8 @@ static SeamPosition seam_order(const PrintObject &object) {
 static bool faces_wall_across_gap(const SeamPlacerImpl::SeamOutline &outline, const Vec2d &point, double half_width, double inset) {
   boost::container::small_vector<Vec2d, 4> own, opposite;
   bool gap = false;
-  outline.nearby(point, 0.7 + half_width + inset, [&](const Linef &line, double squared) {
+  const double radius = 0.7 + half_width + inset;
+  outline.scan<false>(point, radius * radius, [&](const Linef &line, double squared) {
     const Vec2d along = (line.b - line.a).normalized();
     const double front = cross2(point - line.a, along);
     const bool on_wall = front <= 0. && std::sqrt(squared) <= 1.5 * half_width + inset;
@@ -1722,7 +1723,7 @@ void SeamPlacer::calculate_candidates_visibility(const PrintObject *po,
 
 void SeamPlacer::calculate_overhangs_and_layer_embedding(const PrintObject *po) {
   using namespace SeamPlacerImpl;
-  using PerimeterDistancer = OutlineDistancer<Linef>;
+  using PerimeterDistancer = SeamDistancer;
 
   std::vector<PrintObjectSeamData::LayerSeams> &layers = m_seam_per_object.at(po).layers;
   const bool strong = po->config().seam_position.value == spStrongest;
@@ -1743,15 +1744,15 @@ void SeamPlacer::calculate_overhangs_and_layer_embedding(const PrintObject *po) 
                           }
                         };
                         bool should_compute_layer_embedding = regions_with_perimeter > 1;
-                        std::unique_ptr<PerimeterDistancer> current_layer_distancer        = std::make_unique<PerimeterDistancer>(
-                            to_unscaled_linesf(po->layers()[layer_idx]->lslices));
+                        std::unique_ptr<PerimeterDistancer> current_layer_distancer;
+                        if (should_compute_layer_embedding || layer_idx + 1 < r.end())
+                          current_layer_distancer = std::make_unique<PerimeterDistancer>(to_unscaled_linesf(po->layers()[layer_idx]->lslices));
 
                         auto& layer_seams = layers[layer_idx];
-                        size_t nearest_below = size_t(-1), nearest = size_t(-1);
                         for (SeamCandidate &perimeter_point : layer_seams.points) {
                           Vec2f point = Vec2f { perimeter_point.position.head<2>() };
                           if (prev_layer_distancer.get() != nullptr) {
-                            const auto _dist = prev_layer_distancer->distance<true>(point.cast<double>(), nearest_below);
+                            const auto _dist = prev_layer_distancer->distance(point.cast<double>());
                             perimeter_point.overhang = _dist
                                                        + 0.65f * perimeter_point.perimeter.flow_width
                                                        - tan(SeamPlacer::overhang_angle_threshold)
@@ -1762,13 +1763,13 @@ void SeamPlacer::calculate_overhangs_and_layer_embedding(const PrintObject *po) 
                           }
 
                           if (should_compute_layer_embedding) {
-                            perimeter_point.embedded_distance = current_layer_distancer->distance<true>(point.cast<double>(), nearest)
+                            perimeter_point.embedded_distance = current_layer_distancer->distance(point.cast<double>())
                                                                 + 0.65f * perimeter_point.perimeter.flow_width;
                           }
                         }
 
                         if (strong)
-                          add_load_penalty(layer_seams, *current_layer_distancer);
+                          add_load_penalty(layer_seams, OutlineDistancer<Linef>(to_unscaled_linesf(po->layers()[layer_idx]->lslices)));
 
                         prev_layer_distancer.swap(current_layer_distancer);
                       }

@@ -1,11 +1,18 @@
 #pragma once
 
-#include "libslic3r/AABBTreeIndirect.hpp"
+#include "libslic3r/AABBTreeLines.hpp"
 #include "libslic3r/Line.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
+#include <optional>
 #include <utility>
 #include <vector>
+
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+#include "libslic3r/asm/Dispatch.hpp"
+#endif
 
 namespace Slic3r::SeamPlacerImpl {
 
@@ -37,32 +44,189 @@ public:
         tree.build(std::move(blocks));
     }
 
-    template<class Visit>
-    void nearby(const Vec2d &point, double radius, Visit visit) const
+    template<bool nearest, class Visit>
+    void scan(const Vec2d &point, double limit, Visit visit) const
     {
         if (tree.empty())
             return;
-        const double limit = radius * radius;
-        size_t stack[sizeof(size_t) * 8];
+        struct Entry { size_t index; double gap; };
+        Entry stack[sizeof(size_t) * 8];
         size_t top = 0;
-        stack[top++] = 0;
+        stack[top++] = {0, 0.};
         while (top) {
-            const size_t index = stack[--top];
-            const auto &node = tree.node(index);
-            if (node.bbox.squaredExteriorDistance(point) >= limit)
+            const auto [index, gap] = stack[--top];
+            if (gap >= limit)
                 continue;
+            const auto &node = tree.node(index);
             if (!node.is_leaf()) {
-                stack[top++] = Tree::right_child_idx(index);
-                stack[top++] = Tree::left_child_idx(index);
+                Entry a{Tree::left_child_idx(index), tree.left_child(index).bbox.squaredExteriorDistance(point)};
+                Entry b{Tree::right_child_idx(index), tree.right_child(index).bbox.squaredExteriorDistance(point)};
+                if (nearest && a.gap < b.gap)
+                    std::swap(a, b);
+                if (a.gap < limit)
+                    stack[top++] = a;
+                if (b.gap < limit)
+                    stack[top++] = b;
                 continue;
             }
             for (size_t i = node.idx; i < std::min(node.idx + batch, lines.size()); ++i) {
                 const Linef &line = lines[i];
                 const double d = line_alg::distance_to_squared(line, point);
-                if (d < limit && visit(line, d))
-                    return;
+                if (d < limit) {
+                    if (nearest)
+                        limit = d;
+                    if (visit(line, d))
+                        return;
+                }
             }
         }
+    }
+
+    double nearest(const Vec2d &point) const
+    {
+        double best = std::numeric_limits<double>::infinity();
+        scan<true>(point, best, [&](const Linef &, double squared) {
+            best = squared;
+            return false;
+        });
+        return std::sqrt(best);
+    }
+
+    int outside(const Vec2d &point) const
+    {
+        return AABBTreeLines::point_outside_closed_contours(lines, AABBTreeLines::build_aabb_tree_over_indexed_lines(lines), point);
+    }
+};
+
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+struct alignas(64) SegmentBlock {
+    double ax[8], ay[8], bx[8], by[8];
+    double min_x, max_x;
+};
+
+static_assert(offsetof(SegmentBlock, min_x) == 256 && offsetof(SegmentBlock, max_x) == 264);
+extern "C" double pancake_thread_distance(const SegmentBlock *const *, size_t, double, double);
+inline const bool use_thread_distance = avx512_enabled("PANCAKE_DISABLE_SEAMS_ASM");
+
+class SeamBands {
+    std::vector<SegmentBlock> blocks;
+    std::vector<std::vector<const SegmentBlock *>> bands;
+    double bottom, scale;
+
+    size_t band(double y) const
+    {
+        return size_t(std::clamp((y - bottom) * scale, 0., double(bands.size() - 1)));
+    }
+
+public:
+    void build(const std::vector<Linef> &lines)
+    {
+        if (!use_thread_distance || lines.empty())
+            return;
+        bottom = lines.front().a.y();
+        double top = bottom;
+        for (const Linef &line : lines) {
+            bottom = std::min({bottom, line.a.y(), line.b.y()});
+            top = std::max({top, line.a.y(), line.b.y()});
+        }
+        scale = 255. / std::max(255., top - bottom);
+        bands.resize(1 + size_t((top - bottom) * scale));
+        blocks.resize((lines.size() + 7) / 8);
+        size_t entries = 0;
+        for (size_t i = 0; i < blocks.size(); ++i) {
+            SegmentBlock &b = blocks[i];
+            b.min_x = b.max_x = lines[8 * i].a.x();
+            double low = lines[8 * i].a.y(), high = low;
+            for (size_t k = 0; k < 8; ++k) {
+                const size_t j = 8 * i + k;
+                const Linef &line = lines[std::min(j, lines.size() - 1)];
+                const Vec2d &a = j < lines.size() ? line.a : line.b;
+                b.ax[k] = a.x();
+                b.ay[k] = a.y();
+                b.bx[k] = line.b.x();
+                b.by[k] = line.b.y();
+                b.min_x = std::min({b.min_x, a.x(), line.b.x()});
+                b.max_x = std::max({b.max_x, a.x(), line.b.x()});
+                low = std::min({low, a.y(), line.b.y()});
+                high = std::max({high, a.y(), line.b.y()});
+            }
+            const size_t first = band(low - 1.), last = band(high + 1.);
+            entries += last - first + 1;
+            if (entries > 32 * blocks.size()) {
+                bands.clear();
+                blocks.clear();
+                return;
+            }
+            for (size_t k = first; k <= last; ++k)
+                bands[k].push_back(&b);
+        }
+    }
+
+    bool empty() const { return bands.empty(); }
+
+    double distance(const Vec2d &point) const
+    {
+        const auto &row = bands[band(point.y())];
+        return row.empty() ? 1. : pancake_thread_distance(row.data(), row.size(), point.x(), point.y());
+    }
+};
+#endif
+
+class SeamDistancer {
+    AABBTreeLines::LinesDistancer<Linef> fallback;
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+    SeamBands bands;
+    std::optional<SeamOutline> outline;
+#endif
+
+public:
+    SeamDistancer() = default;
+    SeamDistancer(SeamDistancer &&) = default;
+    SeamDistancer &operator=(SeamDistancer &&) = default;
+
+    explicit SeamDistancer(Linesf &&lines)
+    {
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+        bands.build(lines);
+        if (!bands.empty()) {
+            outline.emplace(std::move(lines));
+            return;
+        }
+#endif
+        fallback = AABBTreeLines::LinesDistancer<Linef>(std::move(lines));
+    }
+
+    bool empty() const
+    {
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+        if (outline)
+            return false;
+#endif
+        return fallback.get_lines().empty();
+    }
+
+    double nearest(const Vec2d &point) const
+    {
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+        if (outline)
+            return outline->nearest(point);
+#endif
+        return fallback.distance_from_lines<false>(point);
+    }
+
+    double distance(const Vec2d &point, int side = 0) const
+    {
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+        if (outline) {
+            const double d = bands.distance(point);
+            if (std::abs(d) < 1. || d == -side)
+                return d;
+            if (std::abs(d) == 1.)
+                return std::copysign(outline->nearest(point), d);
+            return outline->outside(point) * outline->nearest(point);
+        }
+#endif
+        return fallback.distance_from_lines<true>(point);
     }
 };
 

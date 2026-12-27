@@ -1,6 +1,6 @@
 #include "ThreadSeams.hpp"
 
-#include "libslic3r/AABBTreeLines.hpp"
+#include "SeamOutline.hpp"
 #include "libslic3r/ExPolygon.hpp"
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Print.hpp"
@@ -15,94 +15,7 @@
 
 #include <tbb/parallel_for.h>
 
-#ifdef PANCAKE_X86_ASM
-#include "libslic3r/asm/Dispatch.hpp"
-#endif
-
 namespace Slic3r::SeamPlacerImpl {
-
-#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
-namespace {
-
-struct alignas(64) SegmentBlock {
-    double ax[8], ay[8], bx[8], by[8];
-    double min_x, max_x;
-};
-
-static_assert(offsetof(SegmentBlock, min_x) == 256 && offsetof(SegmentBlock, max_x) == 264);
-extern "C" double pancake_thread_distance(const SegmentBlock *const *, size_t, double, double);
-const bool use_thread_distance = avx512_enabled("PANCAKE_DISABLE_SEAMS_ASM");
-
-class ThreadBands {
-    std::vector<SegmentBlock> blocks;
-    std::vector<std::vector<const SegmentBlock *>> bands;
-    double bottom, scale;
-
-    size_t band(double y) const
-    {
-        return size_t(std::clamp((y - bottom) * scale, 0., double(bands.size() - 1)));
-    }
-
-public:
-    void build(const std::vector<Linef> &lines)
-    {
-        if (!use_thread_distance || lines.empty())
-            return;
-        bottom = lines.front().a.y();
-        double top = bottom;
-        for (const Linef &line : lines) {
-            bottom = std::min({bottom, line.a.y(), line.b.y()});
-            top = std::max({top, line.a.y(), line.b.y()});
-        }
-        scale = 255. / std::max(255., top - bottom);
-        bands.resize(1 + size_t((top - bottom) * scale));
-        blocks.resize((lines.size() + 7) / 8);
-        size_t entries = 0;
-        for (size_t i = 0; i < blocks.size(); ++i) {
-            SegmentBlock &b = blocks[i];
-            b.min_x = b.max_x = lines[8 * i].a.x();
-            double low = lines[8 * i].a.y(), high = low;
-            for (size_t k = 0; k < 8; ++k) {
-                const size_t j = 8 * i + k;
-                const Linef &line = lines[std::min(j, lines.size() - 1)];
-                const Vec2d &a = j < lines.size() ? line.a : line.b;
-                b.ax[k] = a.x();
-                b.ay[k] = a.y();
-                b.bx[k] = line.b.x();
-                b.by[k] = line.b.y();
-                b.min_x = std::min({b.min_x, a.x(), line.b.x()});
-                b.max_x = std::max({b.max_x, a.x(), line.b.x()});
-                low = std::min({low, a.y(), line.b.y()});
-                high = std::max({high, a.y(), line.b.y()});
-            }
-            const size_t first = band(low - 1.), last = band(high + 1.);
-            entries += last - first + 1;
-            if (entries > 32 * blocks.size()) {
-                bands.clear();
-                blocks.clear();
-                return;
-            }
-            for (size_t k = first; k <= last; ++k)
-                bands[k].push_back(&b);
-        }
-    }
-
-    double distance(const Vec2d &point, const AABBTreeLines::LinesDistancer<Linef> &outline, bool hole) const
-    {
-        if (!bands.empty()) {
-            const auto &row = bands[band(point.y())];
-            const double d = row.empty() ? 1. : pancake_thread_distance(row.data(), row.size(), point.x(), point.y());
-            if (std::abs(d) < 1. || (hole ? d == -1. : d == 1.))
-                return d;
-            if (std::abs(d) == 1.)
-                return std::copysign(outline.distance_from_lines<false>(point), d);
-        }
-        return outline.distance_from_lines<true>(point);
-    }
-};
-
-}
-#endif
 
 void sink_seams_into_threads(const PrintObject &po, std::vector<PrintObjectSeamData::LayerSeams> &layers)
 {
@@ -116,11 +29,8 @@ void sink_seams_into_threads(const PrintObject &po, std::vector<PrintObjectSeamD
     };
     constexpr double reach = 6.;
     constexpr float shallowest = 0.2f;
-    using Outlines = std::vector<AABBTreeLines::LinesDistancer<Linef>>;
+    using Outlines = std::vector<SeamDistancer>;
     Outlines outsides(layers.size()), holes(layers.size());
-#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
-    std::vector<ThreadBands> outside_bands(layers.size()), hole_bands(layers.size());
-#endif
     std::vector<std::vector<Groove>> grooves(layers.size());
     struct Ring {
         size_t start;
@@ -191,12 +101,8 @@ void sink_seams_into_threads(const PrintObject &po, std::vector<PrintObjectSeamD
             for (const Polygon &polygon : island.holes)
                 hole.emplace_back(polygon);
         }
-        outsides[i] = AABBTreeLines::LinesDistancer<Linef>(to_unscaled_linesf(outside));
-        holes[i] = AABBTreeLines::LinesDistancer<Linef>(to_unscaled_linesf(hole));
-#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
-        outside_bands[i].build(outsides[i].get_lines());
-        hole_bands[i].build(holes[i].get_lines());
-#endif
+        outsides[i] = SeamDistancer(to_unscaled_linesf(outside));
+        holes[i] = SeamDistancer(to_unscaled_linesf(hole));
     });
     tbb::parallel_for(size_t(0), layers.size(), [&](size_t i) {
         if (!has_round[i])
@@ -224,17 +130,13 @@ void sink_seams_into_threads(const PrintObject &po, std::vector<PrintObjectSeamD
             center = origin + center / area;
 
             const Vec2d edge_point = at(0).position.head<2>().cast<double>();
-            const bool is_hole = holes[i].distance_from_lines<false>(edge_point) < outsides[i].distance_from_lines<false>(edge_point);
+            const bool is_hole = holes[i].nearest(edge_point) < outsides[i].nearest(edge_point);
             const Outlines &outlines = is_hole ? holes : outsides;
             auto bump = [&](const Vec2d &point, int step) {
                 float peak = 0.f, back = 0.f;
                 int layers_to_crest = 0;
-                for (int j = int(i) + step; j >= 0 && j < int(layers.size()) && !outlines[j].get_lines().empty() && std::abs(po.layers()[j]->print_z - po.layers()[i]->print_z) < reach; j += step) {
-#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
-                    const double distance = (is_hole ? hole_bands : outside_bands)[j].distance(point, outlines[j], is_hole);
-#else
-                    const double distance = outlines[j].distance_from_lines<true>(point);
-#endif
+                for (int j = int(i) + step; j >= 0 && j < int(layers.size()) && !outlines[j].empty() && std::abs(po.layers()[j]->print_z - po.layers()[i]->print_z) < reach; j += step) {
+                    const double distance = outlines[j].distance(point, is_hole ? 1 : -1);
                     const float out = std::max(0.f, (is_hole ? 1.f : -1.f) * float(distance) - 0.5f * perimeter.flow_width);
                     if (out > peak + 0.02f) {
                         peak = out;
