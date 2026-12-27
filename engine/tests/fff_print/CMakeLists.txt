@@ -1,4 +1,5 @@
 add_executable(nonplanar_slice_tool nonplanar_slice_tool.cpp)
+target_compile_definitions(nonplanar_slice_tool PRIVATE CEREAL_RAPIDJSON_NAMESPACE=pancake_catalog_json)
 target_link_libraries(nonplanar_slice_tool test_common libslic3r)
 set_property(TARGET nonplanar_slice_tool PROPERTY FOLDER "tests")
 
