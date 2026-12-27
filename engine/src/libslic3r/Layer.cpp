@@ -361,6 +361,7 @@ void Layer::make_perimeters()
 
 	        if (layerms.size() == 1) {
 	            (*layerm)->fill_surfaces.surfaces.clear();
+                (*layerm)->fill_no_overlap_expolygons.clear();
                 (*layerm)->make_perimeters(reach_neighbours(*this, {*layerm}, (*layerm)->slices), {*layerm}, &(*layerm)->fill_surfaces, &(*layerm)->fill_no_overlap_expolygons);
 	            (*layerm)->fill_expolygons = to_expolygons((*layerm)->fill_surfaces.surfaces);
 	        } else {

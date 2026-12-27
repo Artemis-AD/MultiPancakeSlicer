@@ -866,7 +866,7 @@ protected:
     const Layer*                        m_layer;
     bool                                m_object_layer_over_raft;
     ExtrusionRole                       m_last_extrusion_role;
-    ExtrusionRole                       m_last_notgapfill_extrusion_role;
+    ExtrusionRole                       m_last_notgapfill_extrusion_role{ erNone };
     float                               m_last_height{ 0.0f };
     float                               m_last_layer_z{ 0.0f };
     float                               m_max_layer_z{ 0.0f };

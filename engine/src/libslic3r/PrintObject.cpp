@@ -2146,6 +2146,8 @@ bool PrintObject::invalidate_state_by_config_options(
             steps.emplace_back(posSlice);
         if (deform && deform_keys.count(opt_key) > 0)
             steps.emplace_back(posPerimeters);
+        if (opt_key == "sparse_infill_density" && this->num_printing_regions() > 1)
+            steps.emplace_back(posPerimeters);
         if (   opt_key == "brim_width"
             || opt_key == "leading_brim_length"
             || opt_key == "extra_brim_width"
@@ -2297,7 +2299,8 @@ bool PrintObject::invalidate_state_by_config_options(
             bool clip = m_config.nonplanar_mode.value == NonplanarMode::Auto;
             for (size_t region_id = 0; region_id < this->num_printing_regions() && !clip; ++region_id)
                 clip = Nonplanar::overhangs_enabled(this->printing_region(region_id).config(), m_config) ||
-                       Nonplanar::bridges_enabled(this->printing_region(region_id).config(), m_config);
+                       Nonplanar::bridges_enabled(this->printing_region(region_id).config(), m_config) ||
+                       this->printing_region(region_id).config().wave_overhangs.value;
             if (clip)
                 steps.emplace_back(posPerimeters);
             if (m_config.support_top_z_distance == 0.) {
@@ -2386,6 +2389,12 @@ bool PrintObject::invalidate_state_by_config_options(
         } else if (
                opt_key == "interface_shells"
             || opt_key == "infill_multiline"
+            || opt_key == "infill_anchor"
+            || opt_key == "infill_anchor_max"
+            || opt_key == "infill_overhang_angle"
+            || opt_key == "internal_solid_infill_pattern"
+            || opt_key == "lateral_lattice_angle_1"
+            || opt_key == "lateral_lattice_angle_2"
             || opt_key == "infill_combination"
             || opt_key == "infill_combination_max_layer_height"
             || opt_key == "bottom_shell_thickness"
@@ -2413,23 +2422,23 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "bridge_line_width"
             || opt_key == "bridge_density"
             || opt_key == "internal_bridge_density") {
+            if (opt_key == "interface_shells" || opt_key == "internal_solid_filament_id" || opt_key == "sparse_infill_line_width" ||
+                opt_key == "align_infill_direction_to_model" || opt_key == "bridge_angle" || opt_key == "relative_bridge_angle" ||
+                opt_key == "bridge_line_width")
+                steps.emplace_back(posPerimeters);
+            if (opt_key == "bottom_shell_thickness" && m_print->config().spiral_mode.value)
+                steps.emplace_back(posSlice);
             steps.emplace_back(posPrepareInfill);
         } else if (
                opt_key == "top_surface_pattern"
             || opt_key == "bottom_surface_pattern"
             || opt_key == "top_surface_fill_order"
             || opt_key == "bottom_surface_fill_order"
-            || opt_key == "internal_solid_infill_pattern"
             || opt_key == "external_fill_link_max_length"
-            || opt_key == "infill_anchor"
-            || opt_key == "infill_anchor_max"
             || opt_key == "top_surface_line_width"
             || opt_key == "bottom_surface_density"
             || opt_key == "initial_layer_line_width"
             || opt_key == "small_area_infill_flow_compensation"
-            || opt_key == "lateral_lattice_angle_1"
-            || opt_key == "lateral_lattice_angle_2"
-            || opt_key == "infill_overhang_angle"
             || opt_key == "top_texture"
             || opt_key == "top_texture_depth"
             || opt_key == "top_texture_pitch") {
@@ -2618,9 +2627,13 @@ bool PrintObject::invalidate_step(PrintObjectStep step)
 
     if (step == posPerimeters) {
 		invalidated |= this->invalidate_steps({ posNonplanarProjection, posPrepareInfill, posInfill, posIroning, posNonplanar, posContouring, posSimplifyPath, posSimplifyInfill });
+        if (this->has_support_material())
+            invalidated |= this->invalidate_steps({ posSupportMaterial, posSimplifySupportPath });
         invalidated |= m_print->invalidate_steps({ psSkirtBrim });
     } else if (step == posPrepareInfill) {
-        invalidated |= this->invalidate_steps({ posNonplanarProjection, posInfill, posIroning, posNonplanar, posContouring, posSimplifyPath, posSimplifyInfill });
+        invalidated |= this->invalidate_steps({ posNonplanarProjection, posInfill, posIroning, posNonplanar, posContouring, posSimplifyInfill });
+        if (this->has_support_material())
+            invalidated |= this->invalidate_steps({ posSupportMaterial, posSimplifySupportPath });
     } else if (step == posInfill) {
         invalidated |= this->invalidate_steps({ posNonplanarProjection, posIroning, posNonplanar, posContouring, posSimplifyInfill });
         invalidated |= m_print->invalidate_steps({ psSkirtBrim });

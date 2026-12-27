@@ -853,7 +853,7 @@ public:
     void restore_painting(const std::optional<TriangleSelector::SavedPainting>& saved, bool keep_existing_paint = false);
 
     mutable std::vector<int> mmuseg_extruders;
-    mutable Timestamp        mmuseg_ts;
+    mutable Timestamp        mmuseg_ts{ 0 };
 
     std::optional<TextConfiguration> text_configuration;
 
