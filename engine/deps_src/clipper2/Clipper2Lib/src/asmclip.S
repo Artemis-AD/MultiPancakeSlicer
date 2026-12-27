@@ -207,6 +207,9 @@ c_absmask:  .quad 0x7fffffffffffffff, 0x7fffffffffffffff
 .p2align 6
 c_oddlanes: .quad 1, 3, 5, 7, 9, 11, 13, 15
 .p2align 6
+c_count: .quad 0, 1, 2, 3, 4, 5, 6, 7
+c_count4: .long 0, 1, 2, 3, 4, 5, 6, 7
+.p2align 6
 c_swaps:
     .quad 1, 0, 2, 3, 4, 5, 6, 7
     .quad 0, 2, 1, 3, 4, 5, 6, 7
@@ -278,11 +281,39 @@ c_signbit16: .quad 0x8000000000000000, 0
 776:
 .endm
 
+.macro find_descents
+    vmovdqa64 zmm1, zmm25
+    xor ecx, ecx
+    mov r8d, -1
+    xor r9d, r9d
+.p2align 4
+771:
+    vmovdqa64 zmm0, [r15+rcx*8+CXC]
+    valignq zmm2, zmm0, zmm1, 7
+    vmovdqa64 zmm1, zmm0
+    vpcmpgtq k1, zmm2, zmm0
+    kmovb eax, k1
+    lzcnt edi, eax
+    xor edi, 31
+    add edi, ecx
+    tzcnt edx, eax
+    lea edx, [rdx+rcx]
+    cmovc edx, r8d
+    cmovnc r9d, edi
+    cmp edx, r8d
+    cmovb r8d, edx
+    add ecx, 8
+    cmp ecx, r14d
+    jb 771b
+.endm
+
 .macro one_swap mask, many
-    lea eax, [\mask-1]
-    test eax, \mask
-    jnz \many
-    tzcnt edi, \mask
+    tzcnt r8d, \mask
+    lzcnt r9d, \mask
+    xor r9d, 31
+    cmp r8d, r9d
+    jne \many
+    mov edi, r8d
     mov rax, [r15+rdi*8+CXC-8]
     cmp rax, [r15+rdi*8+CXC+8]
     jg \many
@@ -3498,34 +3529,6 @@ endfn add_node
 fn build_nodes
     push rbx
     mov dword ptr [r15+H_NODEEND], NODES
-    mov rax, 0x8000000000000000
-    vpbroadcastq zmm1, rax
-    xor ecx, ecx
-    mov r8, -1
-    xor r9d, r9d
-1:
-    vmovdqa64 zmm0, [r15+rcx*8+CXC]
-    valignq zmm2, zmm0, zmm1, 7
-    vmovdqa64 zmm1, zmm0
-    vpcmpgtq k1, zmm2, zmm0
-    kortestb k1, k1
-    jnz 3f
-2:
-    add rcx, 8
-    cmp rcx, r14
-    jb 1b
-    jmp 4f
-3:
-    kmovb eax, k1
-    tzcnt edx, eax
-    add rdx, rcx
-    cmp r8, -1
-    cmove r8, rdx
-    lzcnt edx, eax
-    mov r9d, 31
-    sub r9d, edx
-    add r9, rcx
-    jmp 2b
 4:
     mov rax, [r15+r8*8+CXC]
     mov rdx, [r15+r8*8+CXC-8]
@@ -3559,6 +3562,11 @@ fn build_nodes
     mov r9, rcx
     jmp 8b
 9:
+    mov rax, r9
+    sub rax, r8
+    cmp rax, 8
+    jb .Lix_few
+.Lix_merge:
     mov rax, r8
 10:
     mov [r15+rax*4+ORD], eax
@@ -3672,6 +3680,78 @@ fn build_nodes
 .Lix_next:
     add rbx, rbx
     jmp .Lix_level
+.Lix_few:
+    push rbp
+    push r12
+    push r14
+    mov [r15+H_LO], r8
+    mov [r15+H_HI], r9
+    mov r12, r8
+    mov r14, rax
+    mov rcx, r8
+    and rcx, -8
+    mov edx, r8d
+    and edx, 7
+    vpbroadcastq zmm30, rdx
+    vpaddq zmm30, zmm30, [rip+c_count]
+    vmovdqa64 zmm29, [r15+rcx*8+CXC]
+    vpermt2q zmm29, zmm30, [r15+rcx*8+CXC+64]
+    vpbroadcastd ymm30, r8d
+    vpaddd ymm30, ymm30, [rip+c_count4]
+    vmovdqu32 [r15+r8*4+WHERE], ymm30
+    mov ebp, 1
+.Lif_right:
+    lea rsi, [r12+rbp]
+    vpcmpgtq k1, zmm29, qword ptr [r15+rsi*8+CXC]{1to8}
+    kmovb ebx, k1
+    bzhi ebx, ebx, ebp
+    test ebx, ebx
+    jz .Lif_next
+.Lif_left:
+    lzcnt edi, ebx
+    xor edi, 31
+    btr ebx, edi
+    add rdi, r12
+    lea rsi, [r12+rbp]
+    call node_point
+    mov eax, [r15+H_NODEEND]
+    mov [r15+rax], r9
+    mov [r15+rax+8], r8
+    mov [r15+rax+NA], edi
+    mov [r15+rax+NB], esi
+    add eax, 32
+    mov [r15+H_NODEEND], eax
+    test ebx, ebx
+    jnz .Lif_left
+.Lif_next:
+    inc ebp
+    cmp ebp, r14d
+    jbe .Lif_right
+    pop r14
+    pop r12
+    pop rbp
+    lea rsi, [r15+NODES]
+    mov edi, [r15+H_NODEEND]
+    add rdi, r15
+    call insertion32
+    lea rcx, [r15+NODES+32]
+1:
+    cmp rcx, rdi
+    jae 2f
+    mov rax, [rcx]
+    mov rdx, [rcx+8]
+    xor rax, [rcx-32]
+    xor rdx, [rcx-24]
+    add rcx, 32
+    or rax, rdx
+    jnz 1b
+    mov dword ptr [r15+H_NODEEND], NODES
+    mov r8, [r15+H_LO]
+    mov r9, [r15+H_HI]
+    jmp .Lix_merge
+2:
+    pop rbx
+    ret
 .Lix_sort:
     pop rbx
     mov eax, [r15+H_NODEEND]
@@ -4918,28 +4998,10 @@ fn sweep
     mov r13, rbp
     jmp .Lwd_beam
 .Lwd_unsorted:
-    vmovdqa64 zmm1, zmm25
-    xor ecx, ecx
-    xor r8d, r8d
-    xor edi, edi
-.p2align 4
-1:
-    vmovdqa64 zmm0, [r15+rcx*8+CXC]
-    valignq zmm2, zmm0, zmm1, 7
-    vmovdqa64 zmm1, zmm0
-    vpcmpgtq k1, zmm2, zmm0
-    kmovb eax, k1
-    popcnt edx, eax
-    add r8d, edx
-    tzcnt edx, eax
-    add edx, ecx
-    test eax, eax
-    cmovnz edi, edx
-    add ecx, 8
-    cmp ecx, r14d
-    jb 1b
-    cmp r8d, 1
+    find_descents
+    cmp r8d, r9d
     jne .Lwd_many
+    mov edi, r8d
     mov rax, [r15+rdi*8+CXC-8]
     cmp rax, [r15+rdi*8+CXC+8]
     jg .Lwd_many
@@ -8131,6 +8193,7 @@ fn open_sweep
     mov r13, rbp
     jmp .Lop0_beam
 .Los_unsorted:
+    find_descents
     call intersect_open
     jmp .Lop0_beam
 .Los_tops_from:
