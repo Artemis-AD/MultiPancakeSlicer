@@ -2181,10 +2181,6 @@
           "title": "Infill",
           "options": [
             "sparse_infill_density",
-            "adaptive_stress_infill",
-            "adaptive_stress_max_density",
-            "adaptive_stress_source",
-            "adaptive_stress_loads",
             "fill_multiline",
             "sparse_infill_pattern",
             "z_rivets",
@@ -2230,47 +2226,6 @@
               "source": "src/slic3r/GUI/Tab.cpp:3029",
               "modes": {
                 "sparse_infill_density": "Simple"
-              }
-            },
-            {
-              "options": [
-                "adaptive_stress_infill"
-              ],
-              "source": "src/slic3r/GUI/Tab.cpp",
-              "modes": {
-                "adaptive_stress_infill": "Simple"
-              }
-            },
-            {
-              "options": [
-                "adaptive_stress_max_density"
-              ],
-              "source": "src/slic3r/GUI/Tab.cpp",
-              "modes": {
-                "adaptive_stress_max_density": "Simple"
-              }
-            },
-            {
-              "options": [
-                "adaptive_stress_source"
-              ],
-              "source": "src/slic3r/GUI/Tab.cpp",
-              "modes": {
-                "adaptive_stress_source": "Simple"
-              }
-            },
-            {
-              "options": [
-                "adaptive_stress_loads"
-              ],
-              "source": "src/slic3r/GUI/Tab.cpp",
-              "modes": {
-                "adaptive_stress_loads": "Simple"
-              },
-              "overrides": {
-                "adaptive_stress_loads": {
-                  "mode": "Simple"
-                }
               }
             },
             {
@@ -2595,6 +2550,70 @@
               "source": "src/slic3r/GUI/Tab.cpp",
               "modes": {
                 "weigh_down_base": "Simple"
+              }
+            }
+          ],
+          "source": "src/slic3r/GUI/Tab.cpp:3028",
+          "icon": "param_infill"
+        },
+        {
+          "title": "Where it is stressed",
+          "options": [
+            "adaptive_stress_infill",
+            "adaptive_stress_max_density",
+            "adaptive_stress_walls",
+            "adaptive_stress_source",
+            "adaptive_stress_loads"
+          ],
+          "lines": [
+            {
+              "options": [
+                "adaptive_stress_infill"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "adaptive_stress_infill": "Simple"
+              }
+            },
+            {
+              "options": [
+                "adaptive_stress_max_density"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "adaptive_stress_max_density": "Simple"
+              }
+            },
+            {
+              "options": [
+                "adaptive_stress_walls"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "adaptive_stress_walls": "Simple"
+              }
+            },
+            {
+              "options": [
+                "adaptive_stress_source"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "adaptive_stress_source": "Simple"
+              }
+            },
+            {
+              "options": [
+                "adaptive_stress_loads"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "adaptive_stress_loads": "Simple"
+              },
+              "overrides": {
+                "adaptive_stress_loads": {
+                  "mode": "Simple"
+                }
               }
             }
           ],
@@ -5570,6 +5589,7 @@
     "adaptive_stress_source": "Simple",
     "adaptive_stress_loads": "Simple",
     "adaptive_stress_max_density": "Simple",
+    "adaptive_stress_walls": "Simple",
     "fill_multiline": "Simple",
     "sparse_infill_pattern": "Simple",
     "z_rivets": "Simple",
@@ -9543,14 +9563,31 @@
     },
     {
       "options": [
-        "adaptive_stress_source",
-        "adaptive_stress_loads",
         "adaptive_stress_max_density"
       ],
       "condition": "((sparse_infill_density > 0) && sparse_infill_density < 100 && adaptive_stress_infill)",
       "effect": "visible",
       "source": "src/slic3r/GUI/ConfigManipulation.cpp",
       "condition_source": "have_adaptive_stress"
+    },
+    {
+      "options": [
+        "adaptive_stress_walls"
+      ],
+      "condition": "((sparse_infill_density > 0) && sparse_infill_density < 100 && wall_loops > 1)",
+      "effect": "visible",
+      "source": "src/slic3r/GUI/ConfigManipulation.cpp",
+      "condition_source": "have_infill && have_perimeters"
+    },
+    {
+      "options": [
+        "adaptive_stress_source",
+        "adaptive_stress_loads"
+      ],
+      "condition": "((sparse_infill_density > 0) && sparse_infill_density < 100 && (adaptive_stress_infill || adaptive_stress_walls > 0))",
+      "effect": "visible",
+      "source": "src/slic3r/GUI/ConfigManipulation.cpp",
+      "condition_source": "have_stress_field"
     },
     {
       "options": [
@@ -9587,7 +9624,7 @@
     {
       "function": "TabPrint::build",
       "pages": 6,
-      "groups": 47
+      "groups": 48
     }
   ],
   "extraction_warnings": [],

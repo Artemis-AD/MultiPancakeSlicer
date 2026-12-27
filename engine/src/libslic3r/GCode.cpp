@@ -199,6 +199,7 @@ using namespace std::literals::string_view_literals;
 #include "Slicing.hpp"
 #include "ZRivets.hpp"
 #include "BrickWalls.hpp"
+#include "WallStrips.hpp"
 
 namespace fs = boost::filesystem;
 
@@ -8535,6 +8536,8 @@ void GCode::append_full_config(const Print &print, std::string &str)
         return object->config().nonplanar_mode.value == NonplanarMode::Stress;
     });
     const bool flex = std::any_of(print.objects().begin(), print.objects().end(), [](const PrintObject *object) {
+        if (object->config().adaptive_stress_walls.value > 0)
+            return true;
         for (size_t i = 0; i < object->num_printing_regions(); ++i)
             if (object->printing_region(i).config().adaptive_stress_infill.value)
                 return true;
@@ -10084,7 +10087,7 @@ void GCode::extrude_infill(std::string &gcode, const Print &print, const std::ve
     std::vector<const ExtrusionEntity*>           extrusions;
     std::vector<std::unique_ptr<ExtrusionEntity>> reversed;
     const std::string                             extrusion_name = ironing ? "ironing" : "infill";
-    std::vector<const ExtrusionEntity*>           pours;
+    std::vector<const ExtrusionEntity*>           pours, strips;
     for (const ObjectByExtruder::Island::Region &region : by_region)
         if (! region.infills.empty()) {
             if (this->joins_ahead(gcode, size_t(&region - by_region.data()), 0))
@@ -10092,8 +10095,12 @@ void GCode::extrude_infill(std::string &gcode, const Print &print, const std::ve
             extrusions.clear();
             extrusions.reserve(region.infills.size());
             pours.clear();
+            strips.clear();
             for (const ExtrusionEntity *ee : region.infills)
-                if (!ironing && is_z_rivet_pour(*ee))
+                if (is_wall_strip(*ee)) {
+                    if (!ironing)
+                        strips.emplace_back(ee);
+                } else if (!ironing && is_z_rivet_pour(*ee))
                     pours.emplace_back(ee);
                 else if ((ee->role() == erIroning) == ironing && staggered_line(*ee).raise() == 0. &&
                     !(curved_tops_mode(m_config.nonplanar_mode.value) && has_nonplanar_source(*ee))) {
@@ -10103,6 +10110,14 @@ void GCode::extrude_infill(std::string &gcode, const Print &print, const std::ve
                     else
                         extrusions.emplace_back(ee);
                 }
+            if (!strips.empty()) {
+                this->apply_region_config(print.get_print_region(&region - &by_region.front()));
+                std::vector<std::unique_ptr<ExtrusionEntity>> unused;
+                chain_and_reorder_extrusion_entities(strips, m_last_pos.to_point(), unused);
+                for (const ExtrusionEntity *strip : strips)
+                    for (const ExtrusionEntity *line : static_cast<const ExtrusionEntityCollection *>(strip)->entities)
+                        this->extrude_entity(gcode, *line, "perimeter");
+            }
             if (! extrusions.empty()) {
                 this->apply_region_config(print.get_print_region(&region - &by_region.front()));
                 const bool fallback = m_layer != nullptr && m_layer->object()->curved_fallback_zaa();

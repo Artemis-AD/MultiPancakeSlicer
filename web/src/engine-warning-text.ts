@@ -23,6 +23,8 @@ const WARNING_TEXTS: Record<string, ((p: Record<string, unknown>) => string) | n
   stress_flat: () => 'Stress-aligned layers would hit the part, so it printed flat',
   stress_limited: () => 'Stress-aligned layers were limited on this part',
   stress_infill_skipped: () => 'Infill is even, the stress could not be worked out',
+  stress_walls_skipped: () => 'No extra walls were added',
+  stress_loads_missing: () => 'No load is marked, so the stress is a guess',
   auto_morph_to_curved_tops: () => 'Auto printed Curved tops so the nozzle stays clear',
   auto_printed_curved: () => 'Auto printed it curved',
   auto_switched_flat: (p) => `Switched from ${p.method === 'oneshot' ? 'One-shot' : 'Auto'} to flat layers`,
@@ -77,7 +79,7 @@ const WARNING_TEXTS: Record<string, ((p: Record<string, unknown>) => string) | n
   sla_hollowing_unsuitable: () => "This model can't be hollowed",
   object_warning: null,
 };
-const WITH_DETAIL = new Set(['curved_top_flat_share', 'curved_shells_only', 'smooth_morph_limited', 'stress_limited', 'stress_infill_skipped', 'auto_printed_curved', 'auto_switched_flat',
+const WITH_DETAIL = new Set(['curved_top_flat_share', 'curved_shells_only', 'smooth_morph_limited', 'stress_limited', 'stress_infill_skipped', 'stress_walls_skipped', 'auto_printed_curved', 'auto_switched_flat',
   'slant_flat', 'multiplanar_auto', 'rotary_planar', 'filament_changes_not_reduced', 'sublayer_walls_skipped', 'loop_pile_skipped', 'brick_walls_skipped', 'brick_walls_limited', 'vase_waves_skipped', 'vase_waves_limited', 'atom_toolpath_note', 'may_need_support',
   'precise_seam', 'imex_mode_fallback', 'clearance_hits', 'clearance_repair_summary', 'clearance_residual_hits', 'head_profile_fallback']);
 

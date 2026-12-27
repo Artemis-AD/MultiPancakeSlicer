@@ -4,41 +4,43 @@ import type { Config, ConfigValue } from './api/types';
 import { DEMO } from './demo/config';
 import { OPTIONS } from './options';
 import { meshSignature, plateDescription, plateJson } from './plater/geometry';
-import { buildHeat, dropHeat, type Heat } from './plater/stressHeat';
-import { ADAPTIVE, ADAPTIVE_MAX, ADAPTIVE_SOURCE } from './plater/stressLoads';
+import { buildHeat, dropHeat, type Heat, type HeatViews } from './plater/stressHeat';
+import { ADAPTIVE, ADAPTIVE_MAX, ADAPTIVE_SOURCE, WALLS } from './plater/stressLoads';
 import { stressObject, stressShown, subscribeStress } from './plater/stressOverlay';
 import { aloneOnBed, firstLayer, jobFields } from './slice-input';
 import { effectiveConfig, getState, subscribeStore, type PlateObject, type State } from './state/store';
 import { canPreviewStress, followsStress, previewUnsupported, readsStressFile, stressDigest, STRESS_FILE } from './stress';
 
-interface RawObject { index: number; cell: number; min: [number, number, number]; size: [number, number, number]; level: string; error?: string }
+interface RawObject { index: number; cell: number; min: [number, number, number]; size: [number, number, number]; stress: string; level?: string; strips?: string; no_strips?: string; strength?: number; error?: string }
 interface RawPreview { schema: string; objects: RawObject[] }
 
 export type AdaptiveSource = 'auto' | 'loads' | 'file';
-export interface AdaptiveInfill { on: boolean; source: AdaptiveSource; low: number; high: number }
+export interface StressPlan { on: boolean; source: AdaptiveSource; low: number; high: number; walls: number; loops: number }
 export interface StressPreview { state: 'off' | 'busy' | 'ready' | 'failed'; object?: number; heat?: Heat; error?: string }
 
 const text = (v: ConfigValue | undefined) => String((Array.isArray(v) ? v[0] : v) ?? '').trim();
 const percent = (v: ConfigValue | undefined, fallback: number) => { const n = parseFloat(text(v)); return Number.isFinite(n) ? n : fallback; };
-export function adaptiveInfill(config: Config): AdaptiveInfill {
+export function stressPlan(config: Config): StressPlan {
   const source = text(config[ADAPTIVE_SOURCE]);
   return { on: !!OPTIONS[ADAPTIVE] && ['1', 'true'].includes(text(config[ADAPTIVE])), source: source === 'loads' || source === 'file' ? source : 'auto',
-    low: percent(config.sparse_infill_density, 0), high: percent(config[ADAPTIVE_MAX], 50) };
+    low: percent(config.sparse_infill_density, 0), high: percent(config[ADAPTIVE_MAX], 50),
+    walls: OPTIONS[WALLS] ? percent(config[WALLS], 0) : 0, loops: percent(config.wall_loops, 2) };
 }
-export const adaptiveRuns = (a: AdaptiveInfill) => a.on && a.low > 0 && a.low < a.high;
+export const infillRuns = (p: StressPlan) => p.on && p.low > 0 && p.low < p.high;
+export const wallsRun = (p: StressPlan) => p.walls > 1 && p.loops > 1 && p.low > 0 && p.low < 100;
 
 const GIZMOS = new Set(['none', 'move', 'rotate', 'scale', 'loads']), SHAPED_BY = new Set(['Strength', 'Quality']);
-const valuesOf = (s: State, o: PlateObject): Config => ({ ...effectiveConfig(s, 'process'), ...o.settings });
+export const stressValues = (s: State, o: PlateObject): Config => ({ ...effectiveConfig(s, 'process'), ...o.settings });
 
 function wanted(s: State): PlateObject | null {
-  if (DEMO || !s.api || s.api.mock || s.project || s.tab !== 'prepare' || !stressShown() || !canPreviewStress() || !GIZMOS.has(s.gizmo)) return null;
+  if (DEMO || !s.api || s.api.mock || s.project || s.tab !== 'prepare' || !(stressShown() || s.gizmo === 'loads') || !canPreviewStress() || !GIZMOS.has(s.gizmo)) return null;
   const o = stressObject(s);
   if (!o || o.project || followsStress(s)(o)) return null;
-  const values = valuesOf(s, o), adaptive = adaptiveInfill(values);
-  return adaptiveRuns(adaptive) && (adaptive.source !== 'file' || stressDigest(values[STRESS_FILE])) ? o : null;
+  const values = stressValues(s, o), plan = stressPlan(values);
+  return (s.gizmo === 'loads' || infillRuns(plan) || wallsRun(plan)) && (plan.source !== 'file' || stressDigest(values[STRESS_FILE])) ? o : null;
 }
 
-const alone = (o: PlateObject, s: State) => aloneOnBed({ ...o, instances: [{ ...o.instances[0], rotZ: 0 }] }, s);
+export const alone = (o: PlateObject, s: State) => aloneOnBed({ ...o, instances: [{ ...o.instances[0], rotZ: 0 }] }, s);
 
 function keyOf(s: State, o: PlateObject): string {
   const process = Object.entries(effectiveConfig(s, 'process')).filter(([k]) => SHAPED_BY.has(OPTIONS[k]?.category ?? ''));
@@ -76,13 +78,18 @@ function keep(at: string, heat: Heat) {
   }
 }
 
-function decode(raw: RawPreview | undefined): RawObject & { levels: Uint8Array } {
+function decode(raw: RawPreview | undefined): RawObject & { views: HeatViews } {
   const o = raw?.schema === 'pancake.stress-preview.v1' ? raw.objects?.[0] : undefined;
   if (!o) throw new Error('No stress came back for this part');
   if (o.error) throw new Error(o.error);
-  const levels = Uint8Array.from(atob(o.level), (c) => c.charCodeAt(0)), cells = o.size.reduce((a, b) => a * b, 1);
-  if (!(o.cell > 0) || !cells || levels.length !== cells) throw new Error('The stress preview could not be read');
-  return { ...o, levels };
+  const cells = o.size.reduce((a, b) => a * b, 1), views: HeatViews = {};
+  for (const [view, text] of [['stress', o.stress], ['infill', o.level], ['walls', o.strips]] as const) {
+    if (!text) continue;
+    views[view] = Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+    if (views[view].length !== cells) throw new Error('The stress preview could not be read');
+  }
+  if (!(o.cell > 0) || !cells || !views.stress) throw new Error('The stress preview could not be read');
+  return { ...o, views };
 }
 
 async function request(at: string, id: number) {
@@ -110,9 +117,9 @@ async function request(at: string, id: number) {
       done: (status) => {
         if (running !== mine) return;
         try {
-          const { levels, ...grid } = decode(status.record as unknown as RawPreview | undefined);
+          const { cell, min, size, views, strength, no_strips } = decode(status.record as unknown as RawPreview | undefined);
           running = null;
-          const heat = buildHeat(o, { ...grid, level: levels });
+          const heat = buildHeat(o, { cell, min, size }, views, strength, no_strips);
           keep(at, heat);
           if (key === at) show({ state: 'ready', object: id, heat });
         } catch (error) {

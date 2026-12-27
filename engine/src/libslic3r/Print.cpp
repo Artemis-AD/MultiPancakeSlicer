@@ -1959,6 +1959,10 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
                      "brim_type", object->model_object());
     }
 
+    for (const PrintObject *object : m_objects)
+        if (const int extra = object->config().adaptive_stress_walls.value; extra < 0 || extra > 6 || extra % 2 != 0)
+            return { L("Extra walls where it is stressed must be 0, 2, 4 or 6."), object, "adaptive_stress_walls" };
+
     if (!m_config.enable_mixed_color_sublayer.value) {
         const auto &is_mixed = m_config.filament_is_mixed.values;
         const auto &gradient = m_config.filament_mixed_gradient.values;

@@ -91,6 +91,7 @@ export function CanvasToolbar() {
   const arrangeAt = useRef<HTMLSpanElement>(null);
   const rare: MenuEntry[] = [
     {label: 'Auto orient', shortcut: 'Q', icon: menuGlyph('toolbar_orient'), action: () => toolbarOperation('orient'), disabled: !hasObjects || project},
+    {label: 'Orient for strength', icon: menuGlyph('toolbar_orient_strength'), action: () => void import('../plater/strengthOrient').then((m) => m.orientForStrength()), disabled: !edit || project},
     {label: 'Add plate', icon: menuGlyph('toolbar_add_plate'), action: addPlate, disabled: !meshPlates},
     {label: 'Add instance', shortcut: '+', icon: menuGlyph('instance_add'), action: addInstance, disabled: !edit || project, tip: locked || undefined},
     {label: 'Remove instance', shortcut: '-', icon: menuGlyph('instance_remove'), action: removeInstance, disabled: instances < 2 || project, tip: locked || undefined},
@@ -100,6 +101,7 @@ export function CanvasToolbar() {
     {label: 'Lay on face', shortcut: 'F', icon: menuGlyph('toolbar_flatten'), action: () => toggle('flatten'), disabled: !edit, checked: gizmo === 'flatten'},
     {label: 'Cut', shortcut: 'C', icon: menuGlyph('toolbar_cut'), action: toggleCut, disabled: !!cutBlock && gizmo !== 'cut', tip: cutBlock ?? undefined},
     {label: 'Measure', shortcut: 'U', icon: menuGlyph('toolbar_measure'), action: () => toggle('measure'), disabled: !sel || !!placeholder, checked: gizmo === 'measure'},
+    {label: 'Strength', icon: menuGlyph('toolbar_strength'), action: () => void import('../plater/loadsTool').then((m) => m.openLoads()), disabled: !edit || project, checked: gizmo === 'loads'},
     {label: 'Variable layer height', icon: menuGlyph('toolbar_variable_layer_height'), action: () => toggle('layers'), disabled: !layers && gizmo !== 'layers'},
     {label: 'Assembly view', icon: menuGlyph('toolbar_assembly'), action: () => setAssembly({on: !assemblyOn}), disabled: !hasObjects && !assemblyOn},
     {label: 'Mesh boolean', shortcut: 'B', icon: menuGlyph('toolbar_meshboolean'), action: toggleBoolean, disabled: !booleanOk && gizmo !== 'boolean'},

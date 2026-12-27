@@ -418,6 +418,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionEnum<AdaptiveStressSource>, adaptive_stress_source))
     ((ConfigOptionPercent, adaptive_stress_max_density))
     ((ConfigOptionString, adaptive_stress_loads))
+    ((ConfigOptionInt, adaptive_stress_walls))
     ((ConfigOptionFloat, nonplanar_conformal_rounding))
     ((ConfigOptionFloat, nonplanar_conformal_fallback_angle))
     ((ConfigOptionInt, nonplanar_conformal_ramp_layers))

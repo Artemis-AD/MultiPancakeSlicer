@@ -503,6 +503,10 @@ set(libslic3r_sources
     FlexFill.hpp
     FlexSolver.cpp
     FlexSolver.hpp
+    StrengthOrient.cpp
+    StrengthOrient.hpp
+    WallStrips.cpp
+    WallStrips.hpp
     HoveringFeet.cpp
     HoveringFeet.hpp
     InsertPauses.cpp

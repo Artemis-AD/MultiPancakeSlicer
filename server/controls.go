@@ -465,7 +465,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			fail(w, http.StatusRequestHeaderFieldsTooLarge, "request_headers_exceed_mib")
 			return
 		}
-		if (r.Method == "PUT" || r.Method == "POST" || r.Method == "PATCH") && r.URL.Path != "/api/jobs" && r.URL.Path != "/api/patch-preview" && r.URL.Path != "/api/top-surfaces/plan" && r.URL.Path != "/api/stress/preview" {
+		if (r.Method == "PUT" || r.Method == "POST" || r.Method == "PATCH") && r.URL.Path != "/api/jobs" && r.URL.Path != "/api/patch-preview" && r.URL.Path != "/api/top-surfaces/plan" && r.URL.Path != "/api/stress/preview" && r.URL.Path != "/api/stress/orient" {
 			controller := http.NewResponseController(w)
 			if body, err := newUploadBody(r.Body, controller, s.cfg.UploadMinRate); err == nil {
 				defer controller.SetReadDeadline(time.Time{})

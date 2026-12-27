@@ -30,7 +30,7 @@ const PreviewLoading = preloadable(() => import('./components/PreviewLoading').t
 const Sidebar = preloadable(() => import('./components/Sidebar').then(m => ({default: m.Sidebar})));
 const ControlHints = preloadable(() => import('./components/ControlHints').then(m => ({default: m.ControlHints})));
 const BrimEarsPanel = preloadable(() => import('./components/BrimEarsPanel'));
-const LoadsPanel = preloadable(() => import('./components/LoadsPanel'));
+const StrengthPanel = preloadable(() => import('./components/StrengthPanel'));
 const TransformPanel = preloadable(() => import('./components/Transform').then(m => ({ default: m.TransformPanel })));
 const ObjectsPanel = preloadable(() => import('./components/ObjectsPanel'));
 const ProfileSlideOut = preloadable(() => import('./profiles/ProfileSlideOut'));
@@ -371,7 +371,7 @@ export default function App() {
             {!empty && <Suspense fallback={null}><ObjectInfo /></Suspense>}
             {!empty && <PrintEstimate />}
             {gizmo === 'brimears' && <Suspense fallback={null}><BrimEarsPanel /></Suspense>}
-            {gizmo === 'loads' && <Suspense fallback={null}><LoadsPanel /></Suspense>}
+            {gizmo === 'loads' && <Suspense fallback={null}><StrengthPanel /></Suspense>}
             {gizmo === 'boolean' && <Suspense fallback={null}><BooleanPanel /></Suspense>}
             {gizmo === 'text' && <Suspense fallback={null}><TextPanel /></Suspense>}
             {gizmo === 'svg' && <Suspense fallback={null}><SvgPanel /></Suspense>}

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { getState } from '../state/store';
 import { instanceMatrix, partBox } from './geometry';
-import { addMark, loadsOf, loadsTarget, loadsUi, removeMark, setForce, setLoadsUi, worldForce, type MarkKind, type MarkRef } from './loadsTool';
+import { addMark, loadsOf, loadsTarget, loadsUi, marksUsed, pickMark, removeMark, setForce, setLoadsUi, worldForce, type MarkKind, type MarkRef } from './loadsTool';
 import type { P3, StressRegion } from './stressLoads';
 import { faceAt, markedFace, stressParts, type StressPart } from './stressRegions';
 
@@ -65,8 +65,10 @@ export class LoadsView {
       if (push) put(new THREE.Mesh(BALL, SOLID), at(tail, new THREE.Vector3(2 * thick, 2 * thick, 2 * thick)), 5);
       this.arrows.push({ index, centre: start, grip, length, push, normal: facing });
     };
-    all.anchors.forEach((r, i) => show('anchors', r, i));
-    all.loads.forEach((r, i) => show('loads', r, i));
+    if (marksUsed(o)) {
+      all.anchors.forEach((r, i) => show('anchors', r, i));
+      all.loads.forEach((r, i) => show('loads', r, i));
+    }
     if (this.hovered && !this.turn) {
       const face = faceAt(this.hovered.part.geometry, this.hovered.tri);
       if (face) put(new THREE.Mesh(face.drawn, SKINS[ui.kind].hover), world.clone().multiply(this.hovered.part.matrix), 4);
@@ -122,7 +124,7 @@ export class LoadsView {
     const mark = this.markAt(part, hit!.tri);
     if (remove) { if (mark) removeMark(target.o, mark); return mark ? 'mark' : null; }
     this.hovered = null;
-    if (mark) setLoadsUi({ kind: mark.kind, picked: mark });
+    if (mark) pickMark(target.o, mark);
     else addMark(target.o, target.inst, part, hit!.tri);
     return 'mark';
   }

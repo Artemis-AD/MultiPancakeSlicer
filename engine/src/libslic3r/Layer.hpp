@@ -68,6 +68,7 @@ public:
     ExPolygons                  fill_expolygons;
     SurfaceCollection           fill_surfaces;
     ExPolygons                  fill_no_overlap_expolygons;
+    std::vector<ExPolygons>     wall_strips;
 
     Polylines          			unsupported_bridge_edges;
 

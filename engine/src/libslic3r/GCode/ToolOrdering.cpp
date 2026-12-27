@@ -8,6 +8,7 @@
 #include "libslic3r/GCode.hpp"
 #include "ToolOrdering.hpp"
 #include "../InsertPauses.hpp"
+#include "../WallStrips.hpp"
 #include "libslic3r/Nonplanar/ConformalBottom.hpp"
 #include "libslic3r/Nonplanar/ConformalShells.hpp"
 #include "Layer.hpp"
@@ -872,6 +873,7 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
             }
 
             bool has_infill             = false;
+            bool has_wall_strips        = false;
             bool has_internal_solid     = false;
             bool has_top_solid_surface  = false;
             bool has_bottom_surface     = false;
@@ -885,6 +887,8 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
                     has_bottom_surface = true;
                 else if (is_solid_infill(role))
                     has_internal_solid = true;
+                else if (is_wall_strip(*fill))
+                    has_wall_strips = true;
                 else if (role != erNone)
                     has_infill = true;
 
@@ -904,10 +908,12 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
                         layer_tools.extruders.emplace_back(region.config().bottom_surface_filament_id);
 	                if (has_infill)
 	                    layer_tools.extruders.emplace_back(region.config().sparse_infill_filament_id);
-                } else if (has_internal_solid || has_top_solid_surface || has_bottom_surface || has_infill)
+	                if (has_wall_strips)
+	                    layer_tools.extruders.emplace_back(region.config().inner_wall_filament_id);
+                } else if (has_internal_solid || has_top_solid_surface || has_bottom_surface || has_infill || has_wall_strips)
             		layer_tools.extruders.emplace_back(extruder_override);
             }
-            if (has_internal_solid || has_top_solid_surface || has_bottom_surface || has_infill)
+            if (has_internal_solid || has_top_solid_surface || has_bottom_surface || has_infill || has_wall_strips)
                 layer_tools.has_object = true;
         }
 

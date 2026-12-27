@@ -19,6 +19,7 @@
 
 #include "../ClipperUtils.hpp"
 #include "../FlexFill.hpp"
+#include "../WallStrips.hpp"
 #include "libslic3r/SVG.hpp"
 #include "../Geometry.hpp"
 #include "../Layer.hpp"
@@ -1720,7 +1721,7 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
             if (surface_fill.params.density > 80.)
                 link_max_length = 3. * f->spacing;
 #endif
-        } else if (flex_infill(m_regions[surface_fill.region_id]->region().config()))
+        } else if (flex_infill(m_regions[surface_fill.region_id]->region().config()) || strip_pairs(this->object()->config()) > 0)
             link_max_length = 3. * surface_fill.params.spacing;
 
         LayerRegion* layerm = this->m_regions[surface_fill.region_id];
@@ -1845,6 +1846,8 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
 				tag_wave_overhang_floor_recursive(dst_entities[i], dist);
 		}
     }
+
+	print_wall_strips(*this);
 
 	for (LayerRegion *layerm : m_regions)
 	    for (const ExtrusionEntity *thin_fill : layerm->thin_fills.entities) {
