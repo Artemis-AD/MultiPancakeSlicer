@@ -1,6 +1,7 @@
 #ifndef slic3r_LayerWorkQueue_hpp_
 #define slic3r_LayerWorkQueue_hpp_
 
+#include "AllowedWorkers.hpp"
 #include "Layer.hpp"
 #include "PackedLayer.hpp"
 
@@ -9,7 +10,6 @@
 #include <cstddef>
 #include <vector>
 #include <tbb/parallel_for.h>
-#include <tbb/task_arena.h>
 #include <tbb/task_group.h>
 
 namespace Slic3r {
@@ -39,7 +39,7 @@ public:
 
     template<class Process> void run_workers(const Process &worker) const
     {
-        const size_t workers = std::min(jobs.size(), size_t(tbb::this_task_arena::max_concurrency()));
+        const size_t workers = std::min(jobs.size(), size_t(allowed_workers()));
         std::atomic<size_t> next{0};
         const auto take = [&](size_t &index) {
             const size_t job = next.fetch_add(1, std::memory_order_relaxed);

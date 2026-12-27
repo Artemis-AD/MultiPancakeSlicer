@@ -53,6 +53,7 @@
 #include "Line.hpp"
 #include "ObjectID.hpp"
 #include "Layer.hpp"
+#include "AllowedWorkers.hpp"
 #include "LayerWorkQueue.hpp"
 #include "LayerGaps.hpp"
 #include "VaseSlopes.hpp"
@@ -5486,7 +5487,7 @@ void GCode::process_layers(
     
     const auto output = output_filters(output_stream, recycled, [&printed_layers](size_t text) { printed_layers.estimated(text); });
     const size_t layers_in_flight = export_layers_in_flight(print, m_release_printed);
-    tbb::task_arena arena(m_release_printed ? std::min(int(layers_in_flight), tbb::this_task_arena::max_concurrency()) : tbb::task_arena::automatic);
+    tbb::task_arena arena(m_release_printed ? std::min(int(layers_in_flight), allowed_workers()) : tbb::task_arena::automatic);
 
     const auto fan_mover = tbb::make_filter<std::string, std::string>(slic3r_tbb_filtermode::serial_in_order,
             [&fan_mover = this->m_fan_mover, &config = this->config(), &writer = this->m_writer](std::string in)->std::string {
@@ -5589,7 +5590,7 @@ void GCode::process_layers(
     
     const auto output = output_filters(output_stream, recycled, [](size_t) {});
     const size_t layers_in_flight = export_layers_in_flight(print, m_release_printed);
-    tbb::task_arena arena(m_release_printed ? std::min(int(layers_in_flight), tbb::this_task_arena::max_concurrency()) : tbb::task_arena::automatic);
+    tbb::task_arena arena(m_release_printed ? std::min(int(layers_in_flight), allowed_workers()) : tbb::task_arena::automatic);
 
     const auto fan_mover = tbb::make_filter<std::string, std::string>(slic3r_tbb_filtermode::serial_in_order,
         [&fan_mover = this->m_fan_mover, &config = this->config(), &writer = this->m_writer](std::string in)->std::string {

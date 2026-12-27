@@ -1,3 +1,4 @@
+#include "libslic3r/AllowedWorkers.hpp"
 #include "libslic3r/ArcFitter.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/CustomGCode.hpp"
@@ -1646,7 +1647,7 @@ void GCodeProcessor::run_post_process()
     const bool copy_lines = export_line.writes_directly() && !m_enable_pre_heating;
     writer.collect_blocks(true);
     constexpr int blocks_at_once = 6;
-    tbb::task_arena arena(std::min(blocks_at_once, tbb::this_task_arena::max_concurrency()));
+    tbb::task_arena arena(std::min(blocks_at_once, allowed_workers()));
     arena.execute([&]() { tbb::parallel_pipeline(blocks_at_once,
         tbb::make_filter<void, std::string>(tbb::filter_mode::serial_in_order, read_block) &
         tbb::make_filter<std::string, ExportBlock>(tbb::filter_mode::parallel,
