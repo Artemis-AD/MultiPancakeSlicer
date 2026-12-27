@@ -1242,6 +1242,7 @@ namespace Clipper2Lib {
 
   void ClipperBase::CleanUp()
   {
+    in_lanes_ = false;
     actives_ = nullptr;
     active_count_ = 0;
     side_active_[0] = side_active_[1] = 0;
@@ -1257,6 +1258,7 @@ namespace Clipper2Lib {
 
   void ClipperBase::CleanUpReuse()
   {
+    in_lanes_ = false;
     actives_ = nullptr;
     active_count_ = 0;
     side_active_[0] = side_active_[1] = 0;
@@ -3059,7 +3061,7 @@ namespace Clipper2Lib {
     size_t lane;
 
     static size_t WidthOf(size_t count) { return count <= 32 || count > 64 ? (count + 7) & ~size_t(7) : count <= 48 ? 48 : 64; }
-    int64_t& X_(size_t i) { return fields[X][i]; }
+    int64_t& x(size_t i) { return fields[X][i]; }
     Active* edge(size_t i) const { return reinterpret_cast<Active*>(fields[Edge][i]); }
 
     static bool Read(int64_t (&values)[Fields], const Active& e, const int64_t y)
@@ -3518,21 +3520,15 @@ namespace Clipper2Lib {
     {
       const size_t width = widths & (0 - widths);
       for (size_t i = crossed.First(lanes.count); i != LaneBits::none; i = crossed.First(lanes.count, i + 2))
-      {
         if (((i + 1) & (0 - (i + 1))) == width)
           AddNewIntersectNode(*lanes.edge(i), *lanes.edge(i + 1), lanes.level, x[i]);
-        }
     }
     ProcessIntersectList();
     intersect_nodes_.clear();
     for (size_t i = crossed.First(lanes.count); i != LaneBits::none; i = crossed.First(lanes.count, i + 2))
-    {
       lanes.Swap(i);
-    }
     for (size_t i = crossed.First(lanes.count); i != LaneBits::none; i = crossed.First(lanes.count, i + 2))
-    {
       MarkLanes(lanes, i > 1 ? i - 2 : 0, i + 4);
-    }
     return true;
   }
 
@@ -3570,8 +3566,8 @@ namespace Clipper2Lib {
   void ClipperBase::StepLane(Lanes& lanes, size_t i)
   {
     Active& e = *lanes.edge(i);
-    if (i > 0) lanes.edge(i - 1)->curr_x = lanes.X_(i - 1);
-    if (i + 1 < lanes.count) lanes.edge(i + 1)->curr_x = lanes.X_(i + 1);
+    if (i > 0) lanes.edge(i - 1)->curr_x = lanes.x(i - 1);
+    if (i + 1 < lanes.count) lanes.edge(i + 1)->curr_x = lanes.x(i + 1);
     const size_t changes = join_changes_;
     if (IsHotEdge(e)) AddOutPt(e, e.top);
     UpdateEdgeIntoAEL(&e);
@@ -3657,11 +3653,11 @@ namespace Clipper2Lib {
       size_t at = lanes.LeftOf(left->curr_x);
       for (; at < lanes.count; ++at)
       {
-        lanes.edge(at)->curr_x = lanes.X_(at);
+        lanes.edge(at)->curr_x = lanes.x(at);
         if (!IsValidAelOrder(*lanes.edge(at), *left)) break;
       }
       if (at > 0 && at < lanes.count && lanes.edge(at - 1)->join_with == JoinWith::Right)
-        lanes.edge(++at - 1)->curr_x = lanes.X_(at - 1);
+        lanes.edge(++at - 1)->curr_x = lanes.x(at - 1);
       Active* const before = at > 0 ? lanes.edge(at - 1) : nullptr;
       Active* const beyond = at < lanes.count ? lanes.edge(at) : nullptr;
       left->prev_in_ael = before;
@@ -3670,7 +3666,7 @@ namespace Clipper2Lib {
       if (before)
       {
         before->next_in_ael = left;
-        before->curr_x = lanes.X_(at - 1);
+        before->curr_x = lanes.x(at - 1);
       }
       else
         actives_ = left;
@@ -3689,7 +3685,7 @@ namespace Clipper2Lib {
       for (; at + passed < lanes.count; ++passed)
       {
         Active& next = *lanes.edge(at + passed);
-        next.curr_x = lanes.X_(at + passed);
+        next.curr_x = lanes.x(at + passed);
         if (!IsValidAelOrder(next, *right)) break;
         IntersectEdges(*right, next, right->bot);
         SwapPositionsInAEL(*right, next);
@@ -3713,7 +3709,7 @@ namespace Clipper2Lib {
     bool loaded = false;
     const auto unload = [&lanes, &loaded]() {
       if (loaded)
-        for (size_t i = 0; i < lanes.count; ++i) lanes.edge(i)->curr_x = lanes.X_(i);
+        for (size_t i = 0; i < lanes.count; ++i) lanes.edge(i)->curr_x = lanes.x(i);
       loaded = false;
     };
     in_lanes_ = true;
@@ -3777,9 +3773,9 @@ namespace Clipper2Lib {
       {
         const size_t i = lanes.lane;
         e = lanes.edge(i);
-        e->curr_x = lanes.X_(i);
-        if (i > 0) lanes.edge(i - 1)->curr_x = lanes.X_(i - 1);
-        if (i + 1 < lanes.count) lanes.edge(i + 1)->curr_x = lanes.X_(i + 1);
+        e->curr_x = lanes.x(i);
+        if (i > 0) lanes.edge(i - 1)->curr_x = lanes.x(i - 1);
+        if (i + 1 < lanes.count) lanes.edge(i + 1)->curr_x = lanes.x(i + 1);
         const size_t changes = join_changes_;
         CheckJoinLeft(*e, e->bot);
         CheckJoinRight(*e, e->bot, true);
