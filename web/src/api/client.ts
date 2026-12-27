@@ -3,7 +3,8 @@ import { submissionHeaders } from '../flow/submission';
 import { accessNotice, bootstrapAccessToken, failureCode, mutation, responseError } from './access';
 import { attachFiles, postJob, type SliceInput } from './blobs';
 import { readHealth } from './health';
-import { followJobStream, type JobStreamEvent } from './job-stream';
+import { adoptJobStream, followJobStream, type JobStreamEvent } from './job-stream';
+import { sessionId } from './session';
 import { backoffDelay, OUTAGE_MS, unreachable, whenReachable } from './reconnect';
 import type { Config, JobRequest, JobStatus, ProgressEvent } from './types';
 import { DEMO, NO_ENGINE } from '../demo/config';
@@ -48,9 +49,17 @@ const realApi: Api = {
   mock: false,
   async submit(req, signal, onUpload) {
     if (DEMO) throw new Error(NO_ENGINE);
-    const { files, library, project, preview_budget, plan_tops, ...settings } = req;
+    const { files, library, project, preview_budget, plan_tops, uploaded, ...settings } = req;
     if (!library.printer) throw refusal('slice_refused', 'Pick a printer first to get started.');
     if (!library.print) throw refusal('slice_refused', 'Pick a print profile first.');
+    if (uploaded) {
+      const ctl = new AbortController();
+      signal?.addEventListener('abort', () => ctl.abort(), { once: true });
+      const r = await fetch(appUrl('/api/jobs'), { method: 'POST', signal: ctl.signal, body: JSON.stringify({ ...settings, library: { ...library, project }, files: uploaded }),
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', 'X-Orca-Session': sessionId } });
+      if (!r.ok) throw await responseError(r);
+      return adoptJobStream(r, ctl);
+    }
     const fd: SliceInput = { ...settings, library: { ...library, project }, budget: preview_budget };
     await attachFiles(fd, files, signal, onUpload, req.priority === 'speculative');
     const quiet = req.preview_budget !== undefined || !!req.plan_tops || req.priority === 'speculative';

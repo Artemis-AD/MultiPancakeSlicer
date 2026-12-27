@@ -99,7 +99,14 @@ export function jobFields(s: State, saving = false) {
 
 export const firstLayer = (s: State) => Number(effectiveConfig(s, 'process').initial_layer_print_height) || 0.2;
 
+const signatures = new WeakMap<State, string>();
 export function plateSignature(s: State): string {
+  let known = signatures.get(s);
+  if (known === undefined) signatures.set(s, known = describePlate(s));
+  return known;
+}
+
+function describePlate(s: State): string {
   return JSON.stringify({
     ...jobFields(s),
     resolved: [effectiveConfig(s, 'machine'), effectiveConfig(s, 'process'), ...slotFilaments(s).map((_, i) => effectiveConfig(s, 'filament', i))],

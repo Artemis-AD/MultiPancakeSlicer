@@ -364,7 +364,7 @@ let state: State = {
   sessionDialog: null,
 };
 
-const SLICE_INPUTS = ['objects', 'projectPlates', 'plateIndex', 'project', 'projectMaterials', 'projectPresets', 'events', 'wipeTowerPos',
+export const SLICE_INPUTS = ['objects', 'projectPlates', 'plateIndex', 'project', 'projectMaterials', 'projectPresets', 'events', 'wipeTowerPos',
   'printer', 'process', 'processVariant', 'dirty', 'filamentEdits', 'mixedTemperatures', 'records', 'resolved', 'catalogReads',
 ] as const satisfies readonly (keyof State)[];
 const sliceInputsChanged = (a: State, b: State) => SLICE_INPUTS.some((k) => a[k] !== b[k])
@@ -387,7 +387,7 @@ export function setState(patch: Partial<State> | ((s: State) => Partial<State>))
   const edited = sliceInputsChanged(state, next), { job } = next;
   next.docRevision = state.docRevision + Number(edited);
   const checked = !edited && !state.job.stale && state.job.plateSignature === job.plateSignature;
-  if (job.plateSignature && !job.stale && !checked && job.plateSignature !== plateSignature(next)) next.job = { ...job, stale: true };
+  if (job.plateSignature && !job.stale && !checked && job.plateSignature !== plateSignature(next)) next = { ...next, job: { ...job, stale: true } };
   state = next;
   if ((app.get().value === 'empty' && next.objects.length) || (app.get().value === 'ready' && !next.objects.length))
     app.send({ type: 'DOCUMENT', hasObjects: next.objects.length > 0 });

@@ -546,9 +546,7 @@ export function runJob(api: Api, request: JobRequest, signature: string, sink: J
           sink.failed(msg, code);
         },
         frame: (data) => { if (live && !resulted) sink.frame?.(data); },
-        log: (stream, line) => {
-          if (stream === 'stdout' && line.startsWith('calib_')) calibLog.push(line);
-        },
+        ...(calib ? { log: (stream: string, line: string) => { if (stream === 'stdout' && line.startsWith('calib_')) calibLog.push(line); } } : {}),
       });
     } catch (e) {
       if (!live) return;

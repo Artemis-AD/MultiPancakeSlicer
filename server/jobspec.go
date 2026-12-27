@@ -153,6 +153,10 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 	}
 	controller.SetReadDeadline(time.Time{})
 	if j := s.submitSpec(w, r, &spec); j != nil {
+		if r.Header.Get("Accept") == "text/event-stream" {
+			s.followJob(w, r, j, 0, false, true)
+			return
+		}
 		s.writeSliceAccepted(w, r, j)
 	}
 }

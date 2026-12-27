@@ -554,7 +554,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if j == nil {
 		return
 	}
-	from, shown, logs := 0, uint64(0), r.URL.Query().Get("logs") != "0"
+	from, logs := 0, r.URL.Query().Get("logs") != "0"
 	if last := r.Header.Get("Last-Event-ID"); last != "" {
 		n, err := strconv.Atoi(last)
 		if err != nil || n < 0 {
@@ -570,6 +570,11 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		}
 		from = n
 	}
+	s.followJob(w, r, j, from, logs, false)
+}
+
+func (s *Server) followJob(w http.ResponseWriter, r *http.Request, j *Job, from int, logs, created bool) {
+	shown := uint64(0)
 	controller := http.NewResponseController(w)
 	if _, ok := w.(http.Flusher); !ok {
 		fail(w, 500, "live_progress_streaming_isnt")
@@ -580,6 +585,10 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	defer controller.SetWriteDeadline(time.Time{})
 	defer s.jobs.watch(j)()
+	if created {
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprintf(w, "event: accepted\ndata: {\"id\":%q}\n\n", j.ID)
+	}
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	for {

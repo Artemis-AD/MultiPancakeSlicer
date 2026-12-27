@@ -65,6 +65,9 @@ export interface JobRequest {
   stiffness?: boolean;
   allow_mixed_temperatures?: boolean;
   priority?: 'low' | 'speculative';
+  live?: boolean;
+  focus?: number;
+  uploaded?: { name: string; sha256: string }[];
   preview_budget?: number;
   plan_tops?: boolean;
   step_linear_deflection?: number;

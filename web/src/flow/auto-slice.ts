@@ -1,7 +1,9 @@
 import { DEMO } from '../demo/config';
-import { hasPrintableObjects, plateSignature } from '../slice-input';
+import { hasPrintableObjects, jobFields, plateSignature } from '../slice-input';
 import { documentGeneration, onLeaveDocument } from '../state/history';
-import { getState, subscribeStore, useStore, type JobView, type State } from '../state/store';
+import { SLICE_INPUTS, getState, subscribeStore, useStore, type JobView, type State } from '../state/store';
+import { blobDigest } from '../api/blobs';
+import type { JobRequest } from '../api/types';
 import { preference, preferenceText, savedPreferencesSnapshot, subscribeSavedPreferences } from '../saved-preferences';
 import { printerReady } from '../workspace-sheet';
 import { plateJob, runJob, type JobSink } from '../actions';
@@ -18,7 +20,7 @@ import { versionView } from './version-view';
 
 export const AUTO_SLICE = 'orca.auto_slice';
 export const LOST = 'auto_slice_lost';
-const IDLE_MS = 500, LIVE_MS = 25, HEAVY_S = 8;
+const IDLE_MS = 500, LIVE_MS = 60, HEAVY_S = 8;
 
 export interface AutoRun {
   signature: string;
@@ -87,7 +89,27 @@ export function attachAutoSlice(run: AutoRun, sink: JobSink) {
   claim(run);
 }
 
+const QUICK_KEYS = /^(sparse_infill_|infill_|wall_loops$|wall_generator$|wall_sequence$|seam_|top_shell_|bottom_shell_|top_surface_|bottom_surface_|internal_solid_infill_|ironing_|brim_|skirt_|only_one_wall_|(outer|inner)_wall_(speed|line_width)$)/;
+interface Repeat { state: State; request: JobRequest; uploaded: { name: string; sha256: string }[]; trim(s: State): State }
+let repeat: Repeat | null = null, begun = 0;
+
+async function remember(state: State, request: JobRequest) {
+  const [{ slicedSlots }, ...sums] = await Promise.all([import('../printers/slot-check'), ...request.files.map((f) => blobDigest(f.blob))]);
+  repeat = { state, request, uploaded: request.files.map((f, i) => ({ name: f.name, sha256: sums[i] })), trim: slicedSlots };
+}
+
+function repeated(s: State): JobRequest | null {
+  const r = repeat;
+  if (!r || !following(s) || s.project || SLICE_INPUTS.some((k) => k !== 'dirty' && k !== 'resolved' && k !== 'catalogReads' && s[k] !== r.state[k])) return null;
+  const now = s.dirty, was = r.state.dirty;
+  if (Object.keys(now).some((k) => k !== 'process' && now[k as keyof typeof now] !== was[k as keyof typeof was])) return null;
+  const keys = new Set([...Object.keys(now.process), ...Object.keys(was.process)]);
+  for (const k of keys) if (String(now.process[k]) !== String(was.process[k]) && !QUICK_KEYS.test(k)) return null;
+  return { ...r.request, ...jobFields(r.trim(s)), uploaded: r.uploaded };
+}
+
 function begin(): AutoRun | null {
+  begun = performance.now();
   const s = getState(), api = s.api;
   const signature = api && allowed(s) ? plateSignature(s) : null;
   if (!api || signature === null || answered(s, signature)) {
@@ -103,13 +125,9 @@ function begin(): AutoRun | null {
       if (run.job?.id && !run.sink) void api.cancel(run.job.id, true).catch(() => undefined);
     },
   };
-  void (async () => {
-    await claims;
-    const request = await plateJob(s, false).catch(() => null);
-    if (stopped) return;
-    if (!request || typeof request === 'string') return autoSlice.send({ type: 'FAIL', run });
+  const submit = (request: JobRequest) => {
     run.submitted = true;
-    const focus = following() ? liveFocus() : null;
+    const focus = following(s) ? liveFocus() : null;
     abort = runJob(api, { ...request, priority: 'speculative', ...(focus === null ? {} : { live: true, focus }) }, signature, {
       frame: (data) => { if (!run.job) showLiveFrame(data); },
       progress: (p) => {
@@ -129,12 +147,26 @@ function begin(): AutoRun | null {
         if (following()) void import('../actions').then((m) => { if (autoSlice.get().context.run === run) m.adoptAutoSlice(true); });
       },
       failed: (error, code) => {
+        repeat = null;
         const dropped = code === 'job_canceled' || code === 'couldnt_find_slice_job';
         if (run.sink) run.sink.failed(error, run.id && !dropped ? code : LOST);
         else autoSlice.send({ type: 'FAIL', run, again: dropped || code === 'connection_lost' });
       },
       spent: sliceCost(s),
     });
+  };
+  const again = repeated(s);
+  if (again) {
+    submit(again);
+    return run;
+  }
+  void (async () => {
+    await claims;
+    const request = await plateJob(s, false).catch(() => null);
+    if (stopped) return;
+    if (!request || typeof request === 'string') return autoSlice.send({ type: 'FAIL', run });
+    submit(request);
+    void remember(s, request).catch(() => undefined);
     if (run.open && getState().tab === 'preview') void import('../actions').then((m) => m.adoptAutoSlice(true));
   })();
   return run;
@@ -163,7 +195,11 @@ export function startAutoSlice() {
   if (started || DEMO) return;
   started = true;
   let seen = getState(), visible = !document.hidden;
-  const arm = () => autoSlice.send({ type: allowed(getState()) ? 'EDIT' : 'STOP' });
+  const arm = () => {
+    const s = getState(), on = allowed(s), first = autoSlice.get().value !== 'waiting' && performance.now() - begun > LIVE_MS;
+    autoSlice.send({ type: on ? 'EDIT' : 'STOP' });
+    if (on && first && repeated(s)) autoSlice.send({ type: 'NOW' });
+  };
   const settle = () => {
     const { value, context } = autoSlice.get(), s = getState();
     if (value !== 'idle' && answered(s, plateSignature(s))) { stopAutoSlice(); return; }

@@ -10,7 +10,7 @@ import { useMethods } from '../methods';
 import { computeRanges, drawMasks, mergeRanges, EXTENDED_VIEWS, hexToRgb, type ColorContext, type NonplanarColor, type Ranges, type ViewType, type Visibility } from '../preview/colors';
 import { loadMoves, prewarmMovesLoader, type LoadHandlers, type PreviewData } from '../preview/data';
 import { extendJob, movesSource, setExtendedView, takeStandby, type MovesSource } from '../preview/standby';
-import { LIVE_VIEWS, clearLiveFrame, seamSpan, setLiveFocus, useLiveFrame } from '../preview/live-frame';
+import { LIVE_VIEWS, clearLiveFrame, liveFrame, onLiveFrame, seamSpan, setLiveFocus } from '../preview/live-frame';
 import { NonplanarHover, explain, type HoverInfo } from '../preview/hover';
 import { PreviewScene } from '../preview/PreviewScene';
 import { loadSurfaceGrid, useSurfaceGrid } from '../preview/surface-grid';
@@ -329,10 +329,9 @@ export function PreviewView() {
       setData(null);
     },
   };
-  const frame = useLiveFrame();
   const comparingNow = useRef(false);
   const showFrame = (d: PreviewData, low: number, high: number, whole: boolean) => {
-    const scene = sceneRef.current, top = d.layers[high];
+    const scene = sceneRef.current, top = d.layers[high], frame = liveFrame();
     if (!scene) return;
     if (!frame || !top || !whole || !LIVE_VIEWS.has(ui.view) || grid || methods || comparingNow.current) return scene.setLive(null);
     if (frame.kind === 'seams') return scene.setLive(frame, seamSpan(frame, d.layers[low].z, top.z));
@@ -481,7 +480,9 @@ export function PreviewView() {
     scene.setDrawState({ range: [s0, s1], ...drawMasks(vis, !!grid) }, pos < topMoves ? s1 - 1 : null);
     showFrame(data, lo, hi, pos === topMoves);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, data?.loaded, data?.done, lo, hi, pos, topFirst, topMoves, ui.vis, ui.surface, ui.view, physics.channel, layerCount, job.status, grid, epoch, frame]);
+  }, [data, data?.loaded, data?.done, lo, hi, pos, topFirst, topMoves, ui.vis, ui.surface, ui.view, physics.channel, layerCount, job.status, grid, epoch]);
+  useLayoutEffect(() => onLiveFrame(() => { if (data) showFrame(data, lo, hi, pos === topMoves); }));
+  useEffect(() => () => onLiveFrame(() => {}), []);
   const focusZ = data?.done && layerCount ? data.layers[hi].z : null;
   useEffect(() => {
     setLiveFocus(focusZ);

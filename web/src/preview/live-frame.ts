@@ -1,4 +1,3 @@
-import { useSyncExternalStore } from 'react';
 import { MoveType } from './format';
 import { PreviewData } from './data';
 import type { ViewType } from './colors';
@@ -74,12 +73,13 @@ export function seamSpan(frame: LiveFrame, low: number, high: number): [number, 
 }
 
 let shown: LiveFrame | null = null, focus: number | null = null;
-const listeners = new Set<() => void>();
-const publish = (next: LiveFrame | null) => { if (next !== shown) { shown = next; listeners.forEach((f) => f()); } };
+let present: () => void = () => {};
+const publish = (next: LiveFrame | null) => { if (next !== shown) { shown = next; present(); } };
 export function showLiveFrame(text: string) {
   try { publish(decodeFrame(text)); } catch { publish(null); }
 }
 export const clearLiveFrame = () => publish(null);
-export const useLiveFrame = () => useSyncExternalStore((f) => { listeners.add(f); return () => { listeners.delete(f); }; }, () => shown);
+export const liveFrame = () => shown;
+export const onLiveFrame = (f: () => void) => { present = f; };
 export const setLiveFocus = (z: number | null) => { focus = z; };
 export const liveFocus = () => focus;
