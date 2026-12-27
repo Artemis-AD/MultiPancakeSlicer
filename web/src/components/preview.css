@@ -42,6 +42,19 @@
 :where(.orca-parity) .lg-swatch.blank { box-shadow: none; }
 :where(.orca-parity) .lg-row { display: flex; align-items: center; min-height: 20px; }
 
+:where(.orca-parity) .flight { display: grid; gap: var(--s-3); margin-bottom: var(--s-3); }
+:where(.orca-parity) .flight-head { display: flex; align-items: center; justify-content: space-between; min-height: 22px; }
+:where(.orca-parity) .flight-head > :first-child { font-weight: 600; color: var(--ink-2); }
+:where(.orca-parity) .flight-clean { color: var(--success); }
+:where(.orca-parity) .flight-error { color: var(--danger); }
+:where(.orca-parity) .flight-warning { color: var(--status-warn); }
+:where(.orca-parity) .flight-row { display: grid; grid-template-columns: 9ch minmax(0, 1fr); gap: var(--s-2); width: calc(100% + 2 * var(--s-2)); min-height: 22px; margin: 0 calc(-1 * var(--s-2)); padding: 2px var(--s-2);
+  border: 0; border-radius: var(--r-1); background: none; color: var(--ink); font: var(--t-small); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+:where(.orca-parity) .flight-row:hover { background: var(--hover); }
+:where(.orca-parity) .flight-row[aria-pressed='true'] { background: var(--selection-fill); }
+:where(.orca-parity) .flight-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+:where(.orca-parity) .flight-layer { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+:where(.orca-parity) .lg-mode.flight-more { margin: 0; }
 :where(.orca-parity) .lg-section { margin-top: var(--s-3); padding-top: var(--s-3); border-top: 1px solid var(--line); }
 :where(.orca-parity) .lg-section-title { margin-bottom: var(--s-2); font: var(--t-small); font-weight: 600; color: var(--ink-2); }
 :where(.orca-parity) .lg-sec { margin: var(--s-3) 0 var(--s-2); font: var(--t-small); font-weight: 600; color: var(--ink-2); }
@@ -201,6 +214,7 @@
 
 @media (pointer: coarse) {
   :where(.orca-parity) .lg-role-row { height: 32px; }
+  :where(.orca-parity) .flight-row { min-height: 32px; align-items: center; }
   :where(.orca-parity) .lg-opt, :where(.orca-parity) .lg-switch { min-height: 34px; }
   :where(.orca-parity) .layer-slider { width: 48px; }
   :where(.orca-parity) .layer-slider .ls-track::before { inset: 0 -18px; }

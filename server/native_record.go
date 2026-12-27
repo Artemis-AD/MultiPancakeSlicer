@@ -85,6 +85,9 @@ func bindNativeRecord(raw []byte, c Config, j *Job) []byte {
 	if j.Request.Submission != nil {
 		record["submission"], _ = json.Marshal(j.Request.Submission)
 	}
+	if preflight, err := os.ReadFile(j.OutputPath("preflight.json")); err == nil && json.Valid(preflight) {
+		record["preflight"] = preflight
+	}
 	if c.NativeHealth != nil {
 		snapshot := c.NativeHealth.snapshot(c.Tool)
 		if artifact, ok := snapshot["artifact_manifest"].(map[string]any); ok && artifact != nil {

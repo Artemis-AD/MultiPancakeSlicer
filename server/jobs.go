@@ -876,6 +876,9 @@ func (m *JobManager) toolArgs(j *Job) []string {
 	} else {
 		args = append(args, "--json", j.OutputPath("json"), "-o", j.OutputPath("gcode"))
 		args = append(args, "--surface-grid")
+		if r.Calib == "" && engineOffers(m.cfg.Tool, "--preflight-json") {
+			args = append(args, "--preflight-json", j.OutputPath("preflight.json"))
+		}
 	}
 	if r.Output == "gcode.3mf" {
 		args = append(args, "--gcode-3mf", j.OutputPath("gcode.3mf"))

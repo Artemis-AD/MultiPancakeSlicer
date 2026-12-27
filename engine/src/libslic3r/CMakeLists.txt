@@ -262,6 +262,8 @@ set(core_sources
     Polyline.hpp
     Preset.cpp
     Preset.hpp
+    PreFlightProver.cpp
+    PreFlightProver.hpp
     PresetBundle.cpp
     PresetBundle.hpp
     PresetCacheFormat.cpp

@@ -71,6 +71,7 @@
 #include "libslic3r/Nonplanar/NpField.hpp"
 #include "libslic3r/Nonplanar/OrientationField.hpp"
 #include "libslic3r/Point.hpp"
+#include "libslic3r/PreFlightProver.hpp"
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Print.hpp"
@@ -216,7 +217,7 @@ struct Args
     std::string plan_tops;
     std::string printer, process, datadir, output, model, config_out, paint, gcode_3mf, json, plate, project_out, head_out, layer_profile, project, save_3mf,
                 tip_out, planned_out, verify_gcode, field_file, dump_field, move_times, calib, calib_head, calib_picks, calib_params, moves_out, dump_options,
-                stage_cache;
+                stage_cache, preflight_json, preflight_gcode;
     uint64_t    stage_cache_max_mb = 1024;
     bool        progress = false;
     bool        moves_extended = false;
@@ -328,6 +329,8 @@ Model read_input(const std::string &file)
                  "       -o OUT.gcode (MODEL | PROJECT.3mf | --plate PLATE.json | --project SPEC.json | --calib TEST)\n"
                  "       [--moves-out FILE [--moves-extended]] [--progress] [--low-memory] [--clean-exit] [--calib-params key=value,...]\n"
                  "       [--stage-cache DIR [--stage-cache-max-mb N]]\n"
+                 "       [--preflight-json OUT.json]   (check the finished G-code for faults that ruin a print)\n"
+                 "       nonplanar_slice_tool --preflight-gcode IN.gcode --preflight-json OUT.json   (check a G-code file, no slice)\n"
                  "       [--research NAME=VALUE]...   (a research switch, Nonplanar/Research.hpp; the engine reads no environment)\n"
                  "       (plate JSON objects take \"plate\": N; a plate JSON of several plates slices with --plate-index N)\n"
                  "       (plate JSON objects and volumes take \"paint\"; plate JSON objects take \"layer_height_profile\")\n"
@@ -559,6 +562,8 @@ Args parse_args(int argc, char **argv)
         else if (arg == "--head-out") a.head_out = next();
         else if (arg == "--gcode-3mf") a.gcode_3mf = next();
         else if (arg == "--stage-cache") a.stage_cache = next();
+        else if (arg == "--preflight-json") a.preflight_json = next();
+        else if (arg == "--preflight-gcode") a.preflight_gcode = next();
         else if (arg == "--stage-cache-max-mb") {
             const std::string value = next();
             size_t used = 0;
@@ -795,6 +800,10 @@ Args parse_args(int argc, char **argv)
     if (a.simplify_ratio || a.simplify_triangles || a.simplify_max_error) usage("--ratio, --triangles and --max-error need --simplify-mesh");
     if (a.catalog.empty()) a.catalog = (fs::path(a.profiles).parent_path() / "catalog").string();
     if (!a.dump_options.empty() || !a.flatten_catalog.empty() || !a.verify_gcode.empty() || !a.explode_3mf.empty()) return a;
+    if (!a.preflight_gcode.empty()) {
+        if (a.preflight_json.empty()) usage("--preflight-gcode needs --preflight-json");
+        return a;
+    }
     if (a.orient_scores) {
         if (a.model.empty()) usage("--orient-scores needs a model");
         return a;
@@ -3927,6 +3936,17 @@ struct CodedWarnings
     std::_Exit(0);
 }
 
+static void write_preflight(const std::string &path, const std::string &gcode)
+{
+    const PreFlightReport   report = prove_gcode(gcode);
+    boost::nowide::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << report.to_json() << "\n";
+    out.close();
+    if (!out)
+        throw std::runtime_error("cannot write " + path);
+    std::cout << "preflight_errors " << report.errors << "\npreflight_warnings " << report.warnings << "\npreflight_ms " << report.milliseconds << std::endl;
+}
+
 int main(int argc, char **argv)
 {
 #ifdef _WIN32
@@ -3971,6 +3991,7 @@ int main(int argc, char **argv)
         if (!args.dump_options.empty()) return 0;
         if (!args.inspect_frd.empty()) { std::cout << Nonplanar::inspect_frd_json(args.inspect_frd, args.stress_threshold, args.stress_tension_ratio) << "\n"; return 0; }
         if (args.orient_scores) { print_stock_orient_scores(args); return 0; }
+        if (!args.preflight_gcode.empty()) { write_preflight(args.preflight_json, args.preflight_gcode); return 0; }
         if (! args.json.empty()) slice_json_record(record, args);
         auto progress = [&args](const char *stage, int percent) {
             if (args.progress) std::cout << "progress " << stage << " " << percent << std::endl;
@@ -4503,6 +4524,17 @@ int main(int argc, char **argv)
         }
         const auto   t_done = std::chrono::steady_clock::now();
         const double c_done = process_cpu_seconds();
+        std::future<void> preflight;
+        if (!args.preflight_json.empty() && !calib_plate)
+            preflight = std::async(std::launch::async, [&args] { write_preflight(args.preflight_json, args.output); });
+        const auto finish_preflight = [&preflight] {
+            if (preflight.valid())
+                try {
+                    preflight.get();
+                } catch (const std::exception &error) {
+                    std::cout << "preflight not known: " << error.what() << std::endl;
+                }
+        };
 
         progress("export", 100);
         if (!args.json.empty() || !args.moves_out.empty()) {
@@ -4887,12 +4919,14 @@ int main(int argc, char **argv)
             slice_model_context(record, print, config, saved_instances);
             if (moves_written.valid())
                 moves_written.get();
+            finish_preflight();
             record["status"] = "sliced";
             write_slice_json(args.json, record);
             progress("json", 100);
         }
         if (moves_written.valid())
             moves_written.get();
+        finish_preflight();
         if (! args.gcode_3mf.empty()) {
             progress("package", 0);
             write_gcode_3mf(args, model, print, config, result, source_plate.get());

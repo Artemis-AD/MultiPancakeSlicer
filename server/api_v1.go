@@ -193,7 +193,27 @@ type SliceResult struct {
 		Hits    int    `json:"hits"`
 	} `json:"clearance"`
 	Stiffness []partStiffness `json:"stiffness,omitempty" doc:"Only when the slice asked for it and it could be worked out"`
+	Preflight *slicePreflight `json:"preflight,omitempty" doc:"Faults found in the finished G-code"`
 	Warnings  []string        `json:"warnings"`
+}
+
+type slicePreflight struct {
+	Clean    bool               `json:"clean"`
+	Errors   int                `json:"errors"`
+	Warnings int                `json:"warnings"`
+	Findings []preflightFinding `json:"findings"`
+}
+
+type preflightFinding struct {
+	Severity string  `json:"severity" doc:"error or warning"`
+	Code     string  `json:"code"`
+	Message  string  `json:"message"`
+	Layer    int     `json:"layer"`
+	X        float64 `json:"x"`
+	Y        float64 `json:"y"`
+	Z        float64 `json:"z"`
+	Line     int     `json:"line" doc:"G-code line"`
+	Count    int     `json:"count" doc:"How many times it happens in a row"`
 }
 
 type partStiffness struct {
@@ -222,6 +242,7 @@ type sliceRecord struct {
 		} `json:"clearance"`
 	} `json:"nonplanar_report"`
 	Stiffness []partStiffness `json:"stiffness"`
+	Preflight *slicePreflight `json:"preflight"`
 	Warnings  []string        `json:"object_warnings"`
 }
 
@@ -237,6 +258,7 @@ func sliceResult(j *Job, view JobView) *SliceResult {
 		Method:    cmp.Or(record.Inputs.Mode, "off"),
 		Filament:  make([]sliceFilament, 0, len(record.Statistics.Extruders)),
 		Stiffness: record.Stiffness,
+		Preflight: record.Preflight,
 		Warnings:  append([]string{}, record.Warnings...),
 	}
 	result.TimeS, _ = strconv.ParseFloat(record.Text["estimated_time_s"], 64)
