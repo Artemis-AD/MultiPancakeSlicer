@@ -46,8 +46,7 @@ struct LayerWalls
 
     static void stack(LayerWalls &lower, LayerWalls &upper)
     {
-        lower.above = lower.touching(upper);
-        upper.below = upper.touching(lower);
+        lower.connect(upper);
         lower.points.clear();
         lower.points.shrink_to_fit();
     }
@@ -75,51 +74,64 @@ struct LayerWalls
     }
 
 private:
-    std::vector<int32_t> touching(const LayerWalls &other) const
+    void connect(LayerWalls &upper)
     {
-        static constexpr float    reach = 0.6f;
-        std::vector<int32_t> out(points.size(), -1);
-        if (points.empty() || other.points.empty())
-            return out;
+        static constexpr float reach = 0.6f;
+        above.assign(points.size(), -1);
+        upper.below.assign(upper.points.size(), -1);
+        if (points.empty() || upper.points.empty())
+            return;
 
         size_t size = 16;
-        while (size < 4 * other.points.size())
+        while (size < 4 * upper.points.size())
             size *= 2;
         const auto cell = [](float v) { return int(std::floor(v / reach)); };
         const auto slot = [size](int x, int y) { return (size_t(x) * 0x9e3779b9u + size_t(y)) & (size - 1); };
         struct Entry {
             int x, y;
             int32_t wall, next;
+            float nearest = reach * reach;
+            int order = 0;
         };
         std::vector<int32_t> heads(size, -1);
         std::vector<Entry> entries;
-        entries.reserve(other.points.size());
-        for (size_t p = 0, wall = 0; p < other.points.size(); ++p) {
-            while (wall + 1 < other.starts.size() && other.starts[wall + 1] <= p)
+        entries.reserve(upper.points.size());
+        for (size_t p = 0, wall = 0; p < upper.points.size(); ++p) {
+            while (wall + 1 < upper.starts.size() && upper.starts[wall + 1] <= p)
                 ++wall;
-            const int x = cell(other.points[p].x()), y = cell(other.points[p].y());
+            const int x = cell(upper.points[p].x()), y = cell(upper.points[p].y());
             int32_t &head = heads[slot(x, y)];
             entries.push_back({x, y, int32_t(wall), head});
             head = int32_t(p);
         }
 
-        for (size_t p = 0; p < points.size(); ++p) {
+        for (size_t p = 0, wall = 0; p < points.size(); ++p) {
+            while (wall + 1 < starts.size() && starts[wall + 1] <= p)
+                ++wall;
             const Vec2f &point   = points[p];
             const int    x       = cell(point.x()), y = cell(point.y());
             float        nearest = reach * reach;
             for (int dx = -1; dx <= 1; ++dx)
                 for (int dy = -1; dy <= 1; ++dy)
                     for (int32_t q = heads[slot(x + dx, y + dy)]; q >= 0; q = entries[q].next) {
-                        const Entry &entry = entries[q];
+                        Entry &entry = entries[q];
                         if (entry.x != x + dx || entry.y != y + dy)
                             continue;
-                        if (const float d = (other.points[q] - point).squaredNorm(); d < nearest) {
+                        const float d = (upper.points[q] - point).squaredNorm();
+                        if (d >= reach * reach)
+                            continue;
+                        if (d < nearest) {
                             nearest = d;
-                            out[p] = entry.wall;
+                            above[p] = entry.wall;
+                        }
+                        const int reverse_order = -3 * dx - dy;
+                        if (d < entry.nearest || (d == entry.nearest && reverse_order <= entry.order)) {
+                            entry.nearest = d;
+                            entry.order = reverse_order;
+                            upper.below[q] = int32_t(wall);
                         }
                     }
         }
-        return out;
     }
 };
 
