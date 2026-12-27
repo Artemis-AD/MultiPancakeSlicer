@@ -463,6 +463,7 @@ bool PackedLayer::pack(const Layer &layer)
     extruded_box.merge(infill.extruded_box);
 
     Packer slices;
+    slice_points = count_points(layer.lslices);
     slices.polygons(layer.lslices);
     slices.polygons(layer.zaa_flat_tops);
     slices.out.number(layer.lslices_bboxes.size());
