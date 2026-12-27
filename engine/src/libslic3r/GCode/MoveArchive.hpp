@@ -77,6 +77,14 @@ public:
     void   renumber(LineMap lines) { m_lines = std::move(lines); }
     void   read(size_t block, Move *moves, JointPose *joints) const;
 
+    struct Extent
+    {
+        unsigned int  state;
+        unsigned char extruder;
+        Vec2f         low;
+        Vec2f         high;
+    };
+
     struct Block
     {
         std::unique_ptr<Move[]>                     open_moves;
@@ -86,7 +94,10 @@ public:
         size_t                                      offset{ 0 };
         std::vector<uint16_t>                       single_precision;
         std::vector<std::pair<uint32_t, JointPose>> joints;
+        std::vector<Extent>                         extents;
     };
+
+    const std::vector<Extent> &extents(size_t block) const { return m_blocks[block].extents; }
 
 private:
     template<class Item> std::unique_ptr<Item[]> take_free(std::vector<std::unique_ptr<Item[]>> &chunks)

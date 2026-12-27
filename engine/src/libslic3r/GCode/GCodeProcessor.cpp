@@ -2626,7 +2626,8 @@ bool GCodeProcessor::check_multi_extruder_gcode_valid(const int                 
         float       max_print_z{ 0.f };
     };
     using GCodePathPos = std::map<int, std::map<int, GCodePosInfo>>;
-    const GCodePathPos gcode_path_pos = tbb::parallel_reduce(tbb::blocked_range<size_t>(0, (m_result.moves.size() + MoveReader::block_size - 1) / MoveReader::block_size, 8), GCodePathPos(),
+    const size_t measured_blocks = m_result.archive && !machine_frame_active ? m_result.archive->blocks() : 0;
+    GCodePathPos gcode_path_pos = tbb::parallel_reduce(tbb::blocked_range<size_t>(measured_blocks, std::max(measured_blocks, (m_result.moves.size() + MoveReader::block_size - 1) / MoveReader::block_size), 8), GCodePathPos(),
         [&](const tbb::blocked_range<size_t> &range, GCodePathPos path_pos) {
             MoveReader    moves(m_result);
             GCodePosInfo *info = nullptr;
@@ -2656,6 +2657,14 @@ bool GCodeProcessor::check_multi_extruder_gcode_valid(const int                 
                 }
             return left;
         });
+    for (size_t block = 0; block < measured_blocks; ++block)
+        for (const MoveArchive::Extent &extent : m_result.archive->extents(block)) {
+            const GCodeProcessorResult::MoveState &state = m_result.move_states[extent.state];
+            GCodePosInfo                          &info  = gcode_path_pos[state.object_label_id][int(extent.extruder)];
+            for (const Vec2f &corner : { extent.low, extent.high })
+                info.extents.merge(to_2d(Vec3d(corner.x(), corner.y(), 0.)));
+            info.max_print_z = std::max(info.max_print_z, state.print_z);
+        }
 
     bool valid = true;
     Point plate_offset = Point(scale_(m_x_offset), scale_(m_y_offset));

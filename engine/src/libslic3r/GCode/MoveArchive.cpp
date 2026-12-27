@@ -486,9 +486,30 @@ void MoveArchive::append(std::unique_ptr<Move[]> moves, std::unique_ptr<JointPos
     });
 }
 
+static std::vector<MoveArchive::Extent> printed_extents(const Move *moves)
+{
+    std::vector<MoveArchive::Extent> extents;
+    size_t                           recent = 0;
+    for (const Move *move = moves; move != moves + MoveArchive::block_size; ++move) {
+        if (move->type != EMoveType::Extrude || move->extrusion_role == ExtrusionRole::erCustom)
+            continue;
+        const auto covers = [move](const MoveArchive::Extent &extent) { return extent.state == move->state && extent.extruder == move->extruder_id; };
+        if (extents.empty() || !covers(extents[recent])) {
+            recent = size_t(std::find_if(extents.begin(), extents.end(), covers) - extents.begin());
+            if (recent == extents.size())
+                extents.push_back({ move->state, move->extruder_id, move->position.head<2>(), move->position.head<2>() });
+        }
+        MoveArchive::Extent &extent = extents[recent];
+        extent.low  = extent.low.cwiseMin(move->position.head<2>());
+        extent.high = extent.high.cwiseMax(move->position.head<2>());
+    }
+    return extents;
+}
+
 void MoveArchive::pack(Block &block)
 {
     const Move      *moves  = block.open_moves.get();
+    block.extents           = printed_extents(moves);
     const JointPose *joints = block.open_joints.get();
     std::vector<uint8_t> scratch;
     {
