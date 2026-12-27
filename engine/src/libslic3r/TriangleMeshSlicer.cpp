@@ -153,15 +153,18 @@ static CoplanarEdges coplanar_edges(const indexed_triangle_set &mesh, const std:
         num_edges = std::max(num_edges, edge_ids.maxCoeff() + 1);
 
     CoplanarEdges coplanar(num_edges, false);
-    std::vector<int> first_face(num_edges, -1);
-    std::vector<int> first_face_edge(num_edges, -1);
-    std::vector<FacePlane> face_planes(face_edge_ids.size());
-    std::vector<bool> face_plane_computed(face_edge_ids.size(), false);
+    std::vector<int> first_corner(num_edges, -1), last_corner(num_edges, -1);
+    for (int corner = 0; corner < int(face_edge_ids.size()) * 3; ++ corner)
+        if (const int edge_id = face_edge_ids[corner / 3](corner % 3); edge_id >= 0)
+            (first_corner[edge_id] == -1 ? first_corner : last_corner)[edge_id] = corner;
     auto transformed_vertex = [&mesh, &trafo](int vertex_idx) {
         return trafo * mesh.vertices[vertex_idx].cast<double>();
     };
-    auto face_plane = [&mesh, &face_planes, &face_plane_computed, &transformed_vertex](int face_idx) -> const FacePlane& {
-        if (! face_plane_computed[face_idx]) {
+    std::vector<FacePlane> face_planes(face_edge_ids.size());
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, face_planes.size(), 4096), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t face_idx = range.begin(); face_idx < range.end(); ++ face_idx) {
+            if (face_edge_ids[face_idx].maxCoeff() < 0)
+                continue;
             const Vec3i32 &face = mesh.indices[face_idx];
             const Vec3d a = transformed_vertex(face(0));
             const Vec3d b = transformed_vertex(face(1));
@@ -174,33 +177,23 @@ static CoplanarEdges coplanar_edges(const indexed_triangle_set &mesh, const std:
                 plane.normal /= normal_length;
                 plane.valid = true;
             }
-            face_plane_computed[face_idx] = true;
         }
-        return face_planes[face_idx];
-    };
+    });
     const double plane_distance_tolerance = SCALING_FACTOR;
-    for (int face_idx = 0; face_idx < int(face_edge_ids.size()); ++ face_idx) {
-        for (int edge_idx = 0; edge_idx < 3; ++ edge_idx) {
-            const int edge_id = face_edge_ids[face_idx](edge_idx);
-            if (edge_id < 0)
+    tbb::parallel_for(tbb::blocked_range<int>(0, num_edges, 4096), [&](const tbb::blocked_range<int> &range) {
+        for (int edge_id = range.begin(); edge_id < range.end(); ++ edge_id) {
+            const int first = first_corner[edge_id], last = last_corner[edge_id];
+            if (last == -1)
                 continue;
-            if (first_face[edge_id] == -1) {
-                first_face[edge_id] = face_idx;
-                first_face_edge[edge_id] = edge_idx;
-            } else {
-                const int first_face_idx = first_face[edge_id];
-                const FacePlane &first_plane = face_plane(first_face_idx);
-                const FacePlane &second_plane = face_plane(face_idx);
-                const int first_opposite_idx = mesh.indices[first_face_idx]((first_face_edge[edge_id] + 2) % 3);
-                const int second_opposite_idx = mesh.indices[face_idx]((edge_idx + 2) % 3);
-                const Vec3d first_opposite = transformed_vertex(first_opposite_idx);
-                const Vec3d second_opposite = transformed_vertex(second_opposite_idx);
-                coplanar[edge_id] = first_plane.valid && second_plane.valid && first_plane.normal.dot(second_plane.normal) > 0. &&
-                    std::abs(first_plane.normal.dot(second_opposite - first_plane.origin)) <= plane_distance_tolerance &&
-                    std::abs(second_plane.normal.dot(first_opposite - second_plane.origin)) <= plane_distance_tolerance;
-            }
+            const FacePlane &first_plane = face_planes[first / 3];
+            const FacePlane &second_plane = face_planes[last / 3];
+            const Vec3d first_opposite = transformed_vertex(mesh.indices[first / 3]((first % 3 + 2) % 3));
+            const Vec3d second_opposite = transformed_vertex(mesh.indices[last / 3]((last % 3 + 2) % 3));
+            coplanar[edge_id] = first_plane.valid && second_plane.valid && first_plane.normal.dot(second_plane.normal) > 0. &&
+                std::abs(first_plane.normal.dot(second_opposite - first_plane.origin)) <= plane_distance_tolerance &&
+                std::abs(second_plane.normal.dot(first_opposite - second_plane.origin)) <= plane_distance_tolerance;
         }
-    }
+    });
     return coplanar;
 }
 

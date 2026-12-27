@@ -49,6 +49,7 @@
 #include <tbb/parallel_for.h>
 #include <tbb/parallel_reduce.h>
 #include <tbb/parallel_sort.h>
+#include <tbb/task_group.h>
 #include <boost/log/trivial.hpp>
 #include <boost/nowide/cstdio.hpp>
 #include <boost/predef/other/endian.h>
@@ -489,6 +490,43 @@ struct EdgeToFace {
     bool operator<(const EdgeToFace &other) const { return vertex_low < other.vertex_low || (vertex_low == other.vertex_low && vertex_high < other.vertex_high); }
 };
 
+#ifdef __GLIBCXX__
+static void sort_edges(EdgeToFace *first, EdgeToFace *last, int depth, tbb::task_group &tasks)
+{
+    while (last - first > 16) {
+        if (depth-- == 0) {
+            std::partial_sort(first, last, last);
+            return;
+        }
+        EdgeToFace *a = first + 1, *b = first + (last - first) / 2, *c = last - 1;
+        std::swap(*first, *a < *b ? (*b < *c ? *b : *a < *c ? *c : *a) : (*a < *c ? *a : *b < *c ? *c : *b));
+        EdgeToFace *left = first + 1, *right = last;
+        for (;; ++ left) {
+            while (*left < *first)
+                ++ left;
+            -- right;
+            while (*first < *right)
+                -- right;
+            if (left >= right)
+                break;
+            std::swap(*left, *right);
+        }
+        if (last - left > 4096)
+            tasks.run([left, last, depth, &tasks] { sort_edges(left, last, depth, tasks); });
+        else
+            sort_edges(left, last, depth, tasks);
+        last = left;
+    }
+    for (EdgeToFace *it = first; it != last; ++ it) {
+        const EdgeToFace value = *it;
+        EdgeToFace      *to    = it;
+        for (; to != first && value < to[-1]; -- to)
+            *to = to[-1];
+        *to = value;
+    }
+}
+#endif
+
 template<typename FaceFilter, typename ThrowOnCancelCallback>
 static std::vector<EdgeToFace> create_edge_map(
     const indexed_triangle_set &its, FaceFilter face_filter, ThrowOnCancelCallback throw_on_cancel)
@@ -515,6 +553,15 @@ static std::vector<EdgeToFace> create_edge_map(
         return edges_map;
     }
 
+#ifdef __GLIBCXX__
+    int depth = 0;
+    for (size_t n = edges_map.size(); n > 1; n /= 2)
+        depth += 2;
+    tbb::task_group tasks;
+    sort_edges(edges_map.data(), edges_map.data() + edges_map.size(), depth, tasks);
+    tasks.wait();
+    return edges_map;
+#else
     std::vector<EdgeToFace> sorted = edges_map;
     tbb::parallel_sort(sorted.begin(), sorted.end());
     for (size_t i = 2; i < sorted.size(); ++ i)
@@ -523,6 +570,7 @@ static std::vector<EdgeToFace> create_edge_map(
             return edges_map;
         }
     return sorted;
+#endif
 }
 
 template<typename FaceFilter, typename ThrowOnCancelCallback>
@@ -532,35 +580,55 @@ static inline std::vector<Vec3i32> its_face_edge_ids_impl(const indexed_triangle
 
     std::vector<EdgeToFace> edges_map = create_edge_map(its, face_filter, throw_on_cancel);
 
-    int num_edges = 0;
-    for (size_t i = 0; i < edges_map.size(); ++ i) {
-        EdgeToFace &edge_i = edges_map[i];
-        if (edge_i.face == -1)
-            continue;
-        size_t j;
-        bool found = false;
-        for (j = i + 1; j < edges_map.size() && edge_i == edges_map[j]; ++ j)
-            if (edge_i.face_edge * edges_map[j].face_edge < 0 && edges_map[j].face != -1) {
-                found = true;
-                break;
-            }
-        if (! found) {
-            for (j = i + 1; j < edges_map.size() && edge_i == edges_map[j]; ++ j)
-                if (edges_map[j].face != -1) {
+    auto number_edges = [&edges_map, &out](size_t begin, size_t end, int num_edges) {
+        for (size_t i = begin; i < end; ++ i) {
+            EdgeToFace &edge_i = edges_map[i];
+            if (edge_i.face == -1)
+                continue;
+            size_t j;
+            bool found = false;
+            for (j = i + 1; j < end && edge_i == edges_map[j]; ++ j)
+                if (edge_i.face_edge * edges_map[j].face_edge < 0 && edges_map[j].face != -1) {
                     found = true;
                     break;
                 }
+            if (! found) {
+                for (j = i + 1; j < end && edge_i == edges_map[j]; ++ j)
+                    if (edges_map[j].face != -1) {
+                        found = true;
+                        break;
+                    }
+            }
+            out[edge_i.face](std::abs(edge_i.face_edge) - 1) = num_edges;
+            if (found) {
+                EdgeToFace &edge_j = edges_map[j];
+                out[edge_j.face](std::abs(edge_j.face_edge) - 1) = num_edges;
+                edge_j.face = -1;
+            }
+            ++ num_edges;
         }
-        out[edge_i.face](std::abs(edge_i.face_edge) - 1) = num_edges;
-        if (found) {
-            EdgeToFace &edge_j = edges_map[j];
-            out[edge_j.face](std::abs(edge_j.face_edge) - 1) = num_edges;
-            edge_j.face = -1;
-        }
-        ++ num_edges;
-        if ((i & 0x0ffff) == 0)
-            throw_on_cancel();
+    };
+
+    constexpr size_t    Block = 32768;
+    std::vector<size_t> begins{ 0 };
+    while (begins.back() < edges_map.size()) {
+        size_t next = std::min(edges_map.size(), begins.back() + Block);
+        while (next < edges_map.size() && edges_map[next] == edges_map[next - 1])
+            ++ next;
+        begins.emplace_back(next);
     }
+    std::vector<int> first_ids(begins.size(), 0);
+    tbb::parallel_for(size_t(1), begins.size(), [&edges_map, &begins, &first_ids](size_t block) {
+        for (size_t i = begins[block - 1], j; i < begins[block]; i = j) {
+            for (j = i + 1; j < begins[block] && edges_map[i] == edges_map[j]; ++ j);
+            first_ids[block] += int(j - i + 1) / 2;
+        }
+    });
+    std::partial_sum(first_ids.begin(), first_ids.end(), first_ids.begin());
+    throw_on_cancel();
+    tbb::parallel_for(size_t(1), begins.size(), [&begins, &first_ids, &number_edges](size_t block) {
+        number_edges(begins[block - 1], begins[block], first_ids[block - 1]);
+    });
 
     return out;
 }
