@@ -52,6 +52,16 @@ namespace Clipper2Lib {
     return ready;
   }
 
+  void FlatSweepBox(const PathView64& path, Rect64& box)
+  {
+    int64_t sides[4];
+    asmclip_box(path.xy, path.count, sides);
+    box.left = sides[0];
+    box.top = sides[1];
+    box.right = sides[2];
+    box.bottom = sides[3];
+  }
+
   void FlatSweepResult(const void* sweep, Paths64& closed, Paths64* open)
   {
     const AsmclipResult& result = ResultOf(sweep);
@@ -209,6 +219,7 @@ namespace Clipper2Lib {
 
 namespace Clipper2Lib {
   bool FlatSweepReady() { return false; }
+  void FlatSweepBox(const PathView64&, Rect64&) {}
   void FlatSweepResult(const void*, Paths64&, Paths64*) {}
   void FlatSweepResult(const void*, void*, Clipper64::AllocPath64Fn, Clipper64::FinishPath64Fn, bool) {}
   void FlatSweepResult(const void*, PolyTree64&) {}

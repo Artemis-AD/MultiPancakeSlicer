@@ -8257,6 +8257,50 @@ fn build_open
     ret
 endfn build_open
 
+.globl asmclip_box
+fn asmclip_box
+    mov rax, 0x7fffffffffffffff
+    vpbroadcastq zmm0, rax
+    vpternlogq zmm1, zmm0, zmm0, 0x55
+    shl rsi, 4
+    add rsi, rdi
+    lea rcx, [rsi-64]
+    cmp rsi, rdi
+    je 3f
+    cmp rdi, rcx
+    ja 2f
+.p2align 4
+1:
+    vmovdqu64 zmm2, [rdi]
+    vpminsq zmm0, zmm0, zmm2
+    vpmaxsq zmm1, zmm1, zmm2
+    add rdi, 64
+    cmp rdi, rcx
+    jbe 1b
+2:
+    sub rsi, rdi
+    jbe 3f
+    shr esi, 3
+    mov eax, -1
+    bzhi eax, eax, esi
+    kmovb k1, eax
+    vpminsq zmm0{k1}, zmm0, [rdi]
+    vpmaxsq zmm1{k1}, zmm1, [rdi]
+3:
+    vextracti64x4 ymm2, zmm0, 1
+    vextracti64x4 ymm3, zmm1, 1
+    vpminsq ymm0, ymm0, ymm2
+    vpmaxsq ymm1, ymm1, ymm3
+    vextracti128 xmm2, ymm0, 1
+    vextracti128 xmm3, ymm1, 1
+    vpminsq xmm0, xmm0, xmm2
+    vpmaxsq xmm1, xmm1, xmm3
+    vmovdqu [rdx], xmm0
+    vmovdqu [rdx+16], xmm1
+    vzeroupper
+    ret
+endfn asmclip_box
+
 .globl asmclip_begin
 fn asmclip_begin
     push r15

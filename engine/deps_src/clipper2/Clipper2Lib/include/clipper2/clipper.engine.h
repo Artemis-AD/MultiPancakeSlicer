@@ -278,6 +278,7 @@ namespace Clipper2Lib {
 #ifndef USINGZ
 	class PolyPath64;
 	bool FlatSweepReady();
+	void FlatSweepBox(const PathView64& path, Rect64& box);
 	void FlatSweepResult(const void* sweep, Paths64& closed, Paths64* open);
 	void FlatSweepResult(const void* sweep, PolyPath64& tree);
 	void FlatSweepResult(const void* sweep, void* ctx, int64_t* (*alloc_fn)(void*, size_t, bool),

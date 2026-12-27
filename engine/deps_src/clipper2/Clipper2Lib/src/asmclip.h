@@ -55,6 +55,7 @@ typedef struct {
 void *asmclip_create(void);
 void  asmclip_destroy(void *ctx);
 void  asmclip_trim(void *ctx);
+void  asmclip_box(const int64_t *xy, size_t count, int64_t box[4]);
 void  asmclip_begin(void *ctx);
 int   asmclip_add(void *ctx, const AsmclipView *paths, uint64_t count, uint32_t type);
 int   asmclip_run(void *ctx, const AsmclipRequest *req);

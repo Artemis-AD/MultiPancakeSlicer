@@ -872,7 +872,15 @@ namespace Clipper2Lib {
     for (const PathView64& path : paths_)
     {
       Rect64 box(false);
-      for (size_t i = 0; i < path.count; ++i)
+      size_t start = 0;
+#ifndef USINGZ
+      if (FlatSweepReady())
+      {
+        FlatSweepBox(path, box);
+        start = path.count;
+      }
+#endif
+      for (size_t i = start; i < path.count; ++i)
       {
         const Point64 pt = PointAt(path, i);
         box.left = std::min(box.left, pt.x);
@@ -912,12 +920,13 @@ namespace Clipper2Lib {
 
   bool PathIndex64::WorthNarrowing(ClipType ct, const PathIndex64& subject, const PathIndex64& clip)
   {
-#ifndef USINGZ
-    if (FlatSweepReady() && !subject.is_open_) return false;
-#endif
     if (ct != ClipType::Intersection && ct != ClipType::Difference) return false;
+    double share = 0.6;
+#ifndef USINGZ
+    if (FlatSweepReady()) share = 0.15;
+#endif
     const Rect64 zone = Widened(SolutionArea(ct, subject.box_, clip.box_));
-    return subject.Work(zone) + clip.Work(zone) < 0.6 * static_cast<double>(subject.vertex_count_ + clip.vertex_count_);
+    return subject.Work(zone) + clip.Work(zone) < share * static_cast<double>(subject.vertex_count_ + clip.vertex_count_);
   }
 
   bool PathIndex64::IsScanned(size_t path) const
