@@ -2140,6 +2140,11 @@ namespace Clipper2Lib {
   }
 
 #ifdef CLIPPER2_LANES
+  __attribute__((noinline)) static bool CrossesAhead(const Point64* at, bool reverse)
+  {
+    return reverse ? SegmentsIntersect(at[3], at[2], at[1], at[0]) : SegmentsIntersect(at[0], at[1], at[2], at[3]);
+  }
+
   LANE_TARGET static bool IsPlainPathWide(const Point64* points, size_t count, bool reverse)
   {
     const __m512i even = _mm512_setr_epi64(0, 2, 4, 6, 8, 10, 12, 14);
@@ -2169,10 +2174,7 @@ namespace Clipper2Lib {
         _mm512_cmplt_epi64_mask(_mm512_max_epi64(yc, yd), _mm512_min_epi64(y0, yb));
       if (straight) return false;
       for (unsigned near = static_cast<uint8_t>(used & ~apart); near; near &= near - 1)
-      {
-        const Point64* const at = points + i + __builtin_ctz(near);
-        if (reverse ? SegmentsIntersect(at[3], at[2], at[1], at[0]) : SegmentsIntersect(at[0], at[1], at[2], at[3])) return false;
-      }
+        if (CrossesAhead(points + i + __builtin_ctz(near), reverse)) return false;
     }
     return true;
   }
@@ -2897,16 +2899,57 @@ namespace Clipper2Lib {
     return *reinterpret_cast<Vertex* const*>(reinterpret_cast<const char*>(vertex) + link);
   }
 
+  struct alignas(64) LaneBits {
+    static constexpr size_t limit = 512, none = limit;
+    uint64_t words[limit / 64] = {};
+
+    bool Test(size_t i) const { return words[i / 64] >> (i % 64) & 1; }
+    void Assign(size_t i, bool value)
+    {
+      uint64_t& word = words[i / 64];
+      word = (word & ~(uint64_t(1) << (i % 64))) | static_cast<uint64_t>(value) << (i % 64);
+    }
+    uint8_t* Bytes() { return reinterpret_cast<uint8_t*>(words); }
+    const uint8_t* Bytes() const { return reinterpret_cast<const uint8_t*>(words); }
+    size_t First(size_t count, size_t from = 0) const
+    {
+      for (size_t k = from / 64; 64 * k < count; ++k)
+      {
+        const uint64_t word = k == from / 64 ? words[k] >> (from % 64) << (from % 64) : words[k];
+        if (word) return 64 * k + static_cast<size_t>(__builtin_ctzll(word));
+      }
+      return none;
+    }
+    void Open(size_t at, size_t count, bool first, bool second)
+    {
+      const size_t home = at / 64;
+      const uint64_t kept = (uint64_t(1) << (at % 64)) - 1;
+      for (size_t k = (count + 1) / 64; k > home; --k)
+        words[k] = words[k] << 2 | (k - 1 == home ? words[home] & ~kept : words[k - 1]) >> 62;
+      words[home] = (words[home] & kept) | (words[home] & ~kept) << 2;
+      Assign(at, first);
+      Assign(at + 1, second);
+    }
+    void Close(size_t at, size_t count)
+    {
+      const size_t home = at / 64, last = (count - 1) / 64;
+      const uint64_t kept = (uint64_t(1) << (at % 64)) - 1;
+      words[home] = (words[home] & kept) | ((words[home] >> 2 | (home < last ? words[home + 1] << 62 : 0)) & ~kept);
+      for (size_t k = home + 1; k <= last; ++k)
+        words[k] = words[k] >> 2 | (k < last ? words[k + 1] << 62 : 0);
+    }
+  };
+
   struct alignas(64) ClipperBase::Lanes {
     enum Field { TopX, TopY, BotX, BotY, NextY, X, Dx, Edge, Fields };
-    static constexpr size_t limit = 64;
+    static constexpr size_t limit = LaneBits::limit;
     int64_t fields[Fields][limit];
-    size_t count;
-    uint64_t hot, rough, joined, ending;
+    LaneBits hot, rough, joined, ending;
+    size_t count, crossings;
     int64_t level;
     size_t lane;
 
-    static size_t WidthOf(size_t count) { return count <= 32 ? (count + 7) & ~size_t(7) : count <= 48 ? 48 : 64; }
+    static size_t WidthOf(size_t count) { return count <= 32 || count > 64 ? (count + 7) & ~size_t(7) : count <= 48 ? 48 : 64; }
     int64_t& X_(size_t i) { return fields[X][i]; }
     Active* edge(size_t i) const { return reinterpret_cast<Active*>(fields[Edge][i]); }
 
@@ -2946,34 +2989,35 @@ namespace Clipper2Lib {
     LANE_TARGET void Open(size_t at, const Active& left, const Active& right, const int64_t y)
     {
       int64_t first[Fields], second[Fields];
-      const uint64_t rough_first = Read(first, left, y), rough_second = Read(second, right, y);
+      rough.Open(at, count, Read(first, left, y), Read(second, right, y));
+      hot.Open(at, count, false, false);
+      joined.Open(at, count, false, false);
       const size_t before = WidthOf(count), width = WidthOf(count + 2);
       if (width > before) Blank(before, width);
-      const uint64_t kept = (uint64_t(1) << at) - 1;
+      const size_t home = at / 8;
+      const unsigned place = 1u << (at % 8);
       for (int field = 0; field < Fields; ++field)
       {
         int64_t* const values = fields[field];
-        for (size_t v = width / 8; v-- > at / 8; )
+        for (size_t v = width / 8; v-- > home + 1; )
         {
-          const __m512i here = _mm512_load_si512(values + 8 * v);
-          const __m512i below = _mm512_load_si512(values + 8 * (v ? v - 1 : 0));
-          __m512i result = _mm512_alignr_epi64(here, below, 6);
-          result = _mm512_mask_mov_epi64(result, static_cast<__mmask8>(kept >> (8 * v)), here);
-          result = _mm512_mask_set1_epi64(result, static_cast<__mmask8>(uint64_t(1) << at >> (8 * v)), first[field]);
-          result = _mm512_mask_set1_epi64(result, static_cast<__mmask8>(uint64_t(2) << at >> (8 * v)), second[field]);
+          __m512i result = _mm512_alignr_epi64(_mm512_load_si512(values + 8 * v), _mm512_load_si512(values + 8 * v - 8), 6);
+          if (v == home + 1) result = _mm512_mask_set1_epi64(result, static_cast<__mmask8>(place >> 7), second[field]);
           _mm512_store_si512(values + 8 * v, result);
         }
+        const __m512i here = _mm512_load_si512(values + 8 * home);
+        __m512i result = _mm512_mask_mov_epi64(_mm512_alignr_epi64(here, here, 6), static_cast<__mmask8>(place - 1), here);
+        result = _mm512_mask_set1_epi64(result, static_cast<__mmask8>(place), first[field]);
+        result = _mm512_mask_set1_epi64(result, static_cast<__mmask8>(place << 1), second[field]);
+        _mm512_store_si512(values + 8 * home, result);
       }
       count += 2;
-      hot = (hot & kept) | (hot & ~kept) << 2;
-      joined = (joined & kept) | (joined & ~kept) << 2;
-      rough = (rough & kept) | (rough & ~kept) << 2 | rough_first << at | rough_second << at << 1;
     }
 
     LANE_TARGET void Close(size_t at)
     {
       const size_t width = WidthOf(count);
-      const uint64_t kept = (uint64_t(1) << at) - 1;
+      const __mmask8 kept = static_cast<__mmask8>((1u << (at % 8)) - 1);
       const int64_t blank[Fields] = { far_right, no_beam, far_right, no_beam, no_beam, far_right, 0, 0 };
       for (int field = 0; field < Fields; ++field)
       {
@@ -2983,19 +3027,20 @@ namespace Clipper2Lib {
           const __m512i here = _mm512_load_si512(values + 8 * v);
           const __m512i above = v + 1 < width / 8 ? _mm512_load_si512(values + 8 * (v + 1)) : _mm512_set1_epi64(blank[field]);
           const __m512i result = _mm512_alignr_epi64(above, here, 2);
-          _mm512_store_si512(values + 8 * v, _mm512_mask_mov_epi64(result, static_cast<__mmask8>(kept >> (8 * v)), here));
+          _mm512_store_si512(values + 8 * v, _mm512_mask_mov_epi64(result, v == at / 8 ? kept : 0, here));
         }
       }
+      hot.Close(at, count);
+      rough.Close(at, count);
+      joined.Close(at, count);
       count -= 2;
-      hot = (hot & kept) | (hot >> 2 & ~kept);
-      joined = (joined & kept) | (joined >> 2 & ~kept);
-      rough = (rough & kept) | (rough >> 2 & ~kept);
     }
 
     LANE_TARGET void Swap(size_t i)
     {
-      const uint64_t turned = (rough ^ rough >> 1) >> i & 1;
-      rough ^= turned << i | turned << i << 1;
+      const bool left_rough = rough.Test(i);
+      rough.Assign(i, rough.Test(i + 1));
+      rough.Assign(i + 1, left_rough);
       const size_t base = i & ~size_t(7), lane = i % 8;
       if (lane < 7)
       {
@@ -3039,9 +3084,8 @@ namespace Clipper2Lib {
     for (size_t i = from; i < std::min(to, lanes.count); ++i)
     {
       const Active& e = *lanes.edge(i);
-      const uint64_t bit = uint64_t(1) << i;
-      lanes.hot = (lanes.hot & ~bit) | (IsHotEdge(e) ? bit : 0);
-      lanes.joined = (lanes.joined & ~bit) | (IsJoined(e) ? bit : 0);
+      lanes.hot.Assign(i, IsHotEdge(e));
+      lanes.joined.Assign(i, IsJoined(e));
     }
   }
 
@@ -3049,15 +3093,56 @@ namespace Clipper2Lib {
   {
     size_t i = 0;
     int64_t values[Lanes::Fields];
-    lanes.hot = lanes.rough = lanes.joined = 0;
+    lanes.hot = lanes.rough = lanes.joined = LaneBits();
     for (Active* e = actives_; e; e = e->next_in_ael, ++i)
     {
-      lanes.rough |= static_cast<uint64_t>(Lanes::Read(values, *e, y)) << i;
+      lanes.rough.words[i / 64] |= static_cast<uint64_t>(Lanes::Read(values, *e, y)) << (i % 64);
+      lanes.hot.words[i / 64] |= static_cast<uint64_t>(IsHotEdge(*e)) << (i % 64);
+      lanes.joined.words[i / 64] |= static_cast<uint64_t>(IsJoined(*e)) << (i % 64);
       for (int field = 0; field < Lanes::Fields; ++field) lanes.fields[field][i] = values[field];
     }
     lanes.count = i;
     if (i < Lanes::WidthOf(i)) lanes.Blank(i, Lanes::WidthOf(i));
-    MarkLanes(lanes, 0, i);
+  }
+
+  struct LaneStep {
+    Point64 pt, top;
+    int64_t after_y;
+    double slope;
+    bool rough;
+  };
+
+  static inline LaneStep Advance(Active& e)
+  {
+    Vertex* const vertex = Follow(e.vertex_top, e.wind_dx);
+    const Vertex* const after = Follow(vertex, e.wind_dx);
+    LaneStep step;
+    step.pt = e.top;
+    step.top = vertex->pt;
+    step.after_y = after->pt.y;
+    step.slope = static_cast<double>(step.top.x - step.pt.x) / static_cast<double>(step.top.y - step.pt.y);
+    step.rough = IsMaxima(*vertex) || step.after_y == step.top.y;
+    e.bot = step.pt;
+    e.vertex_top = vertex;
+    e.top = step.top;
+    e.dx = step.slope;
+    return step;
+  }
+
+  static inline char* Extend(Active& e, const Point64& pt, char* node)
+  {
+    OutRec* const outrec = e.outrec;
+    OutPt* const front = outrec->pts;
+    OutPt* const back = front->next;
+    const bool to_front = &e == outrec->front_edge;
+    if (pt == (to_front ? front : back)->pt) return node;
+    OutPt* const added = ::new (static_cast<void*>(node)) OutPt(pt, outrec);
+    back->prev = added;
+    added->prev = front;
+    added->next = back;
+    front->next = added;
+    outrec->pts = to_front ? added : front;
+    return node + sizeof(OutPt);
   }
 
   template <int V>
@@ -3075,9 +3160,9 @@ namespace Clipper2Lib {
     )
     const __m512i beyond = _mm512_set1_epi64(far_right);
     const __m512i last = _mm512_set1_epi64(stop);
-    const uint64_t hot = lanes.hot;
-    const uint64_t joined = lanes.joined;
-    uint64_t rough = lanes.rough;
+    const uint64_t hot = lanes.hot.words[0];
+    const uint64_t joined = lanes.joined.words[0];
+    uint64_t rough = lanes.rough.words[0];
     char* node = outpt_nodes_.Next();
     char* const node_end = outpt_nodes_.End();
     int64_t level = 0, below = y;
@@ -3111,7 +3196,13 @@ namespace Clipper2Lib {
         tied |= static_cast<uint64_t>(_mm512_cmpeq_epi64_mask(x[v], right)) << (8 * v);
       )
       if (__builtin_expect(level == no_beam, 0)) { halt = Halt::Empty; break; }
-      if (__builtin_expect(crossed != 0, 0)) { lanes.ending = crossed; halt = Halt::Crossed; break; }
+      if (__builtin_expect(crossed != 0, 0)) 
+      {
+        ending = crossed;
+        lanes.crossings = static_cast<size_t>(__builtin_popcountll(crossed));
+        halt = Halt::Crossed;
+        break;
+      }
       if (__builtin_expect((ending & (rough | joined)) != 0, 0)) { halt = Halt::Rough; break; }
       if (__builtin_expect(static_cast<size_t>(node_end - node) < __builtin_popcountll(ending) * sizeof(OutPt), 0)) { halt = Halt::Full; break; }
 
@@ -3127,21 +3218,12 @@ namespace Clipper2Lib {
         const size_t lane = static_cast<size_t>(__builtin_ctzll(ending));
         const uint64_t bit = ending & (0 - ending);
         ending &= ending - 1;
-        Active* const e = lanes.edge(lane);
-        Vertex* const vertex = Follow(e->vertex_top, e->wind_dx);
-        const Vertex* const after = Follow(vertex, e->wind_dx);
-        const Point64 pt = e->top;
-        const Point64 top = vertex->pt;
-        const int64_t after_y = after->pt.y;
-        const double slope = static_cast<double>(top.x - pt.x) / static_cast<double>(top.y - pt.y);
-        e->bot = pt;
-        e->vertex_top = vertex;
-        e->top = top;
-        e->dx = slope;
-        rough = (rough & ~bit) | (IsMaxima(*vertex) || after_y == top.y ? bit : 0);
-        const __m512i new_x = _mm512_set1_epi64(top.x);
-        const __m512i new_next = _mm512_set1_epi64(after_y);
-        const __m512d new_dx = _mm512_set1_pd(slope);
+        Active& e = *lanes.edge(lane);
+        const LaneStep step = Advance(e);
+        rough = (rough & ~bit) | (step.rough ? bit : 0);
+        const __m512i new_x = _mm512_set1_epi64(step.top.x);
+        const __m512i new_next = _mm512_set1_epi64(step.after_y);
+        const __m512d new_dx = _mm512_set1_pd(step.slope);
         EACH(
           const __mmask8 mine = static_cast<__mmask8>(bit >> (8 * v));
           top_x[v] = _mm512_mask_mov_epi64(top_x[v], mine, new_x);
@@ -3149,22 +3231,9 @@ namespace Clipper2Lib {
           dx[v] = _mm512_mask_mov_pd(dx[v], mine, new_dx);
         )
         if (!(hot & bit)) continue;
-        OutRec* const outrec = e->outrec;
-        OutPt* const front = outrec->pts;
-        OutPt* const back = front->next;
-        const bool to_front = e == outrec->front_edge;
-        if (pt != (to_front ? front : back)->pt)
-        {
-          OutPt* const added = ::new (static_cast<void*>(node)) OutPt(pt, outrec);
-          node += sizeof(OutPt);
-          back->prev = added;
-          added->prev = front;
-          added->next = back;
-          front->next = added;
-          outrec->pts = to_front ? added : front;
-        }
-        if (((beside & bit) && MayBeCollinear(top, pt, lanes.edge(lane - 1)->top)) ||
-          ((hot >> 1 & bit) && MayBeCollinear(top, pt, lanes.edge(lane + 1)->top)))
+        node = Extend(e, step.pt, node);
+        if (((beside & bit) && MayBeCollinear(step.top, step.pt, lanes.edge(lane - 1)->top)) ||
+          ((hot >> 1 & bit) && MayBeCollinear(step.top, step.pt, lanes.edge(lane + 1)->top)))
         {
           lanes.lane = lane;
           halt = Halt::Joining;
@@ -3184,11 +3253,102 @@ namespace Clipper2Lib {
       _mm512_store_pd(lanes.fields[Lanes::Dx] + 8 * v, dx[v]);
     )
     outpt_nodes_.Advance(node);
-    if (halt != Halt::Crossed) lanes.ending = ending;
-    lanes.rough = rough;
+    lanes.ending = LaneBits();
+    lanes.ending.words[0] = ending;
+    lanes.rough.words[0] = rough;
     lanes.level = level;
     bot_y_ = below;
     y = below;
+    return halt;
+  }
+
+  LANE_TARGET ClipperBase::Halt ClipperBase::RunWide(Lanes& lanes, int64_t& y, const int64_t stop)
+  {
+    const size_t vectors = Lanes::WidthOf(lanes.count) / 8;
+    auto& fields = lanes.fields;
+    const uint8_t* const joined = lanes.joined.Bytes();
+    uint8_t* const rough = lanes.rough.Bytes();
+    const auto load = [&fields](Lanes::Field field, size_t v) LANE_TARGET { return _mm512_load_si512(fields[field] + 8 * v); };
+    const auto store = [&fields](Lanes::Field field, size_t v, __m512i value) LANE_TARGET { _mm512_store_si512(fields[field] + 8 * v, value); };
+    char* node = outpt_nodes_.Next();
+    char* const node_end = outpt_nodes_.End();
+    Halt halt = Halt::AtStop;
+    do
+    {
+      __m512i highest = _mm512_set1_epi64(stop);
+      for (size_t v = 0; v < vectors; ++v) highest = _mm512_max_epi64(highest, load(Lanes::TopY, v));
+      const int64_t level = _mm512_reduce_max_epi64(highest);
+      const __m512i levels = _mm512_set1_epi64(level);
+      lanes.level = level;
+      if (level == no_beam) { halt = Halt::Empty; break; }
+
+      LaneBits crossed, tied;
+      lanes.ending = LaneBits();
+      uint8_t* const ending = lanes.ending.Bytes();
+      unsigned any_rough = 0, ends_count = 0;
+      lanes.crossings = 0;
+      __m512i left = _mm512_undefined_epi32();
+      for (size_t v = 0; v <= vectors; ++v)
+      {
+        __m512i x = _mm512_set1_epi64(far_right);
+        if (v < vectors)
+        {
+          const __m512i top_x = load(Lanes::TopX, v), bot_x = load(Lanes::BotX, v);
+          const __mmask8 ends = _mm512_cmpeq_epi64_mask(load(Lanes::TopY, v), levels);
+          const __m512d rise = _mm512_cvtepi64_pd(_mm512_sub_epi64(levels, load(Lanes::BotY, v)));
+          const __m512i sloped = _mm512_add_epi64(bot_x, _mm512_cvtpd_epi64(_mm512_mul_pd(rise, _mm512_castsi512_pd(load(Lanes::Dx, v)))));
+          x = _mm512_mask_mov_epi64(sloped, static_cast<__mmask8>(ends | _mm512_cmpeq_epi64_mask(top_x, bot_x)), top_x);
+          store(Lanes::X, v, x);
+          ending[v] = ends;
+          any_rough |= ends & (rough[v] | joined[v]);
+          ends_count += static_cast<unsigned>(__builtin_popcount(ends));
+        }
+        if (v > 0)
+        {
+          const __m512i right = _mm512_alignr_epi64(x, left, 1);
+          const __mmask8 falls = _mm512_cmpgt_epi64_mask(left, right);
+          crossed.Bytes()[v - 1] = falls;
+          lanes.crossings += static_cast<size_t>(__builtin_popcount(falls));
+          tied.Bytes()[v - 1] = _mm512_cmpeq_epi64_mask(left, right);
+        }
+        left = x;
+      }
+      if (lanes.crossings) { lanes.ending = crossed; halt = Halt::Crossed; break; }
+      if (any_rough) { halt = Halt::Rough; break; }
+      if (static_cast<size_t>(node_end - node) < ends_count * sizeof(OutPt)) { halt = Halt::Full; break; }
+
+      for (size_t v = 0; v < vectors; ++v)
+        if (const __mmask8 ends = ending[v])
+        {
+          store(Lanes::BotX, v, _mm512_mask_mov_epi64(load(Lanes::BotX, v), ends, load(Lanes::TopX, v)));
+          store(Lanes::BotY, v, _mm512_mask_mov_epi64(load(Lanes::BotY, v), ends, levels));
+          store(Lanes::TopY, v, _mm512_mask_mov_epi64(load(Lanes::TopY, v), ends, load(Lanes::NextY, v)));
+        }
+      y = level;
+      for (size_t lane = lanes.ending.First(lanes.count); lane != LaneBits::none; lane = lanes.ending.First(lanes.count, lane))
+      {
+        lanes.ending.Assign(lane, false);
+        Active& e = *lanes.edge(lane);
+        const LaneStep step = Advance(e);
+        lanes.rough.Assign(lane, step.rough);
+        const size_t v = lane / 8;
+        const __mmask8 mine = static_cast<__mmask8>(1u << (lane % 8));
+        store(Lanes::TopX, v, _mm512_mask_set1_epi64(load(Lanes::TopX, v), mine, step.top.x));
+        store(Lanes::NextY, v, _mm512_mask_set1_epi64(load(Lanes::NextY, v), mine, step.after_y));
+        store(Lanes::Dx, v, _mm512_castpd_si512(_mm512_mask_mov_pd(_mm512_castsi512_pd(load(Lanes::Dx, v)), mine, _mm512_set1_pd(step.slope))));
+        if (!lanes.hot.Test(lane)) continue;
+        node = Extend(e, step.pt, node);
+        if ((lane > 0 && tied.Test(lane - 1) && lanes.hot.Test(lane - 1) && MayBeCollinear(step.top, step.pt, lanes.edge(lane - 1)->top)) ||
+          (lane + 1 < lanes.count && lanes.hot.Test(lane + 1) && MayBeCollinear(step.top, step.pt, lanes.edge(lane + 1)->top)))
+        {
+          lanes.lane = lane;
+          halt = Halt::Joining;
+          break;
+        }
+      }
+    } while (halt == Halt::AtStop && y != stop);
+    outpt_nodes_.Advance(node);
+    bot_y_ = y;
     return halt;
   }
 
@@ -3199,49 +3359,65 @@ namespace Clipper2Lib {
     if (lanes.count <= 24) return RunLanes<3>(lanes, y, stop);
     if (lanes.count <= 32) return RunLanes<4>(lanes, y, stop);
     if (lanes.count <= 48) return RunLanes<6>(lanes, y, stop);
-    return RunLanes<8>(lanes, y, stop);
+    if (lanes.count <= 64) return RunLanes<8>(lanes, y, stop);
+    return RunWide(lanes, y, stop);
   }
 
   bool ClipperBase::CrossLanes(Lanes& lanes)
   {
-    const uint64_t crossed = lanes.ending;
-    if (crossed & crossed << 1) return false;
+    const LaneBits crossed = lanes.ending;
     int64_t* const x = lanes.fields[Lanes::X];
-    const auto crossed_x = [x, crossed](size_t i) {
-      return x[crossed >> i & 1 ? i + 1 : i > 0 && (crossed >> (i - 1) & 1) ? i - 1 : i];
-    };
-    for (uint64_t rest = crossed; rest; rest &= rest - 1)
+    if (lanes.crossings == 1)
     {
-      const size_t i = static_cast<size_t>(__builtin_ctzll(rest));
-      if ((i > 0 && crossed_x(i - 1) > x[i + 1]) || (i + 2 < lanes.count && x[i] > crossed_x(i + 2))) return false;
-    }
-    for (uint64_t width = 1, pass = crossed; pass; width *= 2)
-    {
-      uint64_t later = 0;
-      for (uint64_t rest = pass; rest; rest &= rest - 1)
+      const size_t i = crossed.First(lanes.count);
+      if ((i > 0 && x[i - 1] > x[i + 1]) || (i + 2 < lanes.count && x[i] > x[i + 2])) return false;
+      Active& left = *lanes.edge(i);
+      Active& right = *lanes.edge(i + 1);
+      const size_t changes = join_changes_;
+      left.curr_x = x[i];
+      AddNewIntersectNode(left, right, lanes.level);
+      ApplyIntersectNode(intersect_nodes_.front());
+      intersect_nodes_.clear();
+      lanes.Swap(i);
+      if (join_changes_ != changes) MarkLanes(lanes, i > 1 ? i - 2 : 0, i + 4);
+      else
       {
-        const size_t i = static_cast<size_t>(__builtin_ctzll(rest));
-        if (((i + 1) & width) == 0)
-        {
-          later |= uint64_t(1) << i;
-          continue;
-        }
-        lanes.edge(i)->curr_x = x[i];
-        lanes.edge(i + 1)->curr_x = x[i + 1];
-        AddNewIntersectNode(*lanes.edge(i), *lanes.edge(i + 1), lanes.level);
+        lanes.hot.Assign(i, IsHotEdge(right));
+        lanes.hot.Assign(i + 1, IsHotEdge(left));
       }
-      pass = later;
+      return true;
+    }
+    const auto after = [x, &crossed](size_t i) {
+      return x[crossed.Test(i) ? i + 1 : i > 0 && crossed.Test(i - 1) ? i - 1 : i];
+    };
+    size_t widths = 0;
+    for (size_t i = crossed.First(lanes.count); i != LaneBits::none; i = crossed.First(lanes.count, i + 2))
+    {
+      if (crossed.Test(i + 1)) return false;
+      if ((i > 0 && after(i - 1) > x[i + 1]) || (i + 2 < lanes.count && x[i] > after(i + 2))) return false;
+      widths |= (i + 1) & (0 - (i + 1));
+    }
+    for (; widths; widths &= widths - 1)
+    {
+      const size_t width = widths & (0 - widths);
+      for (size_t i = crossed.First(lanes.count); i != LaneBits::none; i = crossed.First(lanes.count, i + 2))
+      {
+        if (((i + 1) & (0 - (i + 1))) == width)
+        {
+          lanes.edge(i)->curr_x = x[i];
+          lanes.edge(i + 1)->curr_x = x[i + 1];
+          AddNewIntersectNode(*lanes.edge(i), *lanes.edge(i + 1), lanes.level);
+        }
+        }
     }
     ProcessIntersectList();
     intersect_nodes_.clear();
-    for (uint64_t rest = crossed; rest; rest &= rest - 1)
+    for (size_t i = crossed.First(lanes.count); i != LaneBits::none; i = crossed.First(lanes.count, i + 2))
     {
-      const size_t i = static_cast<size_t>(__builtin_ctzll(rest));
       lanes.Swap(i);
     }
-    for (uint64_t rest = crossed; rest; rest &= rest - 1)
+    for (size_t i = crossed.First(lanes.count); i != LaneBits::none; i = crossed.First(lanes.count, i + 2))
     {
-      const size_t i = static_cast<size_t>(__builtin_ctzll(rest));
       MarkLanes(lanes, i > 1 ? i - 2 : 0, i + 4);
     }
     return true;
@@ -3252,34 +3428,33 @@ namespace Clipper2Lib {
     Active& e = *lanes.edge(i);
     if (i > 0) lanes.edge(i - 1)->curr_x = lanes.X_(i - 1);
     if (i + 1 < lanes.count) lanes.edge(i + 1)->curr_x = lanes.X_(i + 1);
+    const size_t changes = join_changes_;
     if (IsHotEdge(e)) AddOutPt(e, e.top);
     UpdateEdgeIntoAEL(&e);
     int64_t values[Lanes::Fields];
-    const uint64_t rough = Lanes::Read(values, e, lanes.level);
-    lanes.rough = (lanes.rough & ~(uint64_t(1) << i)) | rough << i;
+    lanes.rough.Assign(i, Lanes::Read(values, e, lanes.level));
     for (int field = 0; field < Lanes::Fields; ++field) lanes.fields[field][i] = values[field];
-    MarkLanes(lanes, i > 0 ? i - 1 : 0, i + 2);
+    if (join_changes_ != changes) MarkLanes(lanes, i > 0 ? i - 1 : 0, i + 2);
   }
 
   bool ClipperBase::EndLanes(Lanes& lanes)
   {
-    while (lanes.ending)
+    for (size_t i = lanes.ending.First(lanes.count); i != LaneBits::none; i = lanes.ending.First(lanes.count, i))
     {
-      const size_t i = static_cast<size_t>(__builtin_ctzll(lanes.ending));
-      const uint64_t bit = uint64_t(1) << i;
       Active& e = *lanes.edge(i);
       if (!IsMaxima(e))
       {
         if (lanes.fields[Lanes::NextY][i] == e.top.y) return false;
         StepLane(lanes, i);
-        lanes.ending &= ~bit;
+        lanes.ending.Assign(i, false);
         continue;
       }
       if (i + 1 >= lanes.count || IsOpenEnd(e) || lanes.edge(i + 1)->vertex_top != e.vertex_top) return false;
+      const size_t changes = join_changes_;
       DoMaxima(e);
+      lanes.ending.Close(i, lanes.count);
       lanes.Close(i);
-      lanes.ending = lanes.ending >> 2 & ~(bit - 1);
-      MarkLanes(lanes, i > 0 ? i - 1 : 0, i + 1);
+      if (join_changes_ != changes) MarkLanes(lanes, i > 0 ? i - 1 : 0, i + 1);
     }
     return true;
   }
@@ -3289,8 +3464,11 @@ namespace Clipper2Lib {
     beam_sorted_ = true;
     if (ending_edges_.size() <= lanes.count) ending_edges_.resize(2 * lanes.count + 16);
     ending_count_ = 0;
-    for (uint64_t rest = lanes.ending; rest; rest &= rest - 1)
-      ending_edges_[ending_count_++] = lanes.edge(static_cast<size_t>(__builtin_ctzll(rest)));
+    for (size_t i = lanes.ending.First(lanes.count); i != LaneBits::none; i = lanes.ending.First(lanes.count, i))
+    {
+      ending_edges_[ending_count_++] = lanes.edge(i);
+      lanes.ending.Assign(i, false);
+    }
     DoTopOfScanbeam(lanes.level);
   }
 
@@ -3357,6 +3535,7 @@ namespace Clipper2Lib {
       right->wind_cnt2 = left->wind_cnt2;
       InsertRightEdge(*left, *right);
       active_count_ += 2;
+      const size_t changes = join_changes_;
       if (IsContributingClosed(*left))
       {
         AddLocalMinPoly(*left, *right, left->bot, true);
@@ -3377,7 +3556,9 @@ namespace Clipper2Lib {
 
       lanes.Open(at, *left, *right, y);
       for (size_t i = 0; i < passed; ++i) lanes.Swap(at + 1 + i);
-      MarkLanes(lanes, at > 0 ? at - 1 : 0, at + passed + 4);
+      if (join_changes_ != changes) MarkLanes(lanes, at > 0 ? at - 1 : 0, at + passed + 4);
+      else
+        for (size_t i = at; i < at + passed + 2; ++i) lanes.hot.Assign(i, IsHotEdge(*lanes.edge(i)));
     }
     return true;
   }
@@ -3454,11 +3635,15 @@ namespace Clipper2Lib {
         e->curr_x = lanes.X_(i);
         if (i > 0) lanes.edge(i - 1)->curr_x = lanes.X_(i - 1);
         if (i + 1 < lanes.count) lanes.edge(i + 1)->curr_x = lanes.X_(i + 1);
+        const size_t changes = join_changes_;
         CheckJoinLeft(*e, e->bot);
         CheckJoinRight(*e, e->bot, true);
-        MarkLanes(lanes, i > 0 ? i - 1 : 0, i + 2);
-        for (uint64_t rest = lanes.ending; rest; rest &= rest - 1)
-          StepLane(lanes, static_cast<size_t>(__builtin_ctzll(rest)));
+        if (join_changes_ != changes) MarkLanes(lanes, i > 0 ? i - 1 : 0, i + 2);
+        for (size_t rest = lanes.ending.First(lanes.count); rest != LaneBits::none; rest = lanes.ending.First(lanes.count, rest))
+        {
+          lanes.ending.Assign(rest, false);
+          StepLane(lanes, rest);
+        }
         continue;
       }
       if (halt == Halt::Rough)
@@ -4528,6 +4713,7 @@ namespace Clipper2Lib {
 
   void ClipperBase::Split(Active& e, const Point64& pt)
   {
+    ++join_changes_;
     if (e.join_with == JoinWith::Right)
     {
       e.join_with = JoinWith::NoJoin;
@@ -4561,6 +4747,7 @@ namespace Clipper2Lib {
       JoinOutrecPaths(*prev, e);
     prev->join_with = JoinWith::Right;
     e.join_with = JoinWith::Left;
+    ++join_changes_;
   }
 
   void ClipperBase::JoinRight(Active& e,
@@ -4583,6 +4770,7 @@ namespace Clipper2Lib {
 
     e.join_with = JoinWith::Right;
     next->join_with = JoinWith::Left;
+    ++join_changes_;
   }
 
   inline bool GetHorzExtendedHorzSeg(OutPt*& op, OutPt*& op2)

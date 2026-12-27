@@ -304,6 +304,7 @@ namespace Clipper2Lib {
 		size_t active_count_ = 0;
 		bool beam_sorted_ = false;
 		bool in_lanes_ = false;
+		size_t join_changes_ = 0;
 		struct Lanes;
 		struct LevelRange { const int64_t* next; const int64_t* end; };
 		LevelRange levels_[2] = {};
@@ -353,6 +354,7 @@ namespace Clipper2Lib {
 		void LoadLanes(Lanes& lanes, const int64_t y) const;
 		static void MarkLanes(Lanes& lanes, size_t from, size_t to);
 		template <int V> Halt RunLanes(Lanes& lanes, int64_t& y, const int64_t stop);
+		Halt RunWide(Lanes& lanes, int64_t& y, const int64_t stop);
 		Halt RunBeams(Lanes& lanes, int64_t& y, const int64_t stop);
 		bool CrossLanes(Lanes& lanes);
 		bool EndLanes(Lanes& lanes);
