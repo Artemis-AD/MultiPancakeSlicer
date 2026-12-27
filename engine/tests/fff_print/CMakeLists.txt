@@ -1,6 +1,10 @@
 add_executable(nonplanar_slice_tool nonplanar_slice_tool.cpp)
 target_link_libraries(nonplanar_slice_tool test_common libslic3r)
 set_property(TARGET nonplanar_slice_tool PROPERTY FOLDER "tests")
+if (PANCAKE_JEMALLOC)
+    target_sources(nonplanar_slice_tool PRIVATE jemalloc.c)
+    target_link_libraries(nonplanar_slice_tool jemalloc)
+endif ()
 
 if (NOT BUILD_TESTS)
     orcaslicer_copy_test_dlls()
