@@ -1,5 +1,6 @@
 #include <typeinfo>
 #include <atomic>
+#include "Format/NativeStep.hpp"
 #include "libslic3r/Nonplanar/Research.hpp"
 #include <filesystem>
 #include "ArcFitter.hpp"
@@ -8776,6 +8777,16 @@ void GCode::extrude_loop(std::string&                               gcode,
     ExtrusionPaths paths;
     loop.clip_end(clip_length, &paths);
     if (paths.empty()) return;
+    if (paths.size() == 1 && paths.front().role() == erExternalPerimeter && m_layer && m_config.enable_arc_fitting &&
+        !enable_seam_slope && !conformal_loop && !loop.brick && !m_config.spiral_mode && !should_disable_arc_fitting() &&
+        (m_config.fuzzy_skin == FuzzySkinType::None || m_config.fuzzy_skin == FuzzySkinType::Disabled_fuzzy)) {
+        if (auto *step = NativeStep::find(m_layer->object())) {
+            const auto &cfg = m_layer->object()->config();
+            if (cfg.xy_hole_compensation == 0. && cfg.xy_contour_compensation == 0. &&
+                (cfg.elefant_foot_compensation == 0. || int(m_layer->id()) >= cfg.elefant_foot_compensation_layers.value))
+                step->restore_wall(paths.front(), m_layer->slice_z, is_hole, unscale_(clip_length));
+        }
+    }
 
     double small_peri_speed = -1;
     if (speed == -1 && loop_length_at_most(loop, SMALL_PERIMETER_LENGTH(NOZZLE_CONFIG(small_perimeter_threshold)))) {
@@ -13294,6 +13305,12 @@ void GCode::_extrude(std::string &gcode, const ExtrusionPath &path, const std::s
       const float overlap_threshold = overhang_fan_overlap_threshold(overhang_fan_threshold);
       return overlap_threshold >= 0.f && overlap <= overlap_threshold;
     };
+
+    if (variable_speed && path.role() == erExternalPerimeter && !path.polyline.fitting_result.empty() &&
+        m_layer && NativeStep::find(m_layer->object()) && std::all_of(new_points.begin(), new_points.end(), [&](const ProcessedPoint &point) {
+            return std::abs(point.speed - speed) < EPSILON && !check_overhang_fan(point.overlap, path.role());
+        }))
+        variable_speed = false;
 
     static const std::string speed_markers[] = { "", ";_EXTRUDE_SET_SPEED", ";_EXTRUDE_SET_SPEED;_EXTERNAL_PERIMETER" };
     const std::string &comment = speed_markers[!m_enable_cooling_markers || m_emitting_loop_pile ? 0 : is_external_perimeter(path.role()) ? 2 : 1];

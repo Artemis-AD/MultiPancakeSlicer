@@ -17,6 +17,7 @@
 #include <vector>
 #include <utility>
 
+#include "Format/NativeStep.hpp"
 #include "HiddenColours.hpp"
 #include "HoveringFeet.hpp"
 #include "HangingHoles.hpp"
@@ -1521,13 +1522,19 @@ void PrintObject::slice_volumes()
     }
 
     std::vector<float>                   slice_zs      = zs_from_layers(m_layers);
+    NativeStep *step = NativeStep::find(this);
+    auto slice_planes = [&](const std::vector<float> &zs, bool primary) {
+        if (step) {
+            std::vector<VolumeSlices> slices;
+            slices.push_back({model_object()->volumes.front()->id(), step->slice(zs, throw_on_cancel_callback, primary)});
+            return slices;
+        }
+        return slice_volumes_inner(print->config(), this->config(), this->trafo_centered(), this->model_object()->volumes,
+                                   m_shared_regions->layer_ranges, zs, throw_on_cancel_callback, primary ? &m_belt_min_z : nullptr);
+    };
     std::vector<VolumeSlices> objSliceByVolume;
-    if (!slice_zs.empty()) {
-        objSliceByVolume = slice_volumes_inner(
-            print->config(), this->config(), this->trafo_centered(),
-            this->model_object()->volumes, m_shared_regions->layer_ranges, slice_zs, throw_on_cancel_callback,
-            &m_belt_min_z);
-    }
+    if (!slice_zs.empty())
+        objSliceByVolume = slice_planes(slice_zs, true);
 
     const ModelVolumePtrs &volumes = this->model_object()->volumes;
     if (std::count_if(volumes.begin(), volumes.end(), [](const ModelVolume *volume) { return volume->is_model_part(); }) > 1)
@@ -1553,8 +1560,7 @@ void PrintObject::slice_volumes()
             }
         if (any) {
             std::vector<std::vector<ExPolygons>> low = slices_to_regions(print->config(), *this, this->model_object()->volumes,
-                *m_shared_regions, low_zs, slice_volumes_inner(print->config(), this->config(), this->trafo_centered(),
-                    this->model_object()->volumes, m_shared_regions->layer_ranges, low_zs, throw_on_cancel_callback),
+                *m_shared_regions, low_zs, slice_planes(low_zs, false),
                 PrintObject::clip_multipart_objects, throw_on_cancel_callback);
             Nonplanar::HeightField planar_surface;
             Nonplanar::Mask planar_nodes;
@@ -1565,7 +1571,8 @@ void PrintObject::slice_volumes()
                 const BoundingBoxf bounds((bbox.min.head<2>().array() / pitch).floor().matrix() * pitch - Vec2d::Constant(pitch),
                                           (bbox.max.head<2>().array() / pitch).ceil().matrix() * pitch + Vec2d::Constant(pitch));
                 const Nonplanar::HeightField grid(bounds, pitch);
-                planar_surface = Nonplanar::sample_top_surface(mesh.imesh, bbox.max.z() + 1.,
+                planar_surface = step ? step->top_surface(grid, slicing_parameters().object_print_z_min, throw_on_cancel_callback) :
+                    Nonplanar::sample_top_surface(mesh.imesh, bbox.max.z() + 1.,
                     slicing_parameters().object_print_z_min, grid, throw_on_cancel_callback);
                 Nonplanar::Mask candidate(planar_surface.data().size(), 0);
                 for (size_t j = 0; j < candidate.size(); ++j)
@@ -1648,8 +1655,7 @@ void PrintObject::slice_volumes()
         const std::vector<float> halfway{ float(0.5 * (m_layers[0]->slice_z + m_layers[1]->slice_z)) };
         ExPolygons               slice;
         for (std::vector<ExPolygons> &by_layer : slices_to_regions(print->config(), *this, this->model_object()->volumes, *m_shared_regions, halfway,
-                 slice_volumes_inner(print->config(), this->config(), this->trafo_centered(), this->model_object()->volumes,
-                                     m_shared_regions->layer_ranges, halfway, throw_on_cancel_callback),
+                 slice_planes(halfway, false),
                  PrintObject::clip_multipart_objects, throw_on_cancel_callback))
             append(slice, std::move(by_layer.front()));
         widen_first_layer(region_slices, union_ex(slice), m_layers[1]->slice_z - m_layers[0]->slice_z);

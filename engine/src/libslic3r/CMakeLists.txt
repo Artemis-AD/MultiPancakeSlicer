@@ -422,6 +422,8 @@ set(libslic3r_sources
     Format/OBJ.hpp
     Format/ResourcePathUtils.hpp
     Format/STEP.cpp
+    Format/NativeStep.cpp
+    Format/NativeStep.hpp
     Format/STEP.hpp
     Format/STL.cpp
     Format/STL.hpp

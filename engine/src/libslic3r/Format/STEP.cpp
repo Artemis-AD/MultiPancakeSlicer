@@ -320,7 +320,7 @@ Step::Step_Status Step::load()
         load_result = true;
         task_result = true;
     }));
-    while (!task_result) {
+    while (m_stepFn && !task_result) {
         boost::this_thread::sleep_for(boost::chrono::milliseconds(200));
         update_process(LOAD_STEP_STAGE_READ_FILE, progress, 10, cb_cancel);
         if (cb_cancel) {
@@ -470,7 +470,7 @@ Step::Step_Status Step::mesh(Model* model,
         task_result = true;
     }));
 
-    while (!task_result) {
+    while (m_stepFn && !task_result) {
         boost::this_thread::sleep_for(boost::chrono::milliseconds(300));
         if (progress_2 > 0) {
             update_process(LOAD_STEP_STAGE_GET_MESH, static_cast<int>(progress_2 * 100), 100, cb_cancel);
