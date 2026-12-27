@@ -103,6 +103,7 @@ struct CandidateScore {
     Vec3d  up{0, 0, 1};
     bool   original{false};
     bool   best{false};
+    bool   stable{false};
     float  unprintability{0};
     float  support_area{0};
     float  bottom_area{0};

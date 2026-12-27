@@ -720,19 +720,19 @@ void PrintObject::prepare_infill()
     reinforce_feet(*this);
     m_print->throw_if_canceled();
 
-    std::string         even;
+    for (Layer *layer : m_layers)
+        for (LayerRegion *layerm : layer->regions())
+            layerm->wall_strips.clear();
     const NonplanarMode mode = m_config.nonplanar_mode.value;
-    if ((mode == NonplanarMode::Off || curved_tops_mode(mode)) && !m_multiplanar && !m_field && !m_native_field && !m_print->config().belt_printer.value)
-        m_flex_fields = prepare_flex_fields(*this, even);
-    else {
-        m_flex_fields.clear();
-        for (size_t i = 0; i < this->num_printing_regions(); ++i)
-            if (flex_infill(this->printing_region(i).config()))
-                even = "it needs flat layers";
-    }
-    if (!even.empty())
-        this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, WarningCode{ "stress_infill_skipped", warning_object(this->model_object()->name) },
-                                      this->model_object()->name + ": the infill is not denser where it is stressed: " + even + ".");
+    const bool          flat = (mode == NonplanarMode::Off || curved_tops_mode(mode)) && !m_multiplanar && !m_field && !m_native_field && !m_print->config().belt_printer.value;
+    FlexPlan            flex = plan_flex(*this, flat ? "" : "it needs flat layers");
+    m_flex_fields            = std::move(flex.fields);
+    for (const auto &[why, code, what] : { std::make_tuple(&flex.no_infill, "stress_infill_skipped", ": the infill is not denser where it is stressed: "),
+                                           std::make_tuple(&flex.no_walls, "stress_walls_skipped", ": there are no extra walls where it is stressed: "),
+                                           std::make_tuple(&flex.guessed, "stress_loads_missing", ": the stress is a guess: ") })
+        if (!why->empty())
+            this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, WarningCode{ code, warning_object(this->model_object()->name) },
+                                          this->model_object()->name + what + *why + ".");
     m_print->throw_if_canceled();
 
     this->bridge_over_infill();
@@ -2473,6 +2473,7 @@ bool PrintObject::invalidate_state_by_config_options(
                    || opt_key == "adaptive_stress_source"
                    || opt_key == "adaptive_stress_max_density"
                    || opt_key == "adaptive_stress_loads"
+                   || opt_key == "adaptive_stress_walls"
                    || opt_key == "reinforce_holes"
                    || opt_key == "reinforce_feet"
                    || opt_key == "weigh_down_base"
@@ -4271,8 +4272,10 @@ void PrintObject::bridge_over_infill()
                 }
                 double spacing = layer->regions().front()->flow(frSolidInfill).scaled_spacing();
                 Polygons   unsupported_area;
-                Polygons   lower_layer_solids;
+                Polygons   lower_layer_solids, lower_layer_strips;
                 for (const LayerRegion *region : layer->lower_layer->regions()) {
+                    for (const ExPolygons &strips : region->wall_strips)
+                        append(lower_layer_strips, to_polygons(strips));
                     Polygons fill_polys = to_polygons(region->fill_expolygons);
                     unsupported_area.insert(unsupported_area.end(), fill_polys.begin(), fill_polys.end());
                     for (const Surface &surface : region->fill_surfaces) {
@@ -4290,6 +4293,8 @@ void PrintObject::bridge_over_infill()
                 }
                 lower_layer_solids = shrink(lower_layer_solids, 1 * spacing);
                 lower_layer_solids = expand(lower_layer_solids, (1 + expansion_multiplier) * spacing);
+                if (!lower_layer_strips.empty())
+                    append(lower_layer_solids, expand(lower_layer_strips, expansion_multiplier * spacing));
                 unsupported_area   = shrink(unsupported_area, expansion_multiplier * spacing);
                 unsupported_area   = diff(unsupported_area, lower_layer_solids);
                 std::vector<BoundingBox> unsupported_boxes;
@@ -4785,6 +4790,7 @@ void PrintObject::bridge_over_infill()
         Polygons  expansion_area;
         Polygons  total_fill_area;
         Polygons  total_top_area;
+        Polygons  strip_area;
         float     fill_boundary_delta = 0.f;
         Polylines fill_boundary;
     };
@@ -4825,6 +4831,8 @@ void PrintObject::bridge_over_infill()
             append(areas.total_top_area, to_polygons(region->fill_surfaces.filter_by_types({stTop})));
             append(areas.expansion_area, to_polygons(region->fill_surfaces.filter_by_types({stInternal, stInternalSolid})));
             append(areas.total_fill_area, to_polygons(region->fill_expolygons));
+            for (const ExPolygons &strips : region->wall_strips)
+                append(areas.strip_area, to_polygons(strips));
             if (region->region().config().sparse_infill_pattern == ipLightning)
                 append(areas.lightning_area, to_polygons(region->fill_surfaces.filter_by_type(stInternal)));
         }
@@ -5009,6 +5017,8 @@ void PrintObject::bridge_over_infill()
                     bridging_area          = intersection(bridging_area, limiting_area);
                     bridging_area          = intersection(bridging_area, total_fill_area);
                     bridging_area          = diff(bridging_area, total_top_area);
+                    if (!areas.strip_area.empty())
+                        bridging_area      = diff(bridging_area, areas.strip_area);
                     expansion_area         = diff(expansion_area, bridging_area);
 
 #ifdef DEBUG_BRIDGE_OVER_INFILL

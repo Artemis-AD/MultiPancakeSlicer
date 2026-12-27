@@ -137,6 +137,15 @@ struct PreviewSummary
     }
 };
 
+void write_json(const std::string &path, const nlohmann::json &json)
+{
+    boost::nowide::ofstream file(path, std::ios::binary | std::ios::trunc);
+    file << json.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) << '\n';
+    file.close();
+    if (!file)
+        throw std::runtime_error("cannot write " + path);
+}
+
 void write_stress_preview(const Args &args, const Model &model, const DynamicPrintConfig &config)
 {
     nlohmann::json out = { { "schema", "pancake.stress-preview.v1" }, { "objects", nlohmann::json::array() } };
@@ -144,25 +153,54 @@ void write_stress_preview(const Args &args, const Model &model, const DynamicPri
         const ModelObject &object = *model.objects[o];
         DynamicPrintConfig own    = config;
         own.apply(object.config.get(), true);
-        if (!own.opt_bool("adaptive_stress_infill"))
-            continue;
         std::string       why;
-        const FlexPreview preview = preview_flex_infill(object, own, why);
+        const FlexPreview preview = preview_flex(object, own, why);
         nlohmann::json    entry   = { { "index", o }, { "name", object.name }, { "source", own.opt_serialize("adaptive_stress_source") } };
         if (why.empty()) {
-            entry["cell"]  = preview.cell;
-            entry["min"]   = { preview.corner.x(), preview.corner.y(), preview.corner.z() };
-            entry["size"]  = preview.size;
-            entry["level"] = base64_values(preview.level);
+            entry["cell"]     = preview.cell;
+            entry["min"]      = { preview.corner.x(), preview.corner.y(), preview.corner.z() };
+            entry["size"]     = preview.size;
+            entry["stress"]   = base64_values(preview.stress);
+            entry["strength"] = preview.strength;
+            if (!preview.level.empty())
+                entry["level"] = base64_values(preview.level);
+            if (!preview.strips.empty())
+                entry["strips"] = base64_values(preview.strips);
         } else
             entry["error"] = why;
         out["objects"].push_back(std::move(entry));
     }
-    boost::nowide::ofstream file(args.stress_preview, std::ios::binary | std::ios::trunc);
-    file << out.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) << '\n';
-    file.close();
-    if (!file)
-        throw std::runtime_error("cannot write " + args.stress_preview);
+    write_json(args.stress_preview, out);
+}
+
+void write_strength_orient(const Args &args, const Model &model, const DynamicPrintConfig &config)
+{
+    constexpr size_t MostPoses = 12;
+    nlohmann::json   out       = { { "schema", "pancake.strength-orient.v1" }, { "objects", nlohmann::json::array() } };
+    for (size_t o = 0; o < model.objects.size(); ++o) {
+        const ModelObject &object = *model.objects[o];
+        DynamicPrintConfig own    = config;
+        own.apply(object.config.get(), true);
+        std::string                     why;
+        const std::vector<StrengthPose> poses = flex_poses(object, own, why);
+        nlohmann::json                  entry = { { "index", o }, { "name", object.name }, { "source", own.opt_serialize("adaptive_stress_source") } };
+        if (why.empty() && !poses.empty()) {
+            const Matrix3d turn     = Nonplanar::rotation_to_z(poses.front().up);
+            entry["turned"]         = !poses.front().current;
+            entry["rotation"]       = nlohmann::json::array();
+            for (int i = 0; i < 9; ++i)
+                entry["rotation"].push_back(turn(i / 3, i % 3));
+            entry["poses"] = nlohmann::json::array();
+            for (size_t i = 0; i < poses.size(); ++i)
+                if (const StrengthPose &pose = poses[i]; i < MostPoses || pose.current)
+                    entry["poses"].push_back({ { "up", { pose.up.x(), pose.up.y(), pose.up.z() } }, { "current", pose.current }, { "best", pose.best }, { "steady", pose.steady },
+                                               { "strength", pose.strength }, { "layer_pull", pose.pull }, { "support_area", pose.support_area }, { "bed_area", pose.bed_area },
+                                               { "height", pose.height }, { "cost", pose.cost } });
+        } else
+            entry["error"] = why.empty() ? "no way to lay it down was found" : why;
+        out["objects"].push_back(std::move(entry));
+    }
+    write_json(args.strength_orient, out);
 }
 
 void write_patch_preview(const Args &args, const Model &model, const DynamicPrintConfig &config)

@@ -14,6 +14,7 @@
 #include "Surface.hpp"
 #include "TriangleMesh.hpp"
 #include "TriangleMeshSlicer.hpp"
+#include "WallStrips.hpp"
 #include "libslic3r.h"
 
 #include <boost/log/trivial.hpp>
@@ -47,6 +48,11 @@ constexpr double LineTolerance = 0.015;
 constexpr float  RimWeight     = 0.05f;
 constexpr int    WaveSteps     = 12;
 constexpr int    Rows          = 4;
+constexpr double StripFloor    = 0.12;
+constexpr double StripTop      = 0.5;
+constexpr int    SpreadRounds  = 3;
+constexpr double ShellWidth    = 1.125;
+constexpr int    PreviewCuts   = 40;
 
 struct Sheet
 {
@@ -71,7 +77,10 @@ struct Part
 {
     FlexGrid           grid;
     Vec3d              corner;
+    std::vector<float> stress;
     std::vector<float> level;
+    FlexSamples        samples;
+    bool               known;
 };
 
 template<class F> void each(int count, const F &use)
@@ -207,14 +216,17 @@ void blur(const FlexGrid &grid, std::vector<float> &field)
             });
 }
 
-Part solve_part(const Task &task, double cell)
+Part solve_part(const Task &task, double cell, bool tensors)
 {
     Part out = voxels_of(task, cell);
     task.check();
     const FlexLoads    loads  = read_loads(task, out);
     const bool         file   = task.source == AdaptiveStressSource::File, known = file || !loads.pushed.empty();
+    out.known                 = known;
     std::vector<float> stress = file ? Nonplanar::sample_stress(task.file, task.turn, task.box, out.corner, out.grid.cell, out.grid.size) :
-                                       flex_stress(out.grid, loads, task.check);
+                                       flex_stress(out.grid, loads, task.check, tensors ? &out.samples : nullptr);
+    if (file && tensors)
+        out.samples = Nonplanar::stress_tensors(task.file, task.turn, task.box);
     std::vector<float>  weight(out.grid.cells(), 0.f);
     std::vector<size_t> cells;
     for (size_t i = 0; i < weight.size(); ++i)
@@ -236,6 +248,9 @@ Part solve_part(const Task &task, double cell)
     const float calm = known ? std::min(stress_above(out.grid, stress, cells, 1. - CalmShare), MostCalm * top) : 0.f;
     for (size_t i : cells)
         out.level[i] = std::pow(std::clamp((stress[i] - calm) / (top - calm), 0.f, 1.f), known ? KnownContrast : 1.f);
+    for (float &v : stress)
+        v = std::min(1.f, v / top);
+    out.stress = std::move(stress);
     return out;
 }
 
@@ -258,6 +273,43 @@ std::vector<float> densities(const Part &part, double low, double high)
                         v = std::max(v, keep * out[at + size_t(i + 1) * stride]);
             });
     return out;
+}
+
+std::vector<float> strip_field(const Part &part)
+{
+    const FlexGrid    &grid  = part.grid;
+    std::vector<float> level = densities(part, StripFloor, StripTop);
+    std::vector<char>  known(level.size());
+    for (size_t i = 0; i < level.size(); ++i) {
+        known[i] = level[i] > 0.f;
+        level[i] = known[i] ? float((level[i] - StripFloor) / (StripTop - StripFloor)) : 0.f;
+    }
+    const size_t stride[3] = { 1, size_t(grid.size[0]), size_t(grid.size[0]) * size_t(grid.size[1]) };
+    for (int round = 0; round < SpreadRounds; ++round) {
+        std::vector<float> next = level;
+        std::vector<char>  then = known;
+        each(grid.size[2], [&](int z) {
+            for (int y = 0; y < grid.size[1]; ++y)
+                for (int x = 0; x < grid.size[0]; ++x) {
+                    const size_t i = grid.index(x, y, z);
+                    if (known[i])
+                        continue;
+                    const std::array<int, 3> at{ x, y, z };
+                    float                    sum = 0.f, count = 0.f;
+                    for (int d = 0; d < 3; ++d) {
+                        if (at[size_t(d)] > 0 && known[i - stride[d]])
+                            sum += level[i - stride[d]], count += 1.f;
+                        if (at[size_t(d)] + 1 < grid.size[size_t(d)] && known[i + stride[d]])
+                            sum += level[i + stride[d]], count += 1.f;
+                    }
+                    if (count > 0.f)
+                        next[i] = sum / count, then[i] = 1;
+                }
+        });
+        level.swap(next);
+        known.swap(then);
+    }
+    return level;
 }
 
 inline float wave(float turns)
@@ -333,6 +385,121 @@ template<class R, class P> Polylines contours(int w, int h, const R &read, const
             }
             out.emplace_back(std::move(line));
         }
+    return out;
+}
+
+Polygons area_above(const FlexGrid &grid, const Vec3d &corner, const std::vector<float> &level, double z, float above)
+{
+    const int    nx = grid.size[0], ny = grid.size[1];
+    const double at  = std::clamp((z - corner.z()) / grid.cell - 0.5, 0., std::max(0., grid.size[2] - 1.));
+    const int    low = std::min(int(at), std::max(0, grid.size[2] - 2)), high = std::min(low + 1, grid.size[2] - 1);
+    const float  t   = float(at - low);
+    const auto   read = [&](int y, std::vector<float> &out) {
+        for (int x = 0; x < nx; ++x)
+            out[size_t(x)] = (x == 0 || y == 0 || x == nx - 1 || y == ny - 1 ? 0.f : (1.f - t) * level[grid.index(x, y, low)] + t * level[grid.index(x, y, high)]) - above;
+    };
+    Polygons out;
+    for (const Polyline &line : contours(nx, ny, read, [&](float x, float y) { return Point::new_scale(corner.x() + (x + 0.5) * grid.cell, corner.y() + (y + 0.5) * grid.cell); }))
+        if (line.points.size() > 3 && line.points.front() == line.points.back())
+            out.emplace_back(Points(line.points.begin(), line.points.end() - 1));
+    return union_(out, pftEvenOdd);
+}
+
+struct MeshTask
+{
+    Task                   task;
+    std::vector<ExPolygons> cuts;
+    double                 cell;
+};
+
+void read_part(const ModelObject &object, const PrintObjectConfig &settings, MeshTask &out)
+{
+    const indexed_triangle_set raw = object.raw_mesh().its;
+    BoundingBoxf3              own;
+    for (const stl_vertex &v : raw.vertices)
+        own.merge(v.cast<double>());
+    Task &task  = out.task;
+    task.place  = Transform3d::Identity();
+    task.turn   = Nonplanar::part_turn(object);
+    task.box    = BoundingBoxf3(Vec3d::Zero(), own.size());
+    task.source = settings.adaptive_stress_source.value;
+    task.loads  = settings.adaptive_stress_loads.value;
+    task.file   = settings.nonplanar_stress_file.value;
+    task.check  = [] {};
+    out.cell    = cell_for(std::abs(its_volume(raw)), own.size());
+    const double       step = 0.5 * out.cell;
+    std::vector<float> heights;
+    for (double z = 0.5 * step; z < own.size().z(); z += step)
+        heights.emplace_back(float(own.min.z() + z));
+    out.cuts = slice_mesh_ex(raw, heights);
+    for (const ModelVolume *volume : object.volumes)
+        if (volume->is_negative_volume()) {
+            indexed_triangle_set hole = volume->mesh().its;
+            its_transform(hole, volume->get_matrix());
+            const std::vector<ExPolygons> holes = slice_mesh_ex(hole, heights);
+            each(int(out.cuts.size()), [&](int i) { out.cuts[size_t(i)] = diff_ex(out.cuts[size_t(i)], holes[size_t(i)]); });
+        }
+    for (size_t i = 0; i < out.cuts.size(); ++i) {
+        for (ExPolygon &island : out.cuts[i])
+            island.translate(-scaled<double>(own.min.x()), -scaled<double>(own.min.y()));
+        task.sheets.push_back({ &out.cuts[i], step * double(i), step * double(i + 1) });
+    }
+}
+
+Transform3d placed(const ModelObject &object)
+{
+    return object.instances.empty() ? Transform3d::Identity() : object.instances.front()->get_transformation().get_matrix_no_offset();
+}
+
+Matrix3d turned(const Transform3d &place)
+{
+    const Eigen::JacobiSVD<Matrix3d> parts(place.linear(), Eigen::ComputeFullU | Eigen::ComputeFullV);
+    return parts.matrixU() * parts.matrixV().transpose();
+}
+
+double wall_width(const DynamicPrintConfig &config, const char *key)
+{
+    const auto  *nozzles = config.option<ConfigOptionFloats>("nozzle_diameter");
+    const double nozzle  = nozzles != nullptr && !nozzles->values.empty() ? nozzles->values.front() : 0.4;
+    const auto  *width   = config.option<ConfigOptionFloatOrPercent>(key);
+    const double set     = width != nullptr ? width->get_abs_value(nozzle) : 0.;
+    return set > 0. ? set : ShellWidth * nozzle;
+}
+
+std::vector<uint8_t> strip_counts(const Part &part, const MeshTask &mesh, const DynamicPrintConfig &config, const PrintRegionConfig &region, int pairs)
+{
+    const std::vector<float> field = strip_field(part);
+    double                   raise = 0.;
+    if (!part.known) {
+        const double             height = config.opt_float("layer_height"), line = wall_width(config, "inner_wall_line_width") - height * (1. - 0.25 * PI);
+        const double             shell  = wall_width(config, "outer_wall_line_width") - height * (1. - 0.25 * PI) + line * (region.wall_loops.value - 1);
+        const double             gap    = 1. - 0.01 * region.sparse_infill_density.value;
+        const std::vector<Sheet> &all   = mesh.task.sheets;
+        const size_t             stride = std::max<size_t>(1, all.size() / PreviewCuts);
+        std::vector<StripRoom>   rooms;
+        double                   plastic = 0.;
+        for (size_t i = stride / 2; i < all.size(); i += stride) {
+            const double     thick  = double(stride) * (all[i].top - all[i].bottom);
+            const ExPolygons inside = offset_ex(*all[i].outline, -float(scale_(shell)));
+            plastic += thick * sqr(SCALING_FACTOR) * (area(*all[i].outline) - gap * area(inside));
+            rooms.push_back({ 0.5 * (all[i].top + all[i].bottom), thick * gap, strip_rings(inside, scale_(line), pairs) });
+        }
+        raise = raise_for_budget(rooms, [&](double z, float above) { return area_above(part.grid, part.corner, field, z, above); }, pairs, plastic);
+    }
+    const std::vector<float> levels = strip_levels(pairs, raise);
+    std::vector<uint8_t>     out(field.size(), 0);
+    for (size_t i = 0; i < out.size(); ++i)
+        if (part.grid.plastic[i] >= LeastPlastic)
+            out[i] = uint8_t(1 + std::count_if(levels.begin(), levels.end(), [&](float level) { return field[i] >= level; }));
+    return out;
+}
+
+std::vector<uint8_t> shades(const std::vector<float> &values, const FlexGrid &grid, double low, double high)
+{
+    std::vector<uint8_t> out(values.size(), 0);
+    for (size_t i = 0; i < out.size(); ++i)
+        if (grid.plastic[i] >= LeastPlastic)
+            out[i] = uint8_t(1 + std::lround(254. * std::clamp((values[i] - low) / (high - low), 0., 1.)));
     return out;
 }
 
@@ -424,20 +591,32 @@ Polylines FlexField::lines(const BoundingBox &box, double z) const
     return out;
 }
 
-FlexFields prepare_flex_fields(const PrintObject &object, std::string &why)
+FlexPlan plan_flex(PrintObject &object, const std::string &blocked)
 {
-    std::vector<size_t> wanted;
-    for (size_t r = 0; r < object.num_printing_regions(); ++r)
-        if (flex_infill(object.printing_region(r).config()) && std::any_of(object.layers().begin(), object.layers().end(), [r](const Layer *layer) {
-                return r < layer->regions().size() && !layer->regions()[r]->fill_surfaces.filter_by_type(stInternal).empty();
-            }))
-            wanted.emplace_back(r);
-    FlexFields out(object.num_printing_regions());
-    if (wanted.empty())
-        return out;
+    FlexPlan                 out;
     const PrintObjectConfig &config = object.config();
-    Task                     task;
-    double                   volume = 0.;
+    std::vector<size_t>      wanted;
+    bool                     denser = false;
+    for (size_t r = 0; r < object.num_printing_regions(); ++r)
+        if (flex_infill(object.printing_region(r).config())) {
+            denser = true;
+            if (std::any_of(object.layers().begin(), object.layers().end(), [r](const Layer *layer) {
+                    return r < layer->regions().size() && !layer->regions()[r]->fill_surfaces.filter_by_type(stInternal).empty();
+                }))
+                wanted.emplace_back(r);
+        }
+    bool strips = strip_pairs(config) > 0;
+    if (strips)
+        out.no_walls = blocked.empty() ? why_no_wall_strips(object) : blocked;
+    if (denser)
+        out.no_infill = blocked;
+    strips = strips && out.no_walls.empty();
+    if (!blocked.empty() || (wanted.empty() && !strips))
+        return out;
+    out.fields.resize(object.num_printing_regions());
+
+    Task   task;
+    double volume = 0.;
     for (const Layer *layer : object.layers()) {
         task.sheets.push_back({ &layer->lslices, layer->print_z - layer->height, layer->print_z });
         volume += layer->height * area(layer->lslices) * sqr(SCALING_FACTOR);
@@ -464,35 +643,58 @@ FlexFields prepare_flex_fields(const PrintObject &object, std::string &why)
     };
     const auto start = std::chrono::steady_clock::now();
     const auto spent = [&start] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); };
-    try {
-        const Part   part   = solve_part(task, cell_for(volume, task.box.size()));
-        const double solved = spent();
-        std::map<std::tuple<double, double, double>, std::shared_ptr<const FlexField>> made;
-        for (size_t r : wanted) {
-            const double low = 0.01 * object.printing_region(r).config().sparse_infill_density.value, high = 0.01 * config.adaptive_stress_max_density.value;
-            if (high <= low)
-                throw RuntimeError("the densest infill is not above the sparse infill density");
-            const double turns = FillGyroid::DensityAdjust / (2. * PI * object.printing_region(r).flow(object, frInfill, config.layer_height.value).spacing());
-            auto &field = made[{ low, high, turns }];
-            if (!field) {
-                std::vector<float> speed = densities(part, low, high);
-                for (float &v : speed)
-                    v *= float(turns);
-                field = std::make_shared<const FlexField>(part.grid, part.corner, std::move(speed), task.check);
-            }
-            out[r] = field;
+    const auto tried = [](std::string &why, const auto &step) {
+        try {
+            step();
+        } catch (const CanceledException &) {
+            throw;
+        } catch (const std::exception &error) {
+            why = error.what();
         }
-        BOOST_LOG_TRIVIAL(info) << "Stress infill " << object.model_object()->name << ": " << part.grid.size[0] << " x " << part.grid.size[1] << " x " << part.grid.size[2]
-                                << " cells of " << part.grid.cell << " mm, stress " << solved << " ms, pattern " << spent() - solved << " ms";
-    } catch (const CanceledException &) {
-        throw;
-    } catch (const std::exception &error) {
-        why = error.what();
+    };
+    Part        part;
+    std::string failed;
+    tried(failed, [&] { part = solve_part(task, cell_for(volume, task.box.size()), false); });
+    if (!failed.empty()) {
+        if (!wanted.empty())
+            out.no_infill = failed;
+        if (strips)
+            out.no_walls = failed;
+        return out;
     }
+    if (task.source == AdaptiveStressSource::Loads && !part.known)
+        out.guessed = "no load is marked on it";
+    const double solved = spent();
+    if (!wanted.empty())
+        tried(out.no_infill, [&] {
+            std::map<std::tuple<double, double, double>, std::shared_ptr<const FlexField>> made;
+            for (size_t r : wanted) {
+                const double low = 0.01 * object.printing_region(r).config().sparse_infill_density.value, high = 0.01 * config.adaptive_stress_max_density.value;
+                if (high <= low)
+                    throw RuntimeError("the densest infill is not above the sparse infill density");
+                const double turns = FillGyroid::DensityAdjust / (2. * PI * object.printing_region(r).flow(object, frInfill, config.layer_height.value).spacing());
+                auto &field = made[{ low, high, turns }];
+                if (!field) {
+                    std::vector<float> speed = densities(part, low, high);
+                    for (float &v : speed)
+                        v *= float(turns);
+                    field = std::make_shared<const FlexField>(part.grid, part.corner, std::move(speed), task.check);
+                }
+                out.fields[r] = field;
+            }
+        });
+    const double filled = spent();
+    if (strips)
+        tried(out.no_walls, [&] {
+            const std::vector<float> field = strip_field(part);
+            plan_wall_strips(object, [&](double z, float above) { return area_above(part.grid, part.corner, field, z, above); }, !part.known);
+        });
+    BOOST_LOG_TRIVIAL(info) << "Stress " << object.model_object()->name << ": " << part.grid.size[0] << " x " << part.grid.size[1] << " x " << part.grid.size[2]
+                            << " cells of " << part.grid.cell << " mm, solve " << solved << " ms, infill " << filled - solved << " ms, walls " << spent() - filled << " ms";
     return out;
 }
 
-FlexPreview preview_flex_infill(const ModelObject &object, const DynamicPrintConfig &config, std::string &why)
+FlexPreview preview_flex(const ModelObject &object, const DynamicPrintConfig &config, std::string &why)
 {
     PrintObjectConfig settings;
     PrintRegionConfig region;
@@ -500,44 +702,38 @@ FlexPreview preview_flex_infill(const ModelObject &object, const DynamicPrintCon
     region.apply(config, true);
     FlexPreview out;
     try {
-        const indexed_triangle_set raw = object.raw_mesh().its;
-        BoundingBoxf3              own;
-        for (const stl_vertex &v : raw.vertices)
-            own.merge(v.cast<double>());
-        Task task;
-        task.place  = Transform3d::Identity();
-        task.turn   = Nonplanar::part_turn(object);
-        task.box    = BoundingBoxf3(Vec3d::Zero(), own.size());
-        task.source = settings.adaptive_stress_source.value;
-        task.loads  = settings.adaptive_stress_loads.value;
-        task.file   = settings.nonplanar_stress_file.value;
-        task.check  = [] {};
-        const double       cell = cell_for(std::abs(its_volume(raw)), own.size()), step = 0.5 * cell;
-        std::vector<float> heights;
-        for (double z = 0.5 * step; z < own.size().z(); z += step)
-            heights.emplace_back(float(own.min.z() + z));
-        std::vector<ExPolygons> cuts = slice_mesh_ex(raw, heights);
-        for (const ModelVolume *volume : object.volumes)
-            if (volume->is_negative_volume()) {
-                indexed_triangle_set hole = volume->mesh().its;
-                its_transform(hole, volume->get_matrix());
-                const std::vector<ExPolygons> holes = slice_mesh_ex(hole, heights);
-                each(int(cuts.size()), [&](int i) { cuts[size_t(i)] = diff_ex(cuts[size_t(i)], holes[size_t(i)]); });
-            }
-        for (size_t i = 0; i < cuts.size(); ++i) {
-            for (ExPolygon &island : cuts[i])
-                island.translate(-scaled<double>(own.min.x()), -scaled<double>(own.min.y()));
-            task.sheets.push_back({ &cuts[i], step * double(i), step * double(i + 1) });
-        }
-        const Part part = solve_part(task, cell);
+        MeshTask mesh;
+        read_part(object, settings, mesh);
+        const Part part = solve_part(mesh.task, mesh.cell, true);
         out.size        = part.grid.size;
         out.cell        = part.grid.cell;
         out.corner      = part.corner;
-        const double             low = region.sparse_infill_density.value, high = std::max(low + 1e-3, settings.adaptive_stress_max_density.value);
-        const std::vector<float> density = densities(part, low, high);
-        out.level.reserve(density.size());
-        for (float v : density)
-            out.level.emplace_back(v > 0.f ? uint8_t(1 + std::lround(254. * std::clamp((v - low) / (high - low), 0., 1.))) : 0);
+        out.stress      = shades(part.stress, part.grid, 0., 1.);
+        out.strength    = layer_strength(part.samples, turned(placed(object)).transpose() * Vec3d::UnitZ());
+        if (flex_infill(region)) {
+            const double low = region.sparse_infill_density.value, high = std::max(low + 1e-3, settings.adaptive_stress_max_density.value);
+            out.level = shades(densities(part, low, high), part.grid, low, high);
+        }
+        if (const int pairs = strip_pairs(settings); pairs > 0 && region.wall_loops.value > 1)
+            out.strips = strip_counts(part, mesh, config, region, pairs);
+    } catch (const std::exception &error) {
+        why = error.what();
+    }
+    return out;
+}
+
+std::vector<StrengthPose> flex_poses(const ModelObject &object, const DynamicPrintConfig &config, std::string &why)
+{
+    PrintObjectConfig settings;
+    settings.apply(config, true);
+    std::vector<StrengthPose> out;
+    try {
+        MeshTask mesh;
+        read_part(object, settings, mesh);
+        const Part part = solve_part(mesh.task, mesh.cell, true);
+        TriangleMesh solid = object.raw_mesh();
+        solid.transform(placed(object), true);
+        out = rank_for_strength(solid, turned(placed(object)), part.samples, settings.support_threshold_angle.value);
     } catch (const std::exception &error) {
         why = error.what();
     }

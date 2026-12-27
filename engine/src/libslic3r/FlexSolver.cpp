@@ -71,7 +71,7 @@ template<class F> void each_gauss_point(const F &use)
         use(Eigen::Vector3d(c & 1 ? g : -g, c & 2 ? g : -g, c & 4 ? g : -g));
 }
 
-Brick elastic_brick()
+Eigen::Matrix<double, 6, 6> hooke()
 {
     Eigen::Matrix<double, 6, 6> C = Eigen::Matrix<double, 6, 6>::Zero();
     C.topLeftCorner<3, 3>().setConstant(Poisson);
@@ -79,7 +79,12 @@ Brick elastic_brick()
         C(i, i)         = 1. - Poisson;
         C(i + 3, i + 3) = 0.5 - Poisson;
     }
-    C /= (1. + Poisson) * (1. - 2. * Poisson);
+    return C / ((1. + Poisson) * (1. - 2. * Poisson));
+}
+
+Brick elastic_brick()
+{
+    const Eigen::Matrix<double, 6, 6> C = hooke();
     Eigen::MatrixXd K = Eigen::MatrixXd::Zero(24, 24), side = Eigen::MatrixXd::Zero(24, 9), inner = Eigen::MatrixXd::Zero(9, 9);
     each_gauss_point([&](const Eigen::Vector3d &q) {
         std::array<Eigen::Vector3d, 8> bubble;
@@ -522,7 +527,26 @@ template<int N> void read_stress(const Level &l, const Element &element, const E
     });
 }
 
-void shake(const FlexGrid &grid, const std::vector<size_t> &cells, const Solver &solver, const Element &element, bool held, const std::function<void()> &check, Field &out)
+template<int N> void read_tensors(const Level &l, const Exact &u, const std::array<double, N> &share, FlexSamples &samples)
+{
+    static const Eigen::Matrix<double, 6, 24> pull = hooke() * strain_of(corner_slopes(Eigen::Vector3d::Zero()), 8);
+    const size_t                              from = samples.weight.size();
+    samples.cases = N;
+    samples.weight.insert(samples.weight.end(), l.weight.begin(), l.weight.end());
+    samples.stress.resize(samples.weight.size() * N);
+    each(l.nodes.size(), 1024, [&](size_t e) {
+        for (int k = 0; k < N; ++k) {
+            Eigen::Matrix<double, 24, 1> bent;
+            for (int c = 0; c < 8; ++c)
+                for (int d = 0; d < 3; ++d)
+                    bent[3 * c + d] = u[(size_t(l.nodes[e][c]) * 3 + d) * N + k];
+            Eigen::Map<Eigen::Matrix<float, 6, 1>>(samples.stress[(from + e) * N + k].data()) = (std::sqrt(std::max(0., share[k])) * (pull * bent)).template cast<float>();
+        }
+    });
+}
+
+void shake(const FlexGrid &grid, const std::vector<size_t> &cells, const Solver &solver, const Element &element, bool held, const std::function<void()> &check, Field &out,
+           FlexSamples *samples)
 {
     using Square = Eigen::Matrix<double, Modes, Modes>;
     const Level &l    = solver.top();
@@ -586,10 +610,12 @@ void shake(const FlexGrid &grid, const std::vector<size_t> &cells, const Solver 
             share[k] = 1. / split.eigenvalues()[k];
     }
     read_stress<Modes>(l, element, u, share, cells, out);
+    if (samples != nullptr)
+        read_tensors<Modes>(l, u, share, *samples);
 }
 
 void push(const FlexLoads &loads, const std::vector<int> &body, int which, const std::vector<size_t> &cells, const Solver &solver, const Element &element, bool held,
-          const std::function<void()> &check, Field &out)
+          const std::function<void()> &check, Field &out, FlexSamples *samples)
 {
     const Level &l = solver.top();
     Exact        f(3 * l.count(), 0.), u(f.size(), 0.);
@@ -608,6 +634,8 @@ void push(const FlexLoads &loads, const std::vector<int> &body, int which, const
         remove_rigid<1>(l, mass, true, f);
     solver.solve<1>(f, u, { LoadLeft }, check);
     read_stress<1>(l, element, u, { 1. }, cells, out);
+    if (samples != nullptr)
+        read_tensors<1>(l, u, { 1. }, *samples);
 }
 
 std::vector<std::vector<size_t>> bodies_of(const FlexGrid &grid, std::vector<int> &body)
@@ -655,7 +683,7 @@ float stress_above(const FlexGrid &grid, const std::vector<float> &stress, const
     return 0.f;
 }
 
-std::vector<float> flex_stress(const FlexGrid &grid, const FlexLoads &loads, const std::function<void()> &throw_if_canceled)
+std::vector<float> flex_stress(const FlexGrid &grid, const FlexLoads &loads, const std::function<void()> &throw_if_canceled, FlexSamples *samples)
 {
     static const Element element(elastic_brick());
     Field                out(grid.cells(), 0.f);
@@ -664,6 +692,8 @@ std::vector<float> flex_stress(const FlexGrid &grid, const FlexLoads &loads, con
     std::vector<size_t>                    held   = loads.held;
     std::sort(held.begin(), held.end());
     held.erase(std::unique(held.begin(), held.end()), held.end());
+    if (samples != nullptr)
+        *samples = { 0, loads.pushed.empty(), {}, {} };
     for (size_t b = 0; b < bodies.size(); ++b) {
         const std::vector<size_t> &cells = bodies[b];
         const auto here = [&](size_t c) { return body[c] == int(b); };
@@ -676,12 +706,18 @@ std::vector<float> flex_stress(const FlexGrid &grid, const FlexLoads &loads, con
         if (solver.top().count() < size_t(LeastNodes))
             continue;
         if (pushed)
-            push(loads, body, int(b), cells, solver, element, fixed, throw_if_canceled, out);
+            push(loads, body, int(b), cells, solver, element, fixed, throw_if_canceled, out, samples);
         else {
-            shake(grid, cells, solver, element, fixed, throw_if_canceled, out);
-            if (const float top = stress_above(grid, out, cells, 0.05); top > 0.f)
+            const size_t from = samples != nullptr ? samples->stress.size() : 0;
+            shake(grid, cells, solver, element, fixed, throw_if_canceled, out, samples);
+            if (const float top = stress_above(grid, out, cells, 0.05); top > 0.f) {
                 for (size_t c : cells)
                     out[c] /= top;
+                if (samples != nullptr)
+                    for (size_t i = from; i < samples->stress.size(); ++i)
+                        for (float &v : samples->stress[i])
+                            v /= top;
+            }
         }
     }
     return out;

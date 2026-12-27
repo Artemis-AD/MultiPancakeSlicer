@@ -3787,6 +3787,18 @@ void PrintConfigDef::init_fff_params()
     def->mode       = comAdvanced;
     def->set_default_value(new ConfigOptionString(""));
 
+    def             = this->add("adaptive_stress_walls", coInt);
+    def->label      = L("Extra walls where it is stressed");
+    def->category   = L("Strength");
+    def->tooltip    = L("Prints 2, 4 or 6 extra wall lines inside the normal walls, only where the part is stressed. The most stressed "
+                        "spots get all of them. The outer walls stay the same.");
+    def->min        = 0;
+    def->max        = 6;
+    def->enum_values = { "0", "2", "4", "6" };
+    def->enum_labels = { L("Off"), "+2", "+4", "+6" };
+    def->mode       = comSimple;
+    def->set_default_value(new ConfigOptionInt(0));
+
     def             = this->add("gyroid_optimized", coBool);
     def->label      = L("Z-buckling bias optimization (experimental)");
     def->category   = L("Strength");

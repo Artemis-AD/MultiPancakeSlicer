@@ -34,7 +34,17 @@ struct FlexLoads
 
 constexpr float LeastPlastic = 0.05f;
 
-std::vector<float> flex_stress(const FlexGrid &grid, const FlexLoads &loads, const std::function<void()> &throw_if_canceled);
+using FlexTensor = std::array<float, 6>;
+
+struct FlexSamples
+{
+    int                     cases{ 0 };
+    bool                    both_ways{ false };
+    std::vector<float>      weight;
+    std::vector<FlexTensor> stress;
+};
+
+std::vector<float> flex_stress(const FlexGrid &grid, const FlexLoads &loads, const std::function<void()> &throw_if_canceled, FlexSamples *samples = nullptr);
 
 float stress_above(const FlexGrid &grid, const std::vector<float> &stress, const std::vector<size_t> &cells, double share);
 
