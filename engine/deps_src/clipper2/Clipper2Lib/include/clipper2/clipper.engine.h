@@ -52,10 +52,13 @@ namespace Clipper2Lib {
 			*static_cast<void**>(node) = free_;
 			free_ = node;
 		}
+		char* Next() const { return next_; }
+		char* End() const { return end_; }
+		void Advance(char* next) { next_ = next; }
+		void Grow();
 		void Reuse();
 		void Reset();
 	private:
-		void Grow();
 		size_t node_size_, alignment_, count_ = 64, first_bytes_ = 0;
 		char* next_ = nullptr;
 		char* end_ = nullptr;
@@ -298,6 +301,8 @@ namespace Clipper2Lib {
 		size_t ending_count_ = 0;
 		size_t active_count_ = 0;
 		bool beam_sorted_ = false;
+		bool in_lanes_ = false;
+		struct Lanes;
 		struct LevelRange { const int64_t* next; const int64_t* end; };
 		LevelRange levels_[2] = {};
 		size_t side_active_[2] = {};
@@ -340,6 +345,17 @@ namespace Clipper2Lib {
 		void IntersectEdges(Active &e1, Active &e2, const Point64& pt);
 		inline void DeleteFromAEL(Active &e);
 		bool AdjustCurrX(const int64_t top_y);
+		void SweepBeams(int64_t y);
+		void SweepLanes(int64_t y);
+		enum class Halt { AtStop, Crossed, Rough, Joining, Full, Empty };
+		static void LoadLane(Lanes& lanes, size_t i, Active& e, const int64_t y);
+		void LoadLanes(Lanes& lanes, const int64_t y) const;
+		static void MarkLane(Lanes& lanes, size_t i);
+		template <int V> Halt RunLanes(Lanes& lanes, int64_t& y, const int64_t stop);
+		Halt RunBeams(Lanes& lanes, int64_t& y, const int64_t stop);
+		bool CrossLanes(Lanes& lanes);
+		bool EndLanes(Lanes& lanes);
+		void EndBeam(Lanes& lanes);
 		inline void DoIntersections(const int64_t top_y);
 		void AddNewIntersectNode(Active &e1, Active &e2, const int64_t top_y);
 		bool BuildIntersectList(const int64_t top_y);
