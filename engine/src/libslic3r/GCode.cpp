@@ -4319,7 +4319,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
                 if (print.memory_use() == Print::MemoryUse::Low)
                     draw();
                 else {
-                    tbb::parallel_invoke(draw, place_seams);
+                    tbb::parallel_invoke([&draw]() { tbb::this_task_arena::isolate(draw); }, place_seams);
                     seams_placed = true;
                 }
                 for (const std::string &text : drawn)
@@ -5167,6 +5167,8 @@ public:
     }
     void give(std::string text)
     {
+        if (text.capacity() == std::string().capacity())
+            return;
         std::lock_guard<std::mutex> lock(m_mutex);
         m_texts.emplace_back(std::move(text));
     }
