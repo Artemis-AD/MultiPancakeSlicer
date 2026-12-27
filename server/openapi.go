@@ -85,6 +85,7 @@ func apiOperations() []apiOperation {
 		{"post", "/top-surfaces/plan", "planTopSurfaces", SliceSpec{}, SliceView{}, ""},
 		{"post", "/stress/inspect", "inspectStress", stressQuery{}, stressReport{}, ""},
 		{"post", "/stress/preview", "previewStress", SliceSpec{}, SliceView{}, ""},
+		{"post", "/stress/orient", "orientForStrength", SliceSpec{}, SliceView{}, ""},
 		{"post", "/resolve", "resolveProfiles", resolve.Query{}, resolve.Answer{}, ""},
 		{"get", "/emboss-fonts", "listFonts", nil, fontList{}, ""},
 		{"get", "/handy-models/{name}", "downloadSampleModel", nil, nil, "application/octet-stream"},

@@ -38,6 +38,7 @@ var (
 	stressAttribute = regexp.MustCompile(`(\svalue\s*=\s*)("[^"]*"|'[^']*')`)
 	stressOption    = regexp.MustCompile(`(<option\s[^<>]*["']` + stressFileKey + `["'][^<>]*>)([^<]*)(</option>)`)
 	adaptiveOn      = regexp.MustCompile(`adaptive_stress_infill["'\s:=>\[]*(?:value\s*=\s*["'])?(?:1|true)\b`)
+	wallsOn         = regexp.MustCompile(`adaptive_stress_walls["'\s:=>\[]*(?:value\s*=\s*["'])?[1-9]`)
 	adaptiveFromFrd = regexp.MustCompile(`adaptive_stress_source["'\s:=>\[]*(?:value\s*=\s*["'])?file\b`)
 	stressLine      = regexp.MustCompile(`(?m)^([;\s]*` + stressFileKey + `[ \t]*=)([^\r\n]*)`)
 )
@@ -217,13 +218,13 @@ type stressStage struct {
 
 func (t *stressStage) look(data []byte) {
 	t.used = t.used || stressSelected.Match(data)
-	t.adaptive = t.adaptive || adaptiveOn.Match(data)
+	t.adaptive = t.adaptive || adaptiveOn.Match(data) || wallsOn.Match(data)
 	t.fromFrd = t.fromFrd || adaptiveFromFrd.Match(data)
 }
 
 func (t *stressStage) lookAt(key, value string) {
 	t.used = t.used || key == "nonplanar_mode" && value == "stress"
-	t.adaptive = t.adaptive || key == "adaptive_stress_infill" && (value == "1" || value == "true")
+	t.adaptive = t.adaptive || key == "adaptive_stress_infill" && (value == "1" || value == "true") || key == "adaptive_stress_walls" && value != "" && value != "0"
 	t.fromFrd = t.fromFrd || key == "adaptive_stress_source" && value == "file"
 }
 
@@ -471,9 +472,9 @@ func readProjectConfigs(ctx context.Context, path string) (map[string][]byte, er
 }
 
 func (s *Server) stageStressFiles(ctx context.Context, j *Job, req *JobRequest, presets *jobPresets) error {
-	t := &stressStage{blobs: s.blobs, dir: filepath.Join(j.Dir, "input"), export: req.Output == "3mf"}
+	t := &stressStage{blobs: s.blobs, dir: filepath.Join(j.Dir, "input"), export: req.Output == "3mf", adaptive: req.Output == "stress-preview" || req.Output == "strength-orient"}
 	if presets != nil && presets.process != nil {
-		for _, key := range []string{"adaptive_stress_infill", "adaptive_stress_source"} {
+		for _, key := range []string{"adaptive_stress_infill", "adaptive_stress_walls", "adaptive_stress_source"} {
 			t.lookAt(key, stringValue(presets.process.Config[key]))
 		}
 	}

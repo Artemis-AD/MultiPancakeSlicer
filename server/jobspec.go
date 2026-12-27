@@ -506,6 +506,12 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 			return nil
 		}
 		req.Output, req.Priority = "stress-preview", "low"
+	} else if r.URL.Path == "/api/stress/orient" {
+		if !engineOffers(s.cfg.Tool, "--orient-for-strength") {
+			fail(w, 501, "strength_orient_unsupported")
+			return nil
+		}
+		req.Output = "strength-orient"
 	} else if req.Output != "gcode" && req.Output != "gcode.3mf" && req.Output != "3mf" && !(req.SupportFins && req.Output == "stl") {
 		fail(w, 400, "output_must_gcode_gcode")
 		return nil

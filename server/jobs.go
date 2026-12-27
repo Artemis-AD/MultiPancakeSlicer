@@ -852,8 +852,12 @@ func (m *JobManager) toolArgs(j *Job) []string {
 	if r.WipeTower {
 		return append(args, "--wipe-tower-only", j.OutputPath("json"), "--plate", filepath.Join(in, "plate.json"))
 	}
-	if r.Output == "plan-tops" || r.Output == "stress-preview" {
-		args = append(args, "--"+r.Output, j.OutputPath("json"))
+	if r.Output == "plan-tops" || r.Output == "stress-preview" || r.Output == "strength-orient" {
+		flag := "--" + r.Output
+		if r.Output == "strength-orient" {
+			flag = "--orient-for-strength"
+		}
+		args = append(args, flag, j.OutputPath("json"))
 		if r.Plate {
 			return append(args, "--plate", filepath.Join(in, "plate.json"))
 		}
@@ -1173,7 +1177,7 @@ func (m *JobManager) run(ctx context.Context, j *Job) {
 }
 
 func overlayOutput(output string) bool {
-	return output == "patch-preview" || output == "plan-tops" || output == "stress-preview"
+	return output == "patch-preview" || output == "plan-tops" || output == "stress-preview" || output == "strength-orient"
 }
 
 func previewableRequest(r JobRequest) bool {
