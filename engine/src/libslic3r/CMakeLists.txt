@@ -507,6 +507,8 @@ set(libslic3r_sources
     JointGaps.cpp
     JointGaps.hpp
     Layer.cpp
+    LiveLayer.cpp
+    LiveLayer.hpp
     Layer.hpp
     LayerGaps.cpp
     LayerGaps.hpp
