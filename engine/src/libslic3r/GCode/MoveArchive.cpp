@@ -10,6 +10,12 @@
 #include <cstring>
 #include <type_traits>
 
+#ifdef PANCAKE_X86_ASM
+#include "libslic3r/asm/Dispatch.hpp"
+
+#include <immintrin.h>
+#endif
+
 namespace Slic3r {
 
 void LineMap::push_back(unsigned int line, size_t count)
@@ -100,7 +106,7 @@ public:
         std::memcpy(m_at, &value, sizeof(T));
         m_at += sizeof(T);
     }
-    uint8_t *at() const { return m_at; }
+    uint8_t *&at() { return m_at; }
 
 private:
     uint8_t *m_at;
@@ -117,6 +123,7 @@ public:
         m_at += sizeof(T);
         return value;
     }
+    const uint8_t *&at() { return m_at; }
 
 private:
     const uint8_t *m_at;
@@ -149,7 +156,7 @@ inline bool fits_short(int64_t value) { return value >= INT16_MIN && value <= IN
 
 enum Bit { LineBit, KindBit, RawXYBit, ZBit, RawDeltaEBit, FeedrateBit, ActualFeedrateBit, WidthBit, HeightBit, Mm3Bit, OtherBit, StateBit, FlagsBit, ManyBit };
 constexpr int    BetweenShift = ManyBit + 1;
-constexpr size_t MaxMoveBytes = 2 * sizeof(uint16_t) + sizeof(Move);
+constexpr size_t MaxMoveBytes = 2 * sizeof(uint16_t) + sizeof(Move), PackedSlack = 64;
 
 struct BetweenBits
 {
@@ -177,6 +184,10 @@ inline void between(const Move &from, const Move &to, float t, Move &move)
     interpolate(from, to, t, move);
 }
 
+#ifdef PANCAKE_X86_ASM
+const bool use_avx512 = avx512_enabled("PANCAKE_DISABLE_MOVES_ASM");
+#endif
+
 class BlockCoder
 {
 public:
@@ -184,6 +195,10 @@ public:
 
     uint8_t *pack(const Move *moves, size_t count, uint8_t *bytes)
     {
+#ifdef PANCAKE_X86_ASM
+        if (use_avx512)
+            return this->pack_wide(moves, count, bytes);
+#endif
         ByteWriter out(bytes);
         for (size_t i = 0; i < count;) {
             size_t real = i;
@@ -207,6 +222,12 @@ public:
 
     void unpack(const uint8_t *bytes, size_t count, Move *moves)
     {
+#ifdef PANCAKE_X86_ASM
+        if (use_avx512) {
+            this->unpack_wide(bytes, count, moves);
+            return;
+        }
+#endif
         ByteReader in(bytes);
         for (size_t i = 0; i < count;) {
             const auto mask = in.get<uint16_t>();
@@ -226,11 +247,17 @@ public:
     }
 
 private:
-    const Vec3d &offset(const Move &move) const
+#ifdef PANCAKE_X86_ASM
+    uint8_t *pack_wide(const Move *moves, size_t count, uint8_t *bytes);
+    void     unpack_wide(const uint8_t *bytes, size_t count, Move *moves);
+#endif
+
+    static const Vec3d &no_offset()
     {
         static const Vec3d none = Vec3d::Zero();
-        return move.extruder_id < m_offsets.size() ? m_offsets[move.extruder_id] : none;
+        return none;
     }
+    const Vec3d &offset(const Move &move) const { return move.extruder_id < m_offsets.size() ? m_offsets[move.extruder_id] : no_offset(); }
 
     void pack_real(const Move &move, size_t extra, ByteWriter &out)
     {
@@ -396,6 +423,202 @@ private:
     Steps                     m_steps;
 };
 
+#ifdef PANCAKE_X86_ASM
+#define SLIC3R_AVX512 __attribute__((target("avx512f,avx512vl,avx512bw,avx512dq,bmi2,popcnt")))
+
+struct WideMoves
+{
+    static constexpr int HeadLanes = 4, TailLanes = 10, TailStart = Word::Feedrate;
+
+    static uint32_t head_lanes(uint32_t mask) { return (mask & (1u << LineBit | 1u << KindBit | 1u << ZBit)) | 1u << 2; }
+    static uint32_t tail_lanes(uint32_t mask)
+    {
+        return (mask >> FeedrateBit & 0x1f) | 1u << (Word::Time - TailStart) | (mask >> OtherBit & 1) * 0xc0 | (mask >> (StateBit - (Word::State - TailStart)) & 0x300);
+    }
+    static_assert(LineBit == 0 && KindBit == 1 && ZBit == 3 && RawXYBit == 2);
+    static_assert(Mm3Bit - FeedrateBit == 4 && FlagsBit == StateBit + 1 && Word::StealthTime - TailStart == 6 && Word::State - TailStart == 8);
+};
+
+SLIC3R_AVX512 inline __m512i between_wide(__m512i from, __m512i to, float t)
+{
+    constexpr __mmask16 placed = 1 << Word::X | 1 << Word::Y | 1 << Word::Z, sized = 1 << Word::Width | 1 << Word::Height, extruded = 1 << Word::DeltaE;
+    constexpr uint32_t  extrusion_type = 0xff;
+    const __m128i kinds   = _mm_unpacklo_epi32(_mm512_castsi512_si128(_mm512_maskz_compress_epi32(1 << Word::Kind, from)),
+                                               _mm512_castsi512_si128(_mm512_maskz_compress_epi32(1 << Word::Kind, to)));
+    const uint32_t from_type = uint32_t(_mm_cvtsi128_si32(kinds)) & extrusion_type, to_type = uint32_t(_mm_extract_epi32(kinds, 1)) & extrusion_type;
+    const __mmask16 scaled = from_type != to_type ? 0 : to_type == uint32_t(EMoveType::Wipe) ? extruded : extruded | sized;
+    const __m512  part  = _mm512_set1_ps(t), rest = _mm512_set1_ps(1.f - t);
+    const __m512  begin = _mm512_castsi512_ps(_mm512_maskz_mov_epi32(placed | sized | extruded, from));
+    const __m512  end   = _mm512_castsi512_ps(_mm512_maskz_mov_epi32(placed | sized | extruded, to));
+    const __m512i moved = _mm512_castps_si512(_mm512_add_ps(begin, _mm512_mul_ps(part, _mm512_sub_ps(end, begin))));
+    const __m512i mixed = _mm512_castps_si512(_mm512_add_ps(_mm512_mul_ps(rest, begin), _mm512_mul_ps(part, end)));
+    __m512i       words = _mm512_mask_mov_epi32(_mm512_mask_mov_epi32(to, placed, moved), scaled, mixed);
+    words = _mm512_maskz_mov_epi32(__mmask16(~(1 << Word::Time | 1 << Word::StealthTime)), words);
+    return _mm512_mask_mov_epi8(words, __mmask64(3) << (Word::Flags * 4), _mm512_set1_epi8(1));
+}
+static_assert(offsetof(Move, type) == Word::Kind * 4 && offsetof(Move, internal_only) == Word::Flags * 4 && offsetof(Move, timing_only) == Word::Flags * 4 + 1);
+
+SLIC3R_AVX512 void BlockCoder::unpack_wide(const uint8_t *bytes, size_t count, Move *moves)
+{
+    const __m512i one_line = _mm512_maskz_set1_epi32(1 << Word::Line, 1);
+    const __m256d units    = _mm256_setr_pd(PositionSteps, PositionSteps, ExtrusionSteps, 1.);
+    const __m512i heads    = _mm512_setr_epi32(Word::Line, Word::Kind, Word::X, Word::Z, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    const __m512i merge    = _mm512_setr_epi32(0, 1, 16, 17, 3, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    __m512i       last     = _mm512_loadu_si512(&m_last);
+    __m128i       steps    = _mm_loadu_si128(reinterpret_cast<const __m128i *>(&m_steps));
+    __m256d       origin   = _mm256_setzero_pd();
+    int           extruder = -1;
+    const Move    first    = m_last;
+    const Move   *before   = &first;
+    ByteReader    in(bytes);
+    for (size_t i = 0; i < count;) {
+        const auto mask = in.get<uint16_t>();
+        if (mask == 0xffff) {
+            for (; i < count; ++i)
+                moves[i] = to_move(in.get<Words>());
+            break;
+        }
+        const size_t extra = mask >> ManyBit & 1 ? in.get<uint16_t>() : mask >> BetweenShift;
+        Move        &real  = moves[i + extra];
+        if (mask & (1u << RawXYBit | 1u << RawDeltaEBit)) {
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(&m_steps), steps);
+            m_last = *before;
+            this->unpack_real(mask, in, real);
+            last  = _mm512_loadu_si512(&real);
+            steps = _mm_loadu_si128(reinterpret_cast<const __m128i *>(&m_steps));
+        } else {
+            const uint32_t head = WideMoves::head_lanes(mask), tail = WideMoves::tail_lanes(mask);
+            const int      head_size = _mm_popcnt_u32(head), tail_size = _mm_popcnt_u32(tail);
+            const __m128i  head_words = _mm_mask_expand_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi32(heads, _mm512_add_epi32(last, one_line))), __mmask8(head),
+                                                              _mm_maskz_loadu_epi32(__mmask8((1u << head_size) - 1), in.at()));
+            in.at() += head_size * sizeof(uint32_t);
+            const int16_t extruded = in.get<int16_t>();
+            const __m512i tail_words = _mm512_mask_expand_epi32(_mm512_maskz_mov_epi32(0x3bf, _mm512_alignr_epi32(last, last, WideMoves::TailStart)), __mmask16(tail),
+                                                                _mm512_maskz_loadu_epi32(__mmask16((1u << tail_size) - 1), in.at()));
+            in.at() += tail_size * sizeof(uint32_t);
+            const int id = _mm_extract_epi8(head_words, 6);
+            if (id != extruder) {
+                extruder = id;
+                const Vec3d &offset = size_t(id) < m_offsets.size() ? m_offsets[id] : no_offset();
+                origin = _mm256_setr_pd(offset.x(), offset.y(), 0., 0.);
+            }
+            steps = _mm_add_epi64(steps, _mm_cvtepi16_epi64(_mm_shuffle_epi32(head_words, 2)));
+            const __m256d scaled = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_cvtepi64_pd(steps)), _mm_cvtsi32_sd(_mm_setzero_pd(), extruded), 1);
+            const __m128i placed = _mm_castps_si128(_mm256_cvtpd_ps(_mm256_add_pd(_mm256_div_pd(scaled, units), origin)));
+            last = _mm512_mask_alignr_epi32(_mm512_permutex2var_epi32(_mm512_castsi128_si512(head_words), merge, _mm512_castsi128_si512(placed)), 0xffc0,
+                                            tail_words, tail_words, 16 - WideMoves::TailStart);
+            _mm512_storeu_si512(&real, last);
+        }
+        if (extra > 0) {
+            const __m512i from  = _mm512_loadu_si512(before);
+            __m128i       speed = _mm_castps_si128(_mm_load_ss(&real.actual_feedrate));
+            for (size_t end = i + extra; i < end; ++i) {
+                const auto bits = in.get<uint8_t>();
+                if (bits & BetweenBits::Raw) {
+                    moves[i] = to_move(in.get<Words>());
+                    continue;
+                }
+                __m512i words = between_wide(from, last, in.get<float>());
+                if (bits & BetweenBits::NewSpeed)
+                    speed = _mm_cvtsi32_si128(in.get<int32_t>());
+                if (bits & BetweenBits::NewState)
+                    words = _mm512_mask_set1_epi32(words, 1 << Word::State, in.get<int32_t>());
+                _mm512_storeu_si512(&moves[i], _mm512_mask_broadcastd_epi32(words, 1 << Word::ActualFeedrate, speed));
+            }
+        }
+        before = &moves[i++];
+    }
+}
+
+SLIC3R_AVX512 uint8_t *BlockCoder::pack_wide(const Move *moves, size_t count, uint8_t *bytes)
+{
+    const __m512i one_line = _mm512_maskz_set1_epi32(1 << Word::Line, 1);
+    const __m256d units    = _mm256_setr_pd(PositionSteps, PositionSteps, ExtrusionSteps, 1.);
+    const __m256d far      = _mm256_set1_pd(1e12);
+    const __m128i corner   = _mm_setr_epi32(Word::X, Word::Y, Word::DeltaE, Word::DeltaE);
+    __m512i       last     = _mm512_loadu_si512(&m_last);
+    __m128i       steps    = _mm_loadu_si128(reinterpret_cast<const __m128i *>(&m_steps));
+    __m256d       origin   = _mm256_setzero_pd();
+    int           extruder = -1;
+    const Move    first    = m_last;
+    const Move   *before   = &first;
+    ByteWriter    out(bytes);
+    for (size_t i = 0; i < count;) {
+        size_t real = i;
+        while (real < count && moves[real].timing_only)
+            ++real;
+        if (real == count) {
+            out.put(uint16_t(0xffff));
+            for (; i < count; ++i)
+                out.put(without_time(moves[i]));
+            break;
+        }
+        const size_t  extra = real - i;
+        const __m512i words = _mm512_loadu_si512(&moves[real]);
+        if (const int id = moves[real].extruder_id; id != extruder) {
+            extruder = id;
+            const Vec3d &offset = this->offset(moves[real]);
+            origin = _mm256_setr_pd(offset.x(), offset.y(), 0., 0.);
+        }
+        const __m128i placed  = _mm512_castsi512_si128(_mm512_permutexvar_epi32(_mm512_castsi128_si512(corner), words));
+        const __m256d scaled  = _mm256_mul_pd(_mm256_sub_pd(_mm256_cvtps_pd(_mm_castsi128_ps(placed)), origin), units);
+        const __mmask8 near   = _mm256_cmp_pd_mask(_mm256_andnot_pd(_mm256_set1_pd(-0.), scaled), far, _CMP_LT_OQ);
+        const __m256i rounded = _mm256_maskz_cvtpd_epi64(near, scaled);
+        const __m128i again   = _mm_castps_si128(_mm256_cvtpd_ps(_mm256_add_pd(_mm256_div_pd(_mm256_cvtepi64_pd(rounded), units), origin)));
+        const __m256i change  = _mm256_sub_epi64(rounded, _mm256_zextsi128_si256(steps));
+        const __m128i shorts  = _mm256_cvtepi64_epi16(change);
+        const uint32_t raw    = uint32_t(_mm_cmpneq_epi32_mask(again, placed)) | uint32_t(_mm256_cmpneq_epi64_mask(_mm256_cvtepi16_epi64(shorts), change));
+        const uint32_t differs = _mm512_cmpneq_epi32_mask(words, _mm512_maskz_mov_epi32(0xefff, _mm512_add_epi32(last, one_line)));
+        if (raw & 7) {
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(&m_steps), steps);
+            m_last = *before;
+            this->pack_real(moves[real], extra, out);
+            steps = _mm_loadu_si128(reinterpret_cast<const __m128i *>(&m_steps));
+        } else {
+            const uint32_t mask = (differs & 1) << LineBit | (differs >> Word::Kind & 1) << KindBit | (differs >> Word::Z & 1) << ZBit |
+                                  (differs >> Word::Feedrate & 0x1f) << FeedrateBit | uint32_t((differs >> Word::StealthTime & 3) != 0) << OtherBit |
+                                  (differs >> Word::State & 3) << StateBit;
+            const bool many = extra > 2;
+            out.put(uint16_t(mask | uint32_t(many) << ManyBit | uint32_t(many ? 0 : extra) << BetweenShift));
+            if (many)
+                out.put(uint16_t(extra));
+            const uint32_t head = WideMoves::head_lanes(mask), tail = WideMoves::tail_lanes(mask);
+            const __m128i  head_words = _mm_unpacklo_epi64(_mm512_castsi512_si128(words),
+                                                           _mm_unpacklo_epi32(shorts, _mm512_extracti32x4_epi32(words, 1)));
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(out.at()), _mm_maskz_compress_epi32(__mmask8(head), head_words));
+            out.at() += _mm_popcnt_u32(head) * sizeof(uint32_t);
+            out.put(int16_t(_mm_extract_epi16(shorts, 2)));
+            _mm512_storeu_si512(out.at(), _mm512_maskz_compress_epi32(__mmask16(tail), _mm512_alignr_epi32(words, words, WideMoves::TailStart)));
+            out.at() += _mm_popcnt_u32(tail) * sizeof(uint32_t);
+            steps = _mm256_castsi256_si128(rounded);
+        }
+        for (uint32_t speed = float_bits(moves[real].actual_feedrate); i < real; ++i) {
+            const Move   &move  = moves[i];
+            const __m512i own   = _mm512_loadu_si512(&move);
+            constexpr __mmask16 compared = __mmask16(~(1 << Word::ActualFeedrate | 1 << Word::State | 1 << Word::Time));
+            if (_mm512_mask_cmpneq_epi32_mask(compared, own, between_wide(last, words, move.time[0])) != 0) {
+                out.put(uint8_t(BetweenBits::Raw));
+                out.put(without_time(move));
+                continue;
+            }
+            const uint32_t own_speed = float_bits(move.actual_feedrate);
+            const bool     new_speed = own_speed != speed, new_state = move.state != moves[real].state;
+            out.put(uint8_t((new_speed ? BetweenBits::NewSpeed : 0) | (new_state ? BetweenBits::NewState : 0)));
+            out.put(move.time[0]);
+            if (new_speed)
+                out.put(own_speed);
+            if (new_state)
+                out.put(uint32_t(move.state));
+            speed = own_speed;
+        }
+        last   = words;
+        before = &moves[real];
+        ++i;
+    }
+    return out.at();
+}
+#endif
+
 inline bool same_bits(const JointPose &a, const JointPose &b)
 {
     const std::array<double, 5> left{ a.xyz.x(), a.xyz.y(), a.xyz.z(), a.rot[0], a.rot[1] }, right{ b.xyz.x(), b.xyz.y(), b.xyz.z(), b.rot[0], b.rot[1] };
@@ -519,7 +742,7 @@ void MoveArchive::pack(Block &block)
             m_scratch.pop_back();
         }
     }
-    scratch.resize(block_size * MaxMoveBytes + sizeof(uint16_t));
+    scratch.resize(block_size * MaxMoveBytes + sizeof(uint16_t) + PackedSlack);
     block.size = size_t(BlockCoder(m_offsets).pack(moves, block_size, scratch.data()) - scratch.data());
     if (m_spill == nullptr)
         block.bytes = pack_bytes(scratch.data(), block.size);
