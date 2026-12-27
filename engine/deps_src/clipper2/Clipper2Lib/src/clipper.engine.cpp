@@ -765,10 +765,133 @@ namespace Clipper2Lib {
     return Point64(path.xy[i * 2], path.xy[i * 2 + 1]);
   }
 
+#ifdef CLIPPER2_LANES
+  static_assert(sizeof(Vertex) == 40 && offsetof(Vertex, pt) == 0 && offsetof(Vertex, next) == 16 &&
+    offsetof(Vertex, prev) == 24 && offsetof(Vertex, flags) == 32);
+
+  LANE_TARGET static inline void StoreVertices(Vertex* out, const int64_t* xy, size_t used)
+  {
+    const __mmask8 none = 0, all = 0xff;
+    const __m512i low = _mm512_maskz_loadu_epi64(used >= 4 ? all : static_cast<__mmask8>((1u << (2 * used)) - 1), xy);
+    const __m512i high = _mm512_maskz_loadu_epi64(used >= 8 ? all : used > 4 ? static_cast<__mmask8>((1u << (2 * used - 8)) - 1) : none, xy + 8);
+    const __m512i base = _mm512_set1_epi64(reinterpret_cast<int64_t>(out));
+    const __m512i links_low = _mm512_add_epi64(base, _mm512_setr_epi64(40, -40, 80, 0, 120, 40, 160, 80));
+    const __m512i links_high = _mm512_add_epi64(base, _mm512_setr_epi64(200, 120, 240, 160, 280, 200, 320, 240));
+    const __m512i rows[5] = {
+      _mm512_maskz_permutex2var_epi64(0xef, low, _mm512_setr_epi64(0, 1, 8, 9, 0, 2, 3, 10), links_low),
+      _mm512_maskz_permutex2var_epi64(0xbd, low, _mm512_setr_epi64(11, 0, 4, 5, 12, 13, 0, 6), links_low),
+      _mm512_mask_mov_epi64(
+        _mm512_maskz_permutex2var_epi64(0x07, low, _mm512_setr_epi64(7, 14, 15, 0, 0, 0, 0, 0), links_low), 0xf0,
+        _mm512_permutex2var_epi64(high, _mm512_setr_epi64(0, 0, 0, 0, 0, 1, 8, 9), links_high)),
+      _mm512_maskz_permutex2var_epi64(0xde, high, _mm512_setr_epi64(0, 2, 3, 10, 11, 0, 4, 5), links_high),
+      _mm512_maskz_permutex2var_epi64(0x7b, high, _mm512_setr_epi64(12, 13, 0, 6, 7, 14, 15, 0), links_high)
+    };
+    int64_t* const words = reinterpret_cast<int64_t*>(out);
+    const uint64_t mask = (uint64_t(1) << (5 * std::min<size_t>(used, 8))) - 1;
+    for (int row = 0; row < 5; ++row)
+      _mm512_mask_storeu_epi64(words + 8 * row, static_cast<__mmask8>(mask >> (8 * row)), rows[row]);
+  }
+
+  LANE_TARGET static bool AddPathWide(const int64_t* xy, size_t count, PathType polytype, bool is_open,
+    Vertex*& v, LocalMinimaList& locMinList, NodeArena& locMinNodes)
+  {
+    if (count < 5) return false;
+    Vertex* const first = v;
+    const size_t used = count - (!is_open && xy[0] == xy[2 * count - 2] && xy[1] == xy[2 * count - 1]);
+    size_t back = used - 1;
+    while (back > 0 && xy[2 * back + 1] == xy[1]) --back;
+    unsigned up = xy[2 * back + 1] > xy[1];
+    const bool flat = back == 0;
+    const size_t minima = locMinList.size();
+    int64_t tail[20];
+    for (size_t i = 0; i < used; i += 8)
+    {
+      const size_t here = std::min<size_t>(8, used - i);
+      const int64_t* points = xy + 2 * i;
+      if (i + 10 > used)
+      {
+        std::memcpy(tail, points, 2 * here * sizeof(int64_t));
+        for (size_t k = here; k < 10; ++k)
+        {
+          const size_t wrapped = i + k < used ? i + k : 0;
+          tail[2 * k] = xy[2 * wrapped];
+          tail[2 * k + 1] = xy[2 * wrapped + 1];
+        }
+        points = tail;
+      }
+      __m512i x, y, next_x, next_y;
+      Unzip(points, x, y);
+      Unzip(points + 2, next_x, next_y);
+      const unsigned mask = (1u << here) - 1;
+      const unsigned links = is_open && i + here == used ? mask >> 1 : mask;
+      if (_mm512_cmpeq_epi64_mask(x, next_x) & _mm512_cmpeq_epi64_mask(y, next_y) & links)
+      {
+        locMinList.resize(minima);
+        return false;
+      }
+      StoreVertices(first + i, points, here);
+      if (is_open || flat) continue;
+      const unsigned rises = _mm512_cmplt_epi64_mask(next_y, y) & mask;
+      const unsigned level = _mm512_cmpeq_epi64_mask(next_y, y) & mask;
+      unsigned heading = rises;
+      if (level)
+        for (size_t k = 0; k < here; ++k)
+          if (level >> k & 1) heading |= (k ? heading >> (k - 1) & 1 : up) << k;
+      for (unsigned turns = (heading ^ (heading << 1 | up)) & mask; turns; turns &= turns - 1)
+      {
+        const unsigned k = static_cast<unsigned>(__builtin_ctz(turns));
+        Vertex& vertex = first[i + k];
+        if (heading >> k & 1) AddLocMin(locMinList, locMinNodes, vertex, polytype, false);
+        else vertex.flags = VertexFlags::LocalMax;
+      }
+      up = heading >> (here - 1) & 1;
+    }
+    first->prev = first + used - 1;
+    first[used - 1].next = first;
+    v = first + count;
+    if (is_open) FinalizePathVertices(first, first + used - 1, static_cast<int>(count), polytype, true, locMinList, locMinNodes);
+    return true;
+  }
+
+  LANE_TARGET static Rect64 BoundsWide(const int64_t* xy, size_t count)
+  {
+    __m512i least = _mm512_set1_epi64(std::numeric_limits<int64_t>::max());
+    __m512i most = _mm512_set1_epi64(std::numeric_limits<int64_t>::lowest());
+    for (size_t i = 0; i < count; i += 4)
+    {
+      const __mmask8 mask = static_cast<__mmask8>(count - i >= 4 ? 0xff : (1u << (2 * (count - i))) - 1);
+      const __m512i points = _mm512_maskz_loadu_epi64(mask, xy + 2 * i);
+      least = _mm512_mask_min_epi64(least, mask, least, points);
+      most = _mm512_mask_max_epi64(most, mask, most, points);
+    }
+    return Rect64(_mm512_mask_reduce_min_epi64(0x55, least), _mm512_mask_reduce_min_epi64(0xaa, least),
+      _mm512_mask_reduce_max_epi64(0x55, most), _mm512_mask_reduce_max_epi64(0xaa, most));
+  }
+#endif
+
+  static Rect64 BoundsOf(const int64_t* xy, size_t count)
+  {
+#ifdef CLIPPER2_LANES
+    if (use_lanes && count > 0) return BoundsWide(xy, count);
+#endif
+    Rect64 box(false);
+    for (size_t i = 0; i < count; ++i)
+    {
+      box.left = std::min(box.left, xy[2 * i]);
+      box.right = std::max(box.right, xy[2 * i]);
+      box.top = std::min(box.top, xy[2 * i + 1]);
+      box.bottom = std::max(box.bottom, xy[2 * i + 1]);
+    }
+    return box;
+  }
+
   static void AddPath_(const PathView64& path, PathType polytype, bool is_open,
     Vertex*& v, LocalMinimaList& locMinList, NodeArena& locMinNodes)
   {
     if (path.count == 0) return;
+#ifdef CLIPPER2_LANES
+    if (use_lanes && AddPathWide(path.xy, path.count, polytype, is_open, v, locMinList, locMinNodes)) return;
+#endif
     Vertex* v0 = v, * curr_v = v, * prev_v = nullptr;
     v->prev = nullptr;
     int cnt = 0;
@@ -830,6 +953,9 @@ namespace Clipper2Lib {
     {
       Vertex* v0 = v, * curr_v = v, * prev_v = nullptr;
       if (path.empty()) continue;
+#ifdef CLIPPER2_LANES
+      if (use_lanes && AddPathWide(&path.front().x, path.size(), polytype, is_open, v, locMinList, locMinNodes)) continue;
+#endif
 
       v->prev = nullptr;
       int cnt = 0;
@@ -910,15 +1036,7 @@ namespace Clipper2Lib {
     boxes_.reserve(paths_.size());
     for (const PathView64& path : paths_)
     {
-      Rect64 box(false);
-      for (size_t i = 0; i < path.count; ++i)
-      {
-        const Point64 pt = PointAt(path, i);
-        box.left = std::min(box.left, pt.x);
-        box.right = std::max(box.right, pt.x);
-        box.top = std::min(box.top, pt.y);
-        box.bottom = std::max(box.bottom, pt.y);
-      }
+      const Rect64 box = BoundsOf(path.xy, path.count);
       boxes_.push_back(box);
       if (path.count == 0) continue;
       vertex_count_ += path.count;
@@ -4864,7 +4982,7 @@ namespace Clipper2Lib {
       CleanCollinear(outrec);
       if (!outrec->pts || !BuildPath64(outrec->pts, reverse_solution_, false, outrec->path)) return false;
     }
-    outrec->bounds = GetBounds(outrec->path);
+    outrec->bounds = BoundsOf(&outrec->path.front().x, outrec->path.size());
     outrec->flat = outrec->path.data();
     outrec->flat_size = outrec->path.size();
     return true;

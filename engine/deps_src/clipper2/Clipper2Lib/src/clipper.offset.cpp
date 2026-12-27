@@ -208,13 +208,6 @@ LANE_TARGET static inline __m512d Times(__m512d a, __m512d b)
 	return _mm512_mul_round_pd(a, b, _MM_FROUND_CUR_DIRECTION);
 }
 
-LANE_TARGET static inline void Unzip(const void* points, __m512i& x, __m512i& y)
-{
-	const __m512i low = _mm512_loadu_si512(points), high = _mm512_loadu_si512(static_cast<const char*>(points) + 64);
-	x = _mm512_permutex2var_epi64(low, _mm512_setr_epi64(0, 2, 4, 6, 8, 10, 12, 14), high);
-	y = _mm512_permutex2var_epi64(low, _mm512_setr_epi64(1, 3, 5, 7, 9, 11, 13, 15), high);
-}
-
 LANE_TARGET static inline void Zip(void* points, __m512i x, __m512i y)
 {
 	_mm512_storeu_si512(points, _mm512_permutex2var_epi64(x, _mm512_setr_epi64(0, 8, 1, 9, 2, 10, 3, 11), y));
