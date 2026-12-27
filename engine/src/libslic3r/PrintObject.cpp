@@ -1679,7 +1679,7 @@ void PrintObject::simplify_extrusion_path()
     if (this->set_started(posSimplifyInfill)) {
         m_print->set_status(75, L("Optimizing toolpath"));
         BOOST_LOG_TRIVIAL(debug) << "Simplify infill extrusion path of object in parallel - start";
-        LayerWorkQueue(m_layers).run([this, packs_layers = m_print->packs_layers()](size_t layer_idx) {
+        LayerWorkQueue(m_layers).run([this, packs_layers = m_print->memory_use() == Print::MemoryUse::Low && m_print->packs_layers()](size_t layer_idx) {
             m_print->throw_if_canceled();
             change_layer(*m_layers[layer_idx], &Layer::simplify_infill_extrusion_path, packs_layers);
         });
