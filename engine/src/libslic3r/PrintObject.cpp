@@ -3807,6 +3807,49 @@ void PrintObject::process_external_surfaces()
     }
 }
 
+static bool vanishes_when_shrunk(const ExPolygon &piece, double inset, std::vector<std::pair<int32_t, float>> &marks)
+{
+    const BoundingBox box  = get_extents(piece.contour);
+    const double      step = 0.99 * inset, chord = 1.7 * inset;
+    if (box.size().x() < 1.99 * inset || box.size().y() < 1.99 * inset)
+        return true;
+    double area = 0., around = 0.;
+    const auto measure = [&area, &around](const Polygon &path) {
+        Vec2d a = path.points.back().cast<double>();
+        for (const Point &p : path.points) {
+            const Vec2d b = p.cast<double>();
+            area += a.x() * b.y() - a.y() * b.x();
+            around += (b - a).norm();
+            a = b;
+        }
+    };
+    measure(piece.contour);
+    for (const Polygon &hole : piece.holes)
+        measure(hole);
+    if (0.5 * area > 0.6 * inset * around)
+        return false;
+    marks.clear();
+    const Vec2d origin = box.min.cast<double>();
+    const auto mark = [&marks, &origin, step](const Polygon &path) {
+        Vec2d a = path.points.back().cast<double>() - origin;
+        for (const Point &p : path.points) {
+            const Vec2d b = p.cast<double>() - origin;
+            const int32_t from = int32_t(std::ceil(std::min(a.y(), b.y()) / step)), to = int32_t(std::ceil(std::max(a.y(), b.y()) / step));
+            for (int32_t row = from; row < to; ++row)
+                marks.emplace_back(row, float(a.x() + (b.x() - a.x()) * (row * step - a.y()) / (b.y() - a.y())));
+            a = b;
+        }
+    };
+    mark(piece.contour);
+    for (const Polygon &hole : piece.holes)
+        mark(hole);
+    std::sort(marks.begin(), marks.end());
+    for (size_t i = 0; i + 1 < marks.size(); i += 2)
+        if (marks[i].first != marks[i + 1].first || marks[i + 1].second - marks[i].second >= chord)
+            return false;
+    return true;
+}
+
 void PrintObject::discover_vertical_shells()
 {
     PROFILE_FUNC();
@@ -3940,6 +3983,7 @@ void PrintObject::discover_vertical_shells()
             tbb::blocked_range<size_t>(0, num_layers, grain_size),
             [this, region_id, &cache_top_botom_regions]
             (const tbb::blocked_range<size_t>& range) {
+                std::vector<std::pair<int32_t, float>> marks;
                 for (size_t idx_layer = range.begin(); idx_layer < range.end(); ++ idx_layer) {
                     m_print->throw_if_canceled();
 #ifdef SLIC3R_DEBUG_SLICE_PROCESSING
@@ -4122,7 +4166,11 @@ void PrintObject::discover_vertical_shells()
                         const float narrow_ensure_vertical_wall_thickness_region_radius = 0.5f * 0.65f * min_perimeter_infill_spacing;
                         const float narrow_sparse_infill_region_radius                  = 0.5f * 1.2f * min_perimeter_infill_spacing;
                         const float tiny_overlap_radius                                 = 0.2f        * min_perimeter_infill_spacing;
-                        regularized_shell = shrink_ex(offset2_ex(union_ex(shell),
+                        ExPolygons pieces = union_ex(shell);
+                        pieces.erase(std::remove_if(pieces.begin(), pieces.end(), [&marks, narrow_ensure_vertical_wall_thickness_region_radius](const ExPolygon &piece) {
+                            return vanishes_when_shrunk(piece, narrow_ensure_vertical_wall_thickness_region_radius, marks);
+                        }), pieces.end());
+                        regularized_shell = shrink_ex(offset2_ex(pieces,
                             -narrow_ensure_vertical_wall_thickness_region_radius,
                             narrow_ensure_vertical_wall_thickness_region_radius + narrow_sparse_infill_region_radius, jtSquare),
                             narrow_sparse_infill_region_radius - tiny_overlap_radius, jtSquare);
@@ -4152,7 +4200,9 @@ void PrintObject::discover_vertical_shells()
                     if (regularized_shell.empty())
                         continue;
 
-                    ExPolygons new_internal_solid = intersection_ex(diff_ex(polygonsInternal, polygonsInternalNonplanar), regularized_shell);
+                    ExPolygons new_internal_solid = polygonsInternalNonplanar.empty() ?
+                        intersection_ex(polygonsInternal, regularized_shell) :
+                        intersection_ex(diff_ex(polygonsInternal, polygonsInternalNonplanar), regularized_shell);
 #ifdef SLIC3R_DEBUG_SLICE_PROCESSING
                     {
                         Slic3r::SVG svg(debug_out_path("discover_vertical_shells-regularized-%d.svg", debug_idx), get_extents(shell_before));
