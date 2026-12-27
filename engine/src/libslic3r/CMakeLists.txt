@@ -671,6 +671,9 @@ set(OpenCASCADE_DIR "${CMAKE_PREFIX_PATH}/lib/cmake/occt")
 find_package(OpenCASCADE REQUIRED)
 target_include_directories(libslic3r_core SYSTEM PUBLIC ${OpenCASCADE_INCLUDE_DIR})
 
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_property(GLOBAL PROPERTY FIND_LIBRARY_USE_LIB64_PATHS TRUE)
+endif ()
 find_package(JPEG REQUIRED)
 find_package(Draco REQUIRED)
 
