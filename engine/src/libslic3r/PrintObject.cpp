@@ -1678,7 +1678,7 @@ void PrintObject::simplify_extrusion_path()
         BOOST_LOG_TRIVIAL(debug) << "Simplify infill extrusion path of object in parallel - start";
         tbb::parallel_for(
             tbb::blocked_range<size_t>(0, m_layers.size()),
-            [this, packs_layers = m_print->packs_layers()](const tbb::blocked_range<size_t>& range) {
+            [this, packs_layers = m_print->memory_use() == Print::MemoryUse::Low && m_print->packs_layers()](const tbb::blocked_range<size_t>& range) {
                 for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++layer_idx) {
                     m_print->throw_if_canceled();
                     change_layer(*m_layers[layer_idx], &Layer::simplify_infill_extrusion_path, packs_layers);
