@@ -1246,17 +1246,14 @@ static void round_inner_wall_paths(ExtrusionPaths &paths, int inset_idx, bool is
         round_inner_wall_path(paths[i], inset_idx, has_prev[i] ? &prev_pts[i] : nullptr, has_next[i] ? &next_pts[i] : nullptr);
 }
 
-static void fit_layer_path(ExtrusionPath &path, double resolution, const PrintObject *object)
+static void fit_step_spans(Polyline3 &polyline, double tolerance)
 {
-    const double tolerance = path.role() == erInternalInfill ? SCALED_SPARSE_INFILL_RESOLUTION : resolution;
     constexpr size_t max_segments = 48;
-    const Points3 &points = path.polyline.points;
-    if (points.size() <= max_segments + 1 || path.z_contoured || path.nonplanar_source ||
-        (path.role() != erPerimeter && path.role() != erSolidInfill) || !NativeStep::find(object)) {
-        path.simplify_by_fitting_arc(tolerance);
+    const Points3 &points = polyline.points;
+    if (points.size() <= max_segments + 1) {
+        polyline.simplify_by_fitting_arc(tolerance);
         return;
     }
-
     Polyline3 fitted;
     const size_t segments = points.size() - 1;
     const size_t chunks = (segments + max_segments - 1) / max_segments;
@@ -1266,7 +1263,39 @@ static void fit_layer_path(ExtrusionPath &path, double resolution, const PrintOb
         span.simplify_by_fitting_arc(tolerance);
         fitted.append(span);
     }
-    path.polyline = std::move(fitted);
+    polyline = std::move(fitted);
+}
+
+static void fit_layer_path(ExtrusionPath &path, double resolution, const PrintObject *object)
+{
+    const size_t count = path.polyline.points.size();
+    if (count < 16 || path.z_contoured || path.nonplanar_source ||
+        (path.role() != erPerimeter && path.role() != erSolidInfill) || !NativeStep::find(object)) {
+        path.simplify_by_fitting_arc(path.role() == erInternalInfill ? SCALED_SPARSE_INFILL_RESOLUTION : resolution);
+        return;
+    }
+    if (path.role() != erPerimeter || count > 1024) {
+        fit_step_spans(path.polyline, resolution);
+        return;
+    }
+
+    struct Fit {
+        double tolerance;
+        Points3 input;
+        Polyline3 output;
+    };
+    static thread_local std::array<Fit, 8> cache{};
+    static thread_local size_t next = 0;
+    for (const auto &fit : cache) {
+        if (fit.tolerance == resolution && fit.input == path.polyline.points) {
+            path.polyline = fit.output;
+            return;
+        }
+    }
+    Points3 input = path.polyline.points;
+    fit_step_spans(path.polyline, resolution);
+    cache[next] = {resolution, std::move(input), path.polyline};
+    next = (next + 1) % cache.size();
 }
 
 void LayerRegion::simplify_path(ExtrusionPath* path)
