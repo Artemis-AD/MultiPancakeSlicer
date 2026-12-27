@@ -304,6 +304,12 @@ enum class TpmsAdaptiveGradient {
     Exponential,
 };
 
+enum class AdaptiveStressSource {
+    Auto,
+    Loads,
+    File,
+};
+
 enum class PrintSequence {
     ByLayer,
     ByObject,
@@ -770,6 +776,7 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(PowerLossRecoveryMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SurfaceFillOrder)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(TpmsAdaptiveMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(TpmsAdaptiveGradient)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(AdaptiveStressSource)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(RotaryLayout)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NonplanarTopPattern)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(NonplanarTopOrder)

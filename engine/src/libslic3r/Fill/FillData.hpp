@@ -62,6 +62,7 @@ using Fields = std::vector<std::unique_ptr<Field>>;
 }
 
 class TpmsRadialField;
+class FlexField;
 using TpmsRadialFieldPtr = std::unique_ptr<TpmsRadialField>;
 using TpmsRadialFields = std::array<TpmsRadialFieldPtr, size_t(TpmsAdaptiveMode::Count)>;
 

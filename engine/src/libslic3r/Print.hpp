@@ -336,6 +336,7 @@ public:
     const Point& 			     center_offset() const  { return m_center_offset; }
     const TpmsRadialField*       tpms_radial_field(TpmsAdaptiveMode mode) const { return m_tpms_radial_fields[size_t(mode)].get(); }
     const FillAdaptiveTriangles::Field* adaptive_triangles_field(size_t region_id) const { return region_id < m_adaptive_triangles_fields.size() ? m_adaptive_triangles_fields[region_id].get() : nullptr; }
+    const FlexField*             flex_field(size_t region_id) const { return region_id < m_flex_fields.size() ? m_flex_fields[region_id].get() : nullptr; }
     TriangleMesh                 object_frame_mesh(double &ground_offset) const;
     const Nonplanar::ConformalResult& conformal() const;
     bool auto_z_contouring() const { return m_shared_object ? m_shared_object->auto_z_contouring() : m_auto_z_contouring; }
@@ -632,6 +633,7 @@ private:
     FillLightning::GeneratorPtr m_lightning_generator;
     TpmsRadialFields m_tpms_radial_fields;
     FillAdaptiveTriangles::Fields m_adaptive_triangles_fields;
+    std::vector<std::shared_ptr<const FlexField>> m_flex_fields;
 
     std::vector < VolumeSlices >            firstLayerObjSliceByVolume;
     std::vector<groupedVolumeSlices>        firstLayerObjSliceByGroups;

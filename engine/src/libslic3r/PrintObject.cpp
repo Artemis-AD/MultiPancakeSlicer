@@ -143,6 +143,7 @@
 #include "BrickWalls.hpp"
 #include "LineDirections.hpp"
 #include "HoleWashers.hpp"
+#include "FlexFill.hpp"
 #include "SolidFeet.hpp"
 #include "TearOffBraces.hpp"
 #include "SteadyBase.hpp"
@@ -717,6 +718,21 @@ void PrintObject::prepare_infill()
     }
 
     reinforce_feet(*this);
+    m_print->throw_if_canceled();
+
+    std::string         even;
+    const NonplanarMode mode = m_config.nonplanar_mode.value;
+    if ((mode == NonplanarMode::Off || curved_tops_mode(mode)) && !m_multiplanar && !m_field && !m_native_field && !m_print->config().belt_printer.value)
+        m_flex_fields = prepare_flex_fields(*this, even);
+    else {
+        m_flex_fields.clear();
+        for (size_t i = 0; i < this->num_printing_regions(); ++i)
+            if (flex_infill(this->printing_region(i).config()))
+                even = "it needs flat layers";
+    }
+    if (!even.empty())
+        this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, WarningCode{ "stress_infill_skipped", warning_object(this->model_object()->name) },
+                                      this->model_object()->name + ": the infill is not denser where it is stressed: " + even + ".");
     m_print->throw_if_canceled();
 
     this->bridge_over_infill();
@@ -1636,6 +1652,7 @@ void PrintObject::release_sliced()
     tbb::parallel_for(size_t(0), m_layers.size(), [this](size_t i) { m_layers[i]->release_sliced(); });
     m_adaptive_fill_octrees = {};
     m_adaptive_triangles_fields.clear();
+    m_flex_fields.clear();
     m_lightning_generator.reset();
     std::vector<VolumeSlices>().swap(firstLayerObjSliceByVolume);
 }
@@ -2452,6 +2469,10 @@ bool PrintObject::invalidate_state_by_config_options(
                    || opt_key == "skin_infill_density"
                    || opt_key == "infill_lock_depth"
                    || opt_key == "skin_infill_depth"
+                   || opt_key == "adaptive_stress_infill"
+                   || opt_key == "adaptive_stress_source"
+                   || opt_key == "adaptive_stress_max_density"
+                   || opt_key == "adaptive_stress_loads"
                    || opt_key == "reinforce_holes"
                    || opt_key == "reinforce_feet"
                    || opt_key == "weigh_down_base"
@@ -5490,6 +5511,12 @@ PrintRegionConfig region_config_from_model_volume(const PrintRegionConfig &defau
         config.sparse_infill_density.value = 0;
     else
         config.sparse_infill_density.value = std::min(config.sparse_infill_density.value, 100.);
+    if (flex_infill(config)) {
+        config.sparse_infill_pattern.value = ipGyroid;
+        config.tpms_adaptive.value         = TpmsAdaptiveMode::Disabled;
+        config.infill_combination.value    = false;
+        config.gyroid_optimized.value      = false;
+    }
     if (config.fuzzy_skin.value != FuzzySkinType::None && (config.fuzzy_skin_point_distance.value < 0.01 || config.fuzzy_skin_thickness.value < 0.001))
         config.fuzzy_skin.value = FuzzySkinType::None;
     return config;

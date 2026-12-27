@@ -33,6 +33,7 @@ namespace Slic3r {
 
 class Surface;
 class TpmsRadialField;
+class FlexField;
 enum InfillPattern : int;
 
 namespace FillAdaptive {
@@ -127,6 +128,7 @@ public:
     FillAdaptive::Octree* adapt_fill_octree = nullptr;
 
     const TpmsRadialField* tpms_radial_field = nullptr;
+    const FlexField*       flex_field        = nullptr;
 
     const PrintConfig       *print_config        = nullptr;
     const PrintObjectConfig *print_object_config = nullptr;

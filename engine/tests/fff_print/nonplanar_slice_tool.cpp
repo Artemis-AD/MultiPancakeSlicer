@@ -261,6 +261,7 @@ struct Args
     bool        stiffness       = false;
     size_t      surface_grid_max_cells = 40000;
     std::string patch_preview;
+    std::string stress_preview;
     double      preview_budget        = 2.;
     size_t      preview_max_triangles = 300000;
     std::string confirm_up;
@@ -339,6 +340,7 @@ Model read_input(const std::string &file)
                  "       [--arrange-multi-materials 0|1]   (with --arrange-only; default 1)\n"
                  "       [--wipe-tower-only OUT.json]   (with --plate: per-plate prime tower estimate, no slice)\n"
                  "       [--patch-preview FILE.json [--patch-preview-budget S] [--patch-preview-max-triangles N]]\n"
+                 "       [--stress-preview FILE.json]   (where adaptive_stress_infill prints denser, no slice)\n"
                  "       [--step-linear-deflection MM] [--step-angle-deflection A] [--step-split-compound]\n"
                  "       text surface: --use-surface --surface TARGET --at X,Y,Z --normal NX,NY,NZ [--up UX,UY,UZ] [--angle DEG] [--surface-outside]\n"
                  "       nonplanar_slice_tool --export-3mf-generic IN.3mf OUT.3mf   (geometry only)\n"
@@ -657,6 +659,7 @@ Args parse_args(int argc, char **argv)
                 usage("--cut-keep expects upper, lower or both");
         } else if (arg == "--cut-place-lower") a.cut_place_lower = true;
         else if (arg == "--patch-preview") a.patch_preview = next();
+        else if (arg == "--stress-preview") a.stress_preview = next();
         else if (arg == "--patch-preview-budget") {
             const std::string value = next();
             char *end = nullptr;
@@ -791,7 +794,7 @@ Args parse_args(int argc, char **argv)
         return a;
     }
     if (a.printer.empty() || a.process.empty() || a.filaments.empty() ||
-        (a.output.empty() && ! a.orient_only && a.plan_tops.empty() && a.confirm_up.empty() && a.save_3mf.empty() && a.patch_preview.empty() && a.arrange_only.empty() && a.wipe_tower_only.empty()) ||
+        (a.output.empty() && ! a.orient_only && a.plan_tops.empty() && a.confirm_up.empty() && a.save_3mf.empty() && a.patch_preview.empty() && a.stress_preview.empty() && a.arrange_only.empty() && a.wipe_tower_only.empty()) ||
         int(! a.model.empty()) + int(! a.plate.empty()) + int(! a.project.empty()) + int(! a.calib.empty()) != 1)
         usage("--printer, --process, --filament, -o and one of a model, --plate, --project or --calib are required");
     if (a.surface_grid && a.json.empty())
@@ -4092,6 +4095,11 @@ int main(int argc, char **argv)
         if (args.orient_only)
             return 0;
         place(args, model, config, project_settings && !args.auto_orient);
+        if (!args.stress_preview.empty()) {
+            write_stress_preview(args, model, config);
+            if (args.output.empty())
+                return 0;
+        }
         if (!args.patch_preview.empty()) {
             write_patch_preview(args, model, config);
             if (args.output.empty())

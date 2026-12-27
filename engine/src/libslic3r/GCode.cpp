@@ -8490,10 +8490,17 @@ void GCode::append_full_config(const Print &print, std::string &str)
     const bool stress = std::any_of(print.objects().begin(), print.objects().end(), [](const PrintObject *object) {
         return object->config().nonplanar_mode.value == NonplanarMode::Stress;
     });
+    const bool flex = std::any_of(print.objects().begin(), print.objects().end(), [](const PrintObject *object) {
+        for (size_t i = 0; i < object->num_printing_regions(); ++i)
+            if (object->printing_region(i).config().adaptive_stress_infill.value)
+                return true;
+        return false;
+    });
     const bool brick_walls = std::any_of(print.objects().begin(), print.objects().end(), [](const PrintObject *object) { return brick_walls_enabled(*object); });
-    auto is_banned = [&cfg, curved_tops, stress, z_rivets, brick_walls](const std::string &key) {
+    auto is_banned = [&cfg, curved_tops, stress, flex, z_rivets, brick_walls](const std::string &key) {
         if (key.compare(0, 17, "nonplanar_curved_") == 0 && !curved_tops) return true;
         if (key.compare(0, 17, "nonplanar_stress_") == 0 && !stress) return true;
+        if (key.compare(0, 16, "adaptive_stress_") == 0 && !flex) return true;
         if (key.compare(0, 7, "z_rivet") == 0 && !z_rivets) return true;
         if (key.compare(0, 10, "brick_wall") == 0 && !brick_walls) return true;
         if (key == "nonplanar_adaptive_bands" || key == "brim_perforated" || key == "reinforce_holes" || key == "widen_round_bottom" ||
