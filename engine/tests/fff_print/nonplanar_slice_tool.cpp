@@ -1164,11 +1164,13 @@ private:
             travels.clear();
             head_ends   = false;
             retractions = 0;
-            unsigned int curved_state = unsigned(-1);
-            bool         curved       = false;
+            unsigned int     curved_state = unsigned(-1);
+            bool             curved       = false;
+            const auto      *block        = &moves[begin];
+            const JointPose *joints       = !rotary && moves.has_joints() ? &moves.joint(begin) : nullptr;
             for (size_t i = begin; i < end; ++i) {
-                const auto &m   = moves[i];
-                const Vec3d tip = emitted_tip(moves, i, rotary);
+                const auto &m   = block[i - begin];
+                const Vec3d tip = joints != nullptr ? joints[i - begin].xyz : Vec3d(m.position.cast<double>());
                 if (m.state != curved_state) {
                     curved_state = m.state;
                     curved       = result.state(m).nonplanar_patch_shell != 0xFF;
@@ -1219,9 +1221,21 @@ indexed_triangle_set plate_mesh(const Model &model)
         parts[i] = instances[i]->get_object()->raw_indexed_triangle_set();
         its_transform(parts[i], instances[i]->get_matrix(), true);
     });
+    if (parts.size() == 1)
+        return std::move(parts.front());
+    std::vector<size_t> vertices{ 0 }, faces{ 0 };
+    for (const indexed_triangle_set &part : parts) {
+        vertices.emplace_back(vertices.back() + part.vertices.size());
+        faces.emplace_back(faces.back() + part.indices.size());
+    }
     indexed_triangle_set out;
-    for (const indexed_triangle_set &part : parts)
-        its_merge(out, part);
+    out.vertices.resize(vertices.back());
+    out.indices.resize(faces.back());
+    tbb::parallel_for(size_t(0), parts.size(), [&](size_t i) {
+        std::copy(parts[i].vertices.begin(), parts[i].vertices.end(), out.vertices.begin() + vertices[i]);
+        std::transform(parts[i].indices.begin(), parts[i].indices.end(), out.indices.begin() + faces[i],
+                       [first = int(vertices[i])](const stl_triangle_vertex_indices &face) { return stl_triangle_vertex_indices(face + Vec3i32::Constant(first)); });
+    });
     return out;
 }
 

@@ -15,6 +15,12 @@
 #include <utility>
 #include <vector>
 
+#ifdef _MSC_VER
+#define SLIC3R_ALWAYS_INLINE __forceinline
+#else
+#define SLIC3R_ALWAYS_INLINE inline __attribute__((always_inline))
+#endif
+
 namespace Slic3r {
 
 inline bool is_timed_move(EMoveType type) { return type == EMoveType::Extrude || type == EMoveType::Travel || type == EMoveType::Wipe; }

@@ -66,6 +66,7 @@
 #include <tbb/parallel_for.h>
 #include <tbb/parallel_pipeline.h>
 #include <tbb/parallel_reduce.h>
+#include <tbb/task_arena.h>
 #include <set>
 #include <sstream>
 #include <charconv>
@@ -86,12 +87,6 @@
 
 #include "Geometry/ArcWelder.hpp"
 #include "libslic3r/MultiNozzleUtils.hpp"
-
-#ifdef _MSC_VER
-#define SLIC3R_ALWAYS_INLINE __forceinline
-#else
-#define SLIC3R_ALWAYS_INLINE inline __attribute__((always_inline))
-#endif
 
 static const float DEFAULT_TOOLPATH_WIDTH = 0.4f;
 static const float DEFAULT_TOOLPATH_HEIGHT = 0.2f;
@@ -701,6 +696,8 @@ public:
 private:
     void finish_run()
     {
+        if (m_collect_blocks)
+            m_buffer.reserve(ExportBlock::Read_Size + ExportBlock::Read_Size / 16);
         m_buffer += m_run;
         m_run = {};
         flush_full_buffer();
@@ -956,6 +953,17 @@ public:
 
     size_t get_size() const { return m_size; }
 };
+
+static void replace_file(FilePtr& file, const std::string& path)
+{
+#ifndef _WIN32
+    if (boost::nowide::remove(path.c_str()) == 0) {
+        tbb::task_arena(tbb::task_arena::attach{}).enqueue([old = std::exchange(file.f, nullptr)]() { ::fclose(old); });
+        return;
+    }
+#endif
+    file.close();
+}
 
 void GCodeProcessor::run_post_process()
 {
@@ -1637,12 +1645,14 @@ void GCodeProcessor::run_post_process()
 
     const bool copy_lines = export_line.writes_directly() && !m_enable_pre_heating;
     writer.collect_blocks(true);
-    tbb::parallel_pipeline(8,
+    constexpr int blocks_at_once = 6;
+    tbb::task_arena arena(std::min(blocks_at_once, tbb::this_task_arena::max_concurrency()));
+    arena.execute([&]() { tbb::parallel_pipeline(blocks_at_once,
         tbb::make_filter<void, std::string>(tbb::filter_mode::serial_in_order, read_block) &
         tbb::make_filter<std::string, ExportBlock>(tbb::filter_mode::parallel,
             [copy_lines](std::string text) { return split_export_lines(std::move(text), copy_lines); }) &
         tbb::make_filter<ExportBlock, std::string>(tbb::filter_mode::serial_in_order, process_block) &
-        tbb::make_filter<std::string, void>(tbb::filter_mode::serial_in_order, [&writer](const std::string& text) { writer.write(text); }));
+        tbb::make_filter<std::string, void>(tbb::filter_mode::serial_in_order, [&writer](const std::string& text) { writer.write(text); })); });
     writer.collect_blocks(false);
 
     if (m_enable_pre_heating) {
@@ -1677,7 +1687,7 @@ void GCodeProcessor::run_post_process()
     export_line.flush();
 
     out.close();
-    in.close();
+    replace_file(in, m_result.filename);
 
     const std::string result_filename = m_result.filename;
     export_line.synchronize_moves(m_result);

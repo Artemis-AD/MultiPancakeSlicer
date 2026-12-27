@@ -5264,6 +5264,13 @@ private:
     std::vector<std::unique_ptr<GCode>>                     m_writers;
 };
 
+static size_t export_layers_in_flight(const Print &print, bool releases_layers)
+{
+    if (print.memory_use() == Print::MemoryUse::Low)
+        return 2;
+    return releases_layers ? std::clamp(tbb::this_task_arena::max_concurrency() * 2 / 3, 8, 16) : 12;
+}
+
 bool GCode::can_drain_layers() const
 {
     return !m_spiral_vase && !m_pressure_equalizer && !m_pa_processor->enabled() && m_config.fan_speedup_time.value == 0 && m_config.fan_kickstart.value <= 0;
@@ -5475,7 +5482,7 @@ void GCode::process_layers(
         );
     
     const auto output = output_filters(output_stream, recycled, [&printed_layers](size_t text) { printed_layers.estimated(text); });
-    const size_t layers_in_flight = print.memory_use() == Print::MemoryUse::Low ? 2 : m_release_printed ? 8 : 12;
+    const size_t layers_in_flight = export_layers_in_flight(print, m_release_printed);
     tbb::task_arena arena(m_release_printed ? std::min(int(layers_in_flight), tbb::this_task_arena::max_concurrency()) : tbb::task_arena::automatic);
 
     const auto fan_mover = tbb::make_filter<std::string, std::string>(slic3r_tbb_filtermode::serial_in_order,
@@ -5578,7 +5585,7 @@ void GCode::process_layers(
     );
     
     const auto output = output_filters(output_stream, recycled, [](size_t) {});
-    const size_t layers_in_flight = print.memory_use() == Print::MemoryUse::Low ? 2 : m_release_printed ? 8 : 12;
+    const size_t layers_in_flight = export_layers_in_flight(print, m_release_printed);
     tbb::task_arena arena(m_release_printed ? std::min(int(layers_in_flight), tbb::this_task_arena::max_concurrency()) : tbb::task_arena::automatic);
 
     const auto fan_mover = tbb::make_filter<std::string, std::string>(slic3r_tbb_filtermode::serial_in_order,

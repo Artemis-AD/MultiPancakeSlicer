@@ -174,7 +174,7 @@ Vec3f GCodeProcessor::MotionSettings::xyz_jerk(size_t mode) const
     return Vec3f(axis_jerk(mode, X), axis_jerk(mode, Y), axis_jerk(mode, Z));
 }
 
-float GCodeProcessor::MotionSettings::junction_deviation(size_t mode, float acceleration) const
+inline float GCodeProcessor::MotionSettings::junction_deviation(size_t mode, float acceleration) const
 {
     if (flavor == gcfKlipper) {
         const float scv = limits[mode].max_jerk[X];
@@ -203,7 +203,7 @@ float GCodeProcessor::MotionSettings::junction_acceleration(size_t mode, float a
 
 static constexpr float KlipperExtruderCornerVelocity = 1.0f;
 
-float GCodeProcessor::MotionSettings::junction_speed(size_t mode, const PlannedBlock& block, const TimeMachine::State& prev,
+SLIC3R_ALWAYS_INLINE float GCodeProcessor::MotionSettings::junction_speed(size_t mode, const PlannedBlock& block, const TimeMachine::State& prev,
                                                      const TimeMachine::State& curr, bool has_prev_move, const PlannedBlock* prev_block) const
 {
     const float deviation = junction_deviation(mode, block.acceleration);
