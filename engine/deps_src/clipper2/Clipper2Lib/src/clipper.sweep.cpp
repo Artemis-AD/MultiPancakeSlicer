@@ -44,8 +44,7 @@ namespace Clipper2Lib {
   bool FlatSweepReady()
   {
     static const bool ready = [] {
-      const char* setting = std::getenv("PANCAKE_ASMCLIP");
-      return !(setting && *setting == '0') && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") &&
+      return !std::getenv("PANCAKE_DISABLE_ASMCLIP") && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") &&
         __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("bmi") &&
         __builtin_cpu_supports("bmi2") && __builtin_cpu_supports("lzcnt");
     }();
