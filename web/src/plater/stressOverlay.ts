@@ -7,7 +7,8 @@ import { canPreviewStress, followsStress, inspectStress, readsStressFile, stress
 const TENSION = new THREE.Color('#d9534f'), COMPRESSION = new THREE.Color('#2a9d8f'), UNLOADED = new THREE.Color('#8a8f98');
 const LOADED_LENGTH = 0.9, UNLOADED_LENGTH = 0.4;
 
-let shown = true, readers = 0;
+export type StressView = 'stress' | 'infill' | 'walls';
+let shown = true, view: StressView | null = null, readers = 0;
 let target: { id: number; query: StressQuery } | null = null;
 let current: { field: StressField; loaded: THREE.BufferGeometry; unloaded: THREE.BufferGeometry } | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -24,6 +25,13 @@ export function setStressShown(on: boolean) {
   if (on === shown) return;
   shown = on;
   refresh();
+  emit();
+}
+export const stressView = () => view;
+export const useStressView = () => useSyncExternalStore(subscribeStress, stressView);
+export function setStressView(next: StressView | null) {
+  if (next !== view) { view = next; emit(); }
+  if (next) setStressShown(true);
 }
 
 export function subscribeStress(listener: () => void) {

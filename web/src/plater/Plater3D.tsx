@@ -40,9 +40,9 @@ import { measureState, setMeasure, subscribeMeasure } from './measureState';
 import { layerCursor, layerParams, layerProfileOf, subscribeLayerCursor } from '../components/LayerHeight';
 import { layerMaterial } from './layerTexture';
 import { getPatchPreview, inFootprint, nonplanarViewShown, overlayFits, planarReason, subscribePatchPreview, type InstanceOverlay } from '../patch-preview';
-import { stressTarget, stressLines, subscribeStress } from './stressOverlay';
+import { stressTarget, stressLines, stressShown, stressView, subscribeStress } from './stressOverlay';
 import { startStressPreview, stressPreview, subscribeStressPreview } from '../stress-preview';
-import { heatMaterial, type Heat } from './stressHeat';
+import { heatMaterial, heatView, type Heat } from './stressHeat';
 import { subscribeLoadsUi } from './loadsTool';
 import { LoadsView } from './loadsView';
 import { hoverSurface, selectSurface, subscribeTopSurfaces, surfaceAt, surfaceText, topSurfaces, topSurfacesShown } from '../top-surfaces';
@@ -388,13 +388,13 @@ export default function Plater3D() {
     };
     selectionColours();
     const heatOf = (heat: Heat, matrix?: number[]) => {
-      const m = heatMaterial(heat, matrix);
+      const m = heatMaterial(heat, heatView(heat, stressView()), matrix);
       m.clippingPlanes = sectionView().ratio > 0 ? [sectionPlane] : null;
       return m;
     };
     const tint = (s: State) => {
       const stressed = stressTarget()?.id;
-      const { object: hot, heat } = stressPreview();
+      const { object: hot, heat: known } = stressPreview(), heat = stressShown() ? known : undefined;
       const xray = viewOptions().xray && !isPaint(s.gizmo) && s.gizmo !== 'layers';
       const linked = hoverLink(), link = s.objects.some((o) => o.id === linked?.object) ? linked : null;
       const over = (object: number, instance: number, volume?: number) => link?.source === 'list'

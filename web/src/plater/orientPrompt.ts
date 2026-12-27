@@ -13,7 +13,7 @@ interface Score { object?: unknown; original?: unknown; best?: unknown; axis?: u
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 const pose = (o: PlateObject) => JSON.stringify([o.rotX, o.rotY, o.scale]);
 
-function fits(o: PlateObject, rotation: number[]) {
+export function fits(o: PlateObject, rotation: number[]) {
   const machine = printerPreset(getState());
   if (!machine) return false;
   const area = parsePoints(machine.config.printable_area), xs = area.map((p) => p.x), ys = area.map((p) => p.y);

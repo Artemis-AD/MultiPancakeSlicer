@@ -21325,6 +21325,35 @@
     "source": "src/libslic3r/PrintConfig.cpp",
     "type_id": 4
   },
+  "adaptive_stress_walls": {
+    "key": "adaptive_stress_walls",
+    "type": "Int",
+    "label": "Extra walls",
+    "full_label": "",
+    "tooltip": "Adds wall lines inside the normal walls, only where the part carries the most stress.",
+    "category": "Strength",
+    "sidetext": "",
+    "enum_values": [
+      "0",
+      "2",
+      "4",
+      "6"
+    ],
+    "enum_labels": [
+      "Off",
+      "+2",
+      "+4",
+      "+6"
+    ],
+    "min": 0,
+    "max": 6,
+    "mode": "Simple",
+    "default": "0",
+    "nullable": false,
+    "readonly": false,
+    "source": "src/libslic3r/PrintConfig.cpp",
+    "type_id": 2
+  },
   "adaptive_stress_loads": {
     "key": "adaptive_stress_loads",
     "type": "String",
