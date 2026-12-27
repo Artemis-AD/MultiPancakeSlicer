@@ -91,19 +91,29 @@ void sink_seams_into_threads(const PrintObject &po, std::vector<PrintObjectSeamD
         }
     if (std::find(has_round.begin(), has_round.end(), 1) == has_round.end())
         return;
-    tbb::parallel_for(size_t(0), layers.size(), [&](size_t i) {
-        if (!wanted[i])
-            return;
-        const LoadedLayer loaded(*po.layers()[i], Layer::Slices);
-        ExPolygons outside, hole;
-        for (const ExPolygon &island : po.layers()[i]->lslices) {
-            outside.emplace_back(island.contour);
-            for (const Polygon &polygon : island.holes)
-                hole.emplace_back(polygon);
-        }
-        outsides[i] = SeamDistancer(to_unscaled_linesf(outside));
-        holes[i] = SeamDistancer(to_unscaled_linesf(hole));
-    });
+    const auto repeats = [](const std::vector<ExPolygons> &outlines) {
+        std::vector<char> same(outlines.size(), 0);
+        tbb::parallel_for(size_t(1), std::max<size_t>(outlines.size(), 1), [&](size_t i) { same[i] = outlines[i] == outlines[i - 1]; });
+        return same;
+    };
+    std::vector<char> same_outside, same_hole;
+    {
+        std::vector<ExPolygons> outside(layers.size()), hole(layers.size());
+        tbb::parallel_for(size_t(0), layers.size(), [&](size_t i) {
+            if (!wanted[i])
+                return;
+            const LoadedLayer loaded(*po.layers()[i], Layer::Slices);
+            for (const ExPolygon &island : po.layers()[i]->lslices) {
+                outside[i].emplace_back(island.contour);
+                for (const Polygon &polygon : island.holes)
+                    hole[i].emplace_back(polygon);
+            }
+            outsides[i] = SeamDistancer(to_unscaled_linesf(outside[i]));
+            holes[i] = SeamDistancer(to_unscaled_linesf(hole[i]));
+        });
+        same_outside = repeats(outside);
+        same_hole = repeats(hole);
+    }
     tbb::parallel_for(size_t(0), layers.size(), [&](size_t i) {
         if (!has_round[i])
             return;
@@ -132,10 +142,13 @@ void sink_seams_into_threads(const PrintObject &po, std::vector<PrintObjectSeamD
             const Vec2d edge_point = at(0).position.head<2>().cast<double>();
             const bool is_hole = holes[i].nearest(edge_point) < outsides[i].nearest(edge_point);
             const Outlines &outlines = is_hole ? holes : outsides;
+            const std::vector<char> &same = is_hole ? same_hole : same_outside;
             auto bump = [&](const Vec2d &point, int step) {
                 float peak = 0.f, back = 0.f;
                 int layers_to_crest = 0;
                 for (int j = int(i) + step; j >= 0 && j < int(layers.size()) && !outlines[j].empty() && std::abs(po.layers()[j]->print_z - po.layers()[i]->print_z) < reach; j += step) {
+                    if (j != int(i) + step && same[step > 0 ? j : j + 1])
+                        continue;
                     const double distance = outlines[j].distance(point, is_hole ? 1 : -1);
                     const float out = std::max(0.f, (is_hole ? 1.f : -1.f) * float(distance) - 0.5f * perimeter.flow_width);
                     if (out > peak + 0.02f) {

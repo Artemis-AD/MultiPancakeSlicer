@@ -548,6 +548,8 @@ set(libslic3r_sources
     PrintRegion.cpp
     RoundHoles.cpp
     RoundHoles.hpp
+    RepeatedLayers.cpp
+    RepeatedLayers.hpp
     SharedWalls.cpp
     SharedWalls.hpp
     SidewaysHoles.cpp
