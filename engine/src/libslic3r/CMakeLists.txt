@@ -618,7 +618,7 @@ if (SLIC3R_UNITY_BUILD)
         miniz_extension.cpp MultiPoint.cpp PerimeterGenerator.cpp PlaceholderParser.cpp Polygon.cpp
         Preset.cpp PresetBundle.cpp PrintConfig.cpp ShortestPath.cpp SLA/IndexedMesh.cpp
         TriangleMesh.cpp TriangleMeshSlicer.cpp TriangleSelector.cpp utils.cpp WaveOverhangs/WaveOverhangs.cpp
-        Fill/FillAdaptive.cpp Fill/FillBase.cpp Fill/FillRectilinear.cpp Fill/FillTpmsAdaptive.cpp
+        Fill/FillAdaptive.cpp Fill/FillBase.cpp Fill/FillRectilinear.cpp Fill/FillStaggered.cpp Fill/FillTpmsAdaptive.cpp
         Arrange.cpp ArrangeGrid.cpp Brim.cpp calib.cpp CutUtils.cpp Fill/Fill.cpp
         Format/3mf.cpp Format/AMF.cpp Format/bbs_3mf.cpp Format/DRC.cpp Format/OBJ.cpp Format/STEP.cpp Format/STL.cpp
         GCode.cpp GCode/AvoidCrossingPerimeters.cpp GCode/ClearanceRepair.cpp GCode/ClearanceVerifier.cpp
