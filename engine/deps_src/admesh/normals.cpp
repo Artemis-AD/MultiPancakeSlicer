@@ -25,12 +25,10 @@
 #include <string.h>
 #include <math.h>
 
-// Boost pool: Don't use mutexes to synchronize memory allocation.
-#define BOOST_POOL_NO_MT
-#include <boost/pool/object_pool.hpp>
-
 #include "stl.h"
 
+#include <cassert>
+#include <vector>
 #include <functional>
 #include <tbb/blocked_range.h>
 #include <tbb/parallel_reduce.h>
@@ -122,17 +120,9 @@ void stl_fix_normal_directions(stl_file *stl)
   	if (stl->stats.number_of_facets == 0)
   		return;
 
-	struct stl_normal {
-    	int         facet_num;
-    	stl_normal *next;
-  	};
-
-  	// Initialize linked list.
-  	boost::object_pool<stl_normal> pool;
-   	stl_normal *head = pool.construct();
-  	stl_normal *tail = pool.construct();
-	head->next = tail;
-	tail->next = tail;
+    std::vector<int> pending;
+    pending.reserve(stl->stats.number_of_facets / 8);
+    uint32_t next_part = 1;
 
 	// Initialize list that keeps track of already fixed facets.
 	std::vector<char> norm_sw(stl->stats.number_of_facets, 0);
@@ -172,57 +162,38 @@ void stl_fix_normal_directions(stl_file *stl)
             		reversed_ids.emplace_back(stl->neighbors_start[facet_num].neighbor[j]);
         		}
       		}
-      		// If this edge of the facet is connected:
-      		if (stl->neighbors_start[facet_num].neighbor[j] != -1) {
-        		// If we haven't fixed this facet yet, add it to the list:
-        		if (norm_sw[stl->neighbors_start[facet_num].neighbor[j]] != 1) {
-	          		// Add node to beginning of list.
-	          		stl_normal *newn = pool.construct();
-	          		newn->facet_num = stl->neighbors_start[facet_num].neighbor[j];
-	          		newn->next = head->next;
-	          		head->next = newn;
-	        	}
-	      	}
+            const int neighbor = stl->neighbors_start[facet_num].neighbor[j];
+            if (neighbor != -1 && !norm_sw[neighbor])
+                pending.push_back(neighbor);
 	    }
 
     	// an error occourred, quit the for loop and exit
     	if (force_exit)
     		break;
 
-    	// Get next facet to fix from top of list.
-    	if (head->next != tail) {
-      		facet_num = head->next->facet_num;
+        if (!pending.empty()) {
+            facet_num = pending.back();
+            pending.pop_back();
             assert(facet_num < stl->stats.number_of_facets);
-      		if (norm_sw[facet_num] != 1) { // If facet is in list multiple times
-        		norm_sw[facet_num] = 1; // Record this one as being fixed.
-        		++ checked;
-      		}
-      		stl_normal *temp = head->next;	// Delete this facet from the list.
-      		head->next = head->next->next;
-      		// pool.destroy(temp);
-    	} else { // If we ran out of facets to fix: All of the facets in this part have been fixed.
-      		++ stl->stats.number_of_parts;
-      		if (checked >= int(stl->stats.number_of_facets))
-        		// All of the facets have been checked.  Bail out.
-        		break;
-    		// There is another part here.  Find it and continue.
-    		for (uint32_t i = 0; i < stl->stats.number_of_facets; ++ i)
-      			if (norm_sw[i] == 0) {
-        			// This is the first facet of the next part.
-        			facet_num = i;
-        			if (check_normal_vector(stl, i, 0, stl->stats.normals_fixed)) {
-            			reverse_facet(stl, i);
-            			reversed_ids.emplace_back(i);
-        			}
-        			norm_sw[facet_num] = 1;
-        			++ checked;
-        			break;
-      			}
-    	}
-  	}
-
-	// pool.destroy(head);
-	// pool.destroy(tail);
+            if (!norm_sw[facet_num]) {
+                norm_sw[facet_num] = 1;
+                ++checked;
+            }
+        } else {
+            ++stl->stats.number_of_parts;
+            if (checked >= int(stl->stats.number_of_facets))
+                break;
+            while (norm_sw[next_part])
+                ++next_part;
+            facet_num = next_part++;
+            if (check_normal_vector(stl, facet_num, 0, stl->stats.normals_fixed)) {
+                reverse_facet(stl, facet_num);
+                reversed_ids.emplace_back(facet_num);
+            }
+            norm_sw[facet_num] = 1;
+            ++checked;
+        }
+    }
 }
 
 void stl_fix_normal_values(stl_file *stl)
