@@ -49,9 +49,7 @@ region LINES, MAXN/8+512, 1408
 .set CTX_BYTES, HERE
 .set RX, RECX-4*RECS
 .set XLEFT, 0
-.set XTOP, 8
 .set XRIGHT, 16
-.set XBOTTOM, 24
 .set XPATH, 32
 .set XCNT, 36
 .set XHEAD, 40
@@ -67,7 +65,6 @@ region LINES, MAXN/8+512, 1408
 .set H_STATUS, 28
 .set H_TREEPTR, 32
 .set H_NTREE, 40
-.set H_BUSY, 44
 .set H_LOADS, 48
 .set H_NLOADS, 56
 .set H_OPEN, 60
@@ -87,7 +84,6 @@ region LINES, MAXN/8+512, 1408
 .set H_STACKN, 116
 .set H_PTSEND, 468
 .set H_CLEAN, 472
-.set H_CONTRIB, 124
 .set H_BOTY, 128
 .set H_RSP, 136
 .set H_REQ, 144
@@ -107,7 +103,6 @@ region LINES, MAXN/8+512, 1408
 .set H_DXL, 320
 .set H_DXR, 328
 .set H_TYL, 336
-.set H_TYR, 344
 .set H_MOVED, 352
 .set H_GROUP, 360
 .set H_SHIFT, 368
@@ -163,7 +158,6 @@ region LINES, MAXN/8+512, 1408
 .set SR, 20
 .set SLTR, 24
 
-.set M_TYPE, 1
 .set M_LEFT, 2
 .set M_JL, 4
 .set M_JR, 8
@@ -3813,9 +3807,6 @@ fn intersect
     ret
 endfn intersect
 
-fn tops
-    xor edi, edi
-endfn tops
 fn tops_from
     push rbx
     push rax
@@ -5264,7 +5255,6 @@ fn sweep
     call lowest_top
 .Lsw_tops_from:
     call tops_from
-.Lsw_after_tops:
     cmp dword ptr [r15+H_STACKN], 0
     je 1f
     call horizontals

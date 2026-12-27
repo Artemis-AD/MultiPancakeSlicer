@@ -41,6 +41,11 @@ namespace Clipper2Lib {
     __atomic_store_n(BusyFlag(sweep), 0, __ATOMIC_RELEASE);
   }
 
+  struct SweepLease {
+    void* sweep = sweep_slots.Take();
+    ~SweepLease() { if (sweep) Give(sweep); }
+  };
+
   bool FlatSweepReady()
   {
     static const bool ready = [] {
@@ -116,7 +121,8 @@ namespace Clipper2Lib {
     bool reverse_solution, Paths64* solution, PolyTree64* solution_tree)
   {
     if (!FlatSweepReady()) return false;
-    void* sweep = sweep_slots.Take();
+    const SweepLease lease;
+    void* const sweep = lease.sweep;
     if (!sweep) return false;
     thread_local std::vector<AsmclipView> views;
     views.clear();
@@ -126,13 +132,12 @@ namespace Clipper2Lib {
     if (done && solution_tree) FlatSweepResult(sweep, *solution_tree);
     else if (done) FlatSweepResult(sweep, *solution, nullptr);
     if (views.capacity() > 4096) std::vector<AsmclipView>().swap(views);
-    Give(sweep);
     return done;
   }
 
   bool ClipperBase::SweepAdd(const PathView64* paths, size_t path_count, PathType polytype, bool is_open)
   {
-    if (sweep_off_) return false;
+    if (sweep_off_ || !sweep_allowed_) return false;
     if (!sweep_)
     {
       if (!FlatSweepReady() || !minima_list_.empty() || !(sweep_ = sweep_slots.Take()))
@@ -156,7 +161,7 @@ namespace Clipper2Lib {
 
   bool ClipperBase::SweepAdd(const Paths64& paths, PathType polytype, bool is_open)
   {
-    if (sweep_off_) return false;
+    if (sweep_off_ || !sweep_allowed_) return false;
     thread_local std::vector<PathView64> views;
     views.clear();
     for (const Path64& path : paths) views.push_back({ path.empty() ? nullptr : &path.data()->x, path.size() });
@@ -181,6 +186,13 @@ namespace Clipper2Lib {
       AddPaths64View(&view, 1, load.type == ASMCLIP_CLIP ? PathType::Clip : PathType::Subject, is_open);
     }
     Give(sweep);
+  }
+
+  bool ClipperBase::ExecuteOnLists()
+  {
+    sweep_done_ = false;
+    SweepToLists();
+    return ExecuteInternal(cliptype_, fillrule_, using_polytree_);
   }
 
   void ClipperBase::SweepRelease()
@@ -228,6 +240,7 @@ namespace Clipper2Lib {
   bool ClipperBase::SweepAdd(const Paths64&, PathType, bool) { return false; }
   bool ClipperBase::SweepExecute(ClipType, FillRule, bool) { return false; }
   void ClipperBase::SweepToLists() {}
+  bool ClipperBase::ExecuteOnLists() { return false; }
   void ClipperBase::SweepRelease() {}
 }
 #endif
