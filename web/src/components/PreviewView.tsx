@@ -28,6 +28,8 @@ import { preloadable } from '../preloadable';
 import { filamentTicks, moveAtLine, nextStop, previewStops, type StopKind } from '../preview/stops';
 import './preview.css';
 import { slotFilaments } from '../profiles/slots';
+import { PreflightPanel } from './PreflightPanel';
+import { readPreflight, type PreflightFinding } from '../preview/preflight';
 
 const SHOW_STATS = new URLSearchParams(location.search).has('stats');
 const ExplainLegend = preloadable(() => import('./PreviewExplain').then((m) => ({ default: m.ExplainLegend })));
@@ -453,6 +455,21 @@ export function PreviewView() {
   const ticks = useMemo(() => { const own = data?.layers.length ? eventTicks(events, data.layers) : []; return data ? [...own, ...filamentTicks(data, own)] : own; }, [events, data, data?.done, layerCount]);
   const record = ownStatus?.record;
   const comparing = !!compare && !!record && !job.stale;
+  const preflight = useMemo(() => readPreflight(record), [record]);
+  const [finding, setFinding] = useState<PreflightFinding | null>(null);
+  useEffect(() => setFinding(null), [preflight]);
+  useEffect(() => {
+    if (finding) sceneRef.current?.setMark([finding.x, finding.y, finding.z], finding.severity === 'error' ? '--danger' : '--status-warn');
+    else sceneRef.current?.setMark(null);
+  }, [finding, epoch]);
+  const showFinding = (next: PreflightFinding | null) => {
+    setFinding(next);
+    if (!next || !data?.layers.length) return;
+    const move = moveAtLine(data, next.line), layer = next.line ? layerOfMove(data, move) ?? 0 : 0;
+    scrubViewer(move, layer);
+    setLayers(([first]) => [Math.min(first, layer), layer]);
+    setMovePos(null);
+  };
   comparingRef.current = comparing;
   useEffect(() => {
     if (!data?.header || data.error) return;
@@ -553,6 +570,7 @@ export function PreviewView() {
           summary={before ? <Suspense fallback={null}><SliceDiffSummary record={record!} /></Suspense> : undefined}
           headAction={methods ? <Suspense fallback={null}><DoneMethods /></Suspense> : before && <Suspense fallback={null}><DoneComparing /></Suspense>}
           explain={explainKey}
+          preflight={preflight && data.done && !methods && !comparing && <PreflightPanel report={preflight} selected={finding} onSelect={showFinding} />}
         />
       )}
       {job.state === 'done' && !methods && !data?.header && !data?.error && (
