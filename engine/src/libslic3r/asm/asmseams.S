@@ -169,9 +169,8 @@ function pancake_seam_distance
     vmaxpd zmm7,zmm7,zmm9
     vmaxpd zmm6,zmm6,zmm5
     vmaxpd zmm7,zmm7,zmm5
-    vmulpd zmm6,zmm6,zmm6
-    vmulpd zmm7,zmm7,zmm7
-    vaddpd zmm17,zmm6,zmm7
+    vmulpd zmm17,zmm6,zmm6,{rd-sae}
+    vfmadd231pd zmm17,zmm7,zmm7,{rd-sae}
     vcmpltpd k1,zmm17,zmm2
     kmovw edx,k1
     test edx,edx
@@ -638,5 +637,152 @@ function pancake_seam_rays
     vzeroupper
     ret
 .size pancake_seam_rays,.-pancake_seam_rays
+
+.section .rodata
+.p2align 2
+.Lepsilon:
+    .float 0.0001
+.Lmax_float:
+    .long 0x7f7fffff
+
+.text
+.macro kd nearest
+    push rbx
+    push rbp
+    push r12
+    push r13
+    sub rsp,1024
+    vmovq xmm6,[r8]
+    vinsertps xmm6,xmm6,[r8+8],32
+    vbroadcastss xmm7,[rip+.Lepsilon]
+    mov r8d,7
+    kmovw k1,r8d
+    xor r10d,r10d
+    xor r11d,r11d
+    xor ebp,ebp
+.if \nearest
+    mov rax,-1
+    vbroadcastss xmm0,[rip+.Lmax_float]
+.else
+    xor eax,eax
+    vbroadcastss xmm0,xmm0
+.endif
+.p2align 4
+.Lkd_node\@:
+    cmp r10,rsi
+    jae .Lkd_pop\@
+    mov r8,[rdi+r10*8]
+    cmp r8,-1
+    je .Lkd_pop\@
+    mov rbx,r8
+    imul rbx,rcx
+    vmovups xmm1{k1}{z},[rdx+rbx]
+    vsubps xmm1,xmm6,xmm1
+    vmulps xmm2,xmm1,xmm1
+    vmovmskps r12d,xmm1
+    vmovshdup xmm3,xmm2
+    vaddss xmm3,xmm2,xmm3
+    vpermilps xmm4,xmm2,0xaa
+    vaddss xmm3,xmm3,xmm4
+.if \nearest
+    vucomiss xmm0,xmm3
+    cmovae rax,r8
+    vbroadcastss xmm3,xmm3
+    vminps xmm0,xmm0,xmm3
+.else
+    vucomiss xmm0,xmm3
+    jbe .Lkd_descend\@
+    cmp eax,64
+    jae .Lkd_full\@
+    mov [r9+rax*8],r8
+    inc eax
+.endif
+.Lkd_descend\@:
+    lea r10,[r10+r10+1]
+    cmp r10,rsi
+    jae .Lkd_pop\@
+    vaddps xmm5,xmm0,xmm7
+    vcmpltps k2,xmm2,xmm5
+    kmovw r13d,k2
+    mov ebx,ebp
+    inc ebp
+    xor r8d,r8d
+    cmp ebp,3
+    cmove ebp,r8d
+    bt r13d,ebx
+    jnc .Lkd_one\@
+    lea r8,[r10+1]
+    mov [rsp+r11*8],r8
+    mov [rsp+r11*8+512],ebp
+    inc r11d
+    jmp .Lkd_node\@
+.Lkd_one\@:
+    bt r12d,ebx
+    cmc
+    adc r10,0
+    jmp .Lkd_node\@
+.Lkd_pop\@:
+    test r11d,r11d
+    jz .Lkd_finish\@
+    dec r11d
+    mov r10,[rsp+r11*8]
+    mov ebp,[rsp+r11*8+512]
+    jmp .Lkd_node\@
+.if !\nearest
+.Lkd_full\@:
+    mov eax,-1
+.endif
+.Lkd_finish\@:
+    add rsp,1024
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+.endm
+
+function pancake_seam_closest
+    kd 1
+.size pancake_seam_closest,.-pancake_seam_closest
+
+function pancake_seam_nearby
+    kd 0
+.size pancake_seam_nearby,.-pancake_seam_nearby
+
+function pancake_seam_weights
+    vbroadcastss zmm0,xmm0
+    vbroadcastss zmm1,[rdi]
+    vbroadcastss zmm2,[rdi+4]
+    vbroadcastss zmm3,[rdi+8]
+    vmulps zmm4,zmm0,zmm0
+    vsubps zmm1,zmm1,[rsi]
+    vsubps zmm2,zmm2,[rsi+64]
+    vsubps zmm3,zmm3,[rsi+128]
+    vmulps zmm5,zmm1,zmm1
+    vmulps zmm6,zmm2,zmm2
+    vmulps zmm7,zmm3,zmm3
+    vaddps zmm8,zmm5,zmm6
+    vaddps zmm8,zmm8,zmm7
+    vcmpltps k1,zmm8,zmm4
+    kmovw eax,k1
+    test eax,eax
+    jz .Lweighted
+    vaddps zmm6,zmm6,zmm7
+    vaddps zmm5,zmm5,zmm6
+    vsqrtps zmm5,zmm5
+    vmulps zmm1{k1}{z},zmm1,[rsi+192]
+    vmulps zmm2,zmm2,[rsi+256]
+    vmulps zmm3,zmm3,[rsi+320]
+    vaddps zmm2,zmm2,zmm3
+    vaddps zmm1,zmm1,zmm2
+    vpandd zmm1,zmm1,[rip+.Labs]{1to16}
+    vsubps zmm1,zmm0,zmm1
+    vsubps zmm5,zmm0,zmm5
+    vaddps zmm1,zmm1,zmm5
+    vmovups [rdx],zmm1
+.Lweighted:
+    vzeroupper
+    ret
+.size pancake_seam_weights,.-pancake_seam_weights
 
 .section .note.GNU-stack,"",@progbits
