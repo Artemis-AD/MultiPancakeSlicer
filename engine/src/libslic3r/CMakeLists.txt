@@ -591,6 +591,11 @@ if (APPLE)
     list(APPEND core_sources MacUtils.mm)
 endif ()
 
+if (PANCAKE_X86_ASM)
+    list(APPEND core_sources asm/DouglasPeucker.S asm/PointInPolygon.S)
+    set_property(SOURCE MultiPoint.cpp Polygon.cpp APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
+endif ()
+
 add_library(libslic3r_deps INTERFACE)
 add_library(libslic3r_core STATIC ${core_sources} "${CMAKE_CURRENT_BINARY_DIR}/libslic3r_version.h")
 add_library(libslic3r_fill STATIC ${fill_sources})

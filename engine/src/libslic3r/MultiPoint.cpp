@@ -14,6 +14,10 @@
 #include <algorithm>
 #include <array>
 
+#ifdef PANCAKE_X86_ASM
+#include "asm/Dispatch.hpp"
+#endif
+
 namespace Slic3r {
 
 void MultiPoint::scale(double factor)
@@ -175,6 +179,16 @@ bool MultiPoint::intersections(const Line &line, Points *intersections) const
 
 namespace {
 
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+struct FarthestPoint {
+    double distance_sq;
+    size_t index;
+};
+static_assert(sizeof(Point) == 16 && sizeof(coord_t) == 8);
+extern "C" FarthestPoint pancake_furthest(const Point *, size_t, size_t);
+const bool use_furthest = avx512_enabled("PANCAKE_DISABLE_DP_ASM");
+#endif
+
 template<int Dim>
 class PolylineBlocks
 {
@@ -216,6 +230,14 @@ public:
     template<class PointsType>
     std::pair<double, size_t> furthest(const PointsType &pts, const size_t anchor_idx, const size_t floater_idx) const
     {
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+        if constexpr (Dim == 2) {
+            if (use_furthest && floater_idx - anchor_idx >= 6 && floater_idx - anchor_idx <= 256) {
+                const auto hit = pancake_furthest(pts.data(), anchor_idx, floater_idx);
+                return {hit.distance_sq, hit.index};
+            }
+        }
+#endif
         const auto  &a  = pts[anchor_idx];
         const auto  &b  = pts[floater_idx];
         const Vecd   v  = (b - a).template cast<double>();
