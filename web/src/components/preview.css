@@ -42,7 +42,7 @@
 :where(.orca-parity) .lg-swatch.blank { box-shadow: none; }
 :where(.orca-parity) .lg-row { display: flex; align-items: center; min-height: 20px; }
 
-:where(.orca-parity) .flight { display: grid; gap: var(--s-3); padding-bottom: var(--s-3); margin-bottom: var(--s-2); border-bottom: 1px solid var(--line); }
+:where(.orca-parity) .flight { display: grid; gap: var(--s-3); margin-bottom: var(--s-3); }
 :where(.orca-parity) .flight-head { display: flex; align-items: center; justify-content: space-between; min-height: 22px; }
 :where(.orca-parity) .flight-head > :first-child { font-weight: 600; color: var(--ink-2); }
 :where(.orca-parity) .flight-clean { color: var(--success); }
