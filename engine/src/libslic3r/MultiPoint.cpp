@@ -185,8 +185,11 @@ struct FarthestPoint {
     size_t index;
 };
 static_assert(sizeof(Point) == 16 && sizeof(coord_t) == 8);
+static_assert(sizeof(Point3) == 24);
 extern "C" FarthestPoint pancake_furthest(const Point *, size_t, size_t);
+extern "C" FarthestPoint pancake_furthest3(const Point3 *, size_t, size_t);
 const bool use_furthest = avx512_enabled("PANCAKE_DISABLE_DP_ASM");
+constexpr size_t max_furthest_span = 512;
 #endif
 
 template<int Dim>
@@ -212,6 +215,10 @@ public:
     {
         if (pts.size() < 4 * block_size)
             return;
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+        if (use_furthest && pts.size() <= max_furthest_span + 1)
+            return;
+#endif
         for (int axis = 0; axis < Dim; ++ axis) {
             m_coords[axis].resize(pts.size() - pts.size() % block_size);
             for (size_t i = 0; i < m_coords[axis].size(); ++ i)
@@ -231,11 +238,13 @@ public:
     std::pair<double, size_t> furthest(const PointsType &pts, const size_t anchor_idx, const size_t floater_idx) const
     {
 #if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
-        if constexpr (Dim == 2) {
-            if (use_furthest && floater_idx - anchor_idx >= 6 && floater_idx - anchor_idx <= 256) {
-                const auto hit = pancake_furthest(pts.data(), anchor_idx, floater_idx);
-                return {hit.distance_sq, hit.index};
-            }
+        if (use_furthest && floater_idx - anchor_idx >= 6 && floater_idx - anchor_idx <= max_furthest_span) {
+            FarthestPoint hit;
+            if constexpr (Dim == 2)
+                hit = pancake_furthest(pts.data(), anchor_idx, floater_idx);
+            else
+                hit = pancake_furthest3(pts.data(), anchor_idx, floater_idx);
+            return { hit.distance_sq, hit.index };
         }
 #endif
         const auto  &a  = pts[anchor_idx];
