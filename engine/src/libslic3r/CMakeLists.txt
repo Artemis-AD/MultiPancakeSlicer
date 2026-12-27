@@ -591,6 +591,14 @@ if (APPLE)
     list(APPEND core_sources MacUtils.mm)
 endif ()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
+   AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    enable_language(ASM)
+    list(APPEND core_sources Fill/asmfill.S)
+    set_property(SOURCE Fill/FillGyroid.cpp Fill/FillRectilinear.cpp ShortestPath.cpp
+        APPEND PROPERTY COMPILE_DEFINITIONS SLIC3R_ASMFILL)
+endif()
+
 add_library(libslic3r_deps INTERFACE)
 add_library(libslic3r_core STATIC ${core_sources} "${CMAKE_CURRENT_BINARY_DIR}/libslic3r_version.h")
 add_library(libslic3r_fill STATIC ${fill_sources})

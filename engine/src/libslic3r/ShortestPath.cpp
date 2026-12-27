@@ -22,6 +22,7 @@
 #endif
 
 #include "ShortestPath.hpp"
+#include "Fill/AsmFill.hpp"
 #include "ExtrusionEntityCollection.hpp"
 #include "KDTreeIndirect.hpp"
 #include "MutablePriorityQueue.hpp"
@@ -107,6 +108,25 @@ size_t closest_end_point(const KDTreeType &kdtree, const Vec2d &point, FilterFn 
 {
 	const size_t idx = UniqueClosestPoint<KDTreeType, FilterFn>(kdtree, point, filter).find();
 	return idx == KDTreeType::npos ? find_closest_point(kdtree, point, filter) : idx;
+}
+
+template<class EndPoint>
+static std::vector<size_t> initial_neighbors(const std::vector<EndPoint> &points, size_t excluded)
+{
+#ifdef SLIC3R_ASMFILL
+    if (points.size() >= 16 && points.size() <= 256 && AsmFill::available()) {
+        const size_t padded = (points.size() + 7) & ~size_t(7);
+        std::vector<double> coords(2 * padded);
+        for (size_t i = 0; i < points.size(); ++i) {
+            coords[i] = points[i].pos.x();
+            coords[padded + i] = points[i].pos.y();
+        }
+        std::vector<size_t> nearest(padded);
+        AsmFill::asmfill_nearest(coords.data(), coords.data() + padded, nearest.data(), points.size(), excluded);
+        return nearest;
+    }
+#endif
+    return {};
 }
 
 template<typename EndPointType, typename KDTreeType, typename CouldReverseFunc>
@@ -241,13 +261,16 @@ std::vector<std::pair<size_t, bool>> chain_segments_greedy_constrained_reversals
 		}
 		EndPoint *initial_point = first_point;
 		EndPoint *last_point = nullptr;
+		const auto nearest = initial_neighbors(end_points, first_point_idx);
 
 		for (EndPoint &end_point : end_points) {
 	    	assert(end_point.edge_out == nullptr);
 	    	if (&end_point != first_point) {
 		    	size_t this_idx = &end_point - &end_points.front();
-				size_t next_idx = closest_end_point(kdtree, end_point.pos, 
-					[this_idx, first_point_idx](size_t idx){ return idx != first_point_idx && (idx ^ this_idx) > 1; });
+				size_t next_idx = nearest.empty() ? size_t(-1) : nearest[this_idx];
+                if (next_idx == size_t(-1))
+                    next_idx = closest_end_point(kdtree, end_point.pos,
+                        [this_idx, first_point_idx](size_t idx){ return idx != first_point_idx && (idx ^ this_idx) > 1; });
 				assert(next_idx < end_points.size());
 				EndPoint &end_point2 = end_points[next_idx];
 				end_point.edge_out = &end_point2;
@@ -649,13 +672,16 @@ std::vector<std::pair<size_t, bool>> chain_segments_greedy_constrained_reversals
 		}
 		EndPoint *initial_point = first_point;
 		EndPoint *last_point = nullptr;
+		const auto nearest = initial_neighbors(end_points, first_point_idx);
 
 		for (EndPoint &end_point : end_points) {
 	    	assert(end_point.edge_candidate == nullptr);
 	    	if (&end_point != first_point) {
 		    	size_t this_idx = end_point.index(end_points);
-				size_t next_idx = closest_end_point(kdtree, end_point.pos, 
-					[this_idx, first_point_idx](size_t idx){ return idx != first_point_idx && (idx ^ this_idx) > 1; });
+				size_t next_idx = nearest.empty() ? size_t(-1) : nearest[this_idx];
+                if (next_idx == size_t(-1))
+                    next_idx = closest_end_point(kdtree, end_point.pos,
+                        [this_idx, first_point_idx](size_t idx){ return idx != first_point_idx && (idx ^ this_idx) > 1; });
 				assert(next_idx < end_points.size());
 				EndPoint &end_point2 = end_points[next_idx];
 				end_point.edge_candidate = &end_point2;

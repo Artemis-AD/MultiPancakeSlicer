@@ -38,6 +38,7 @@
 #include "libslic3r/DynamicPrintConfig.hpp"
 #include "libslic3r/Flow.hpp"
 #include "FillRectilinear.hpp"
+#include "AsmFill.hpp"
 
 #ifdef SLIC3R_DEBUG
     #undef NDEBUG
@@ -624,7 +625,28 @@ static std::vector<SegmentedIntersectionLine> slice_region_by_vertical_lines(con
                 continue;
             assert(il >= 0 && size_t(il) < segs.size());
             assert(ir >= 0 && size_t(ir) < segs.size());
-            for (int i = il; i <= ir; ++ i) {
+            int i = il;
+#ifdef SLIC3R_ASMFILL
+            if (ir - il >= 7 && segs[il].pos > l && AsmFill::available()) {
+                const Point &left = p1.x() < p2.x() ? p1 : p2;
+                const Point &right = p1.x() < p2.x() ? p2 : p1;
+                const int64_t dy = right.y() - left.y();
+                const int64_t step = line_spacing * dy;
+                SegmentIntersection is;
+                is.iContour = iContour;
+                is.iSegment = iSegment;
+                is.pos_q = r - l;
+                for (; i + 7 <= ir && segs[i + 7].pos < r; i += 8) {
+                    int64_t numerators[8];
+                    AsmFill::asmfill_hatch(left.y() * is.pos_q + (segs[i].pos - l) * dy, step, numerators);
+                    for (int j = 0; j < 8; ++j) {
+                        is.pos_p = numerators[j];
+                        segs[i + j].intersections.push_back(is);
+                    }
+                }
+            }
+#endif
+            for (; i <= ir; ++ i) {
                 coord_t this_x = segs[i].pos;
 				assert(this_x == i * line_spacing + x0);
                 SegmentIntersection is;
