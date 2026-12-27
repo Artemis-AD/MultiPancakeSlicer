@@ -55,6 +55,7 @@ public:
 
     int serve(const char *program);
 
+    static bool extruders_exist(const DynamicPrintConfig &config);
     static bool serves(const Args &args)
     {
         const std::string extension = boost::algorithm::to_lower_copy(fs::path(args.model).extension().string());
@@ -198,6 +199,17 @@ Model LiveSession::load(const Args &args, PlateLayout &layout, const DynamicPrin
     return model;
 }
 
+bool LiveSession::extruders_exist(const DynamicPrintConfig &config)
+{
+    const int  count  = int(config.option<ConfigOptionFloats>("nozzle_diameter")->values.size());
+    const auto exists = [count](int extruder) { return extruder >= 1 && extruder <= count; };
+    const auto *master = config.option<ConfigOptionInt>("master_extruder_id");
+    const auto *mode   = config.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode");
+    const auto *map    = config.option<ConfigOptionInts>("filament_map");
+    return (master == nullptr || exists(master->value)) &&
+           (mode == nullptr || is_auto_filament_map_mode(mode->value) || map == nullptr || std::all_of(map->values.begin(), map->values.end(), exists));
+}
+
 bool LiveSession::flat(const Model &model, const DynamicPrintConfig &config)
 {
     const auto plain = [](const auto &values) {
@@ -209,7 +221,14 @@ bool LiveSession::flat(const Model &model, const DynamicPrintConfig &config)
         const auto *option = config.option<ConfigOptionBool>(key);
         return option == nullptr || !option->value;
     };
-    return plain(config) && off("belt_printer") && off("enable_pre_heating") && off("spiral_mode") && off("fewer_filament_changes") &&
+    const auto unscaled = [&config](const char *key) {
+        const auto *option = config.option<ConfigOptionPercents>(key);
+        return option == nullptr || std::all_of(option->values.begin(), option->values.end(), [](double value) { return value == 100.; });
+    };
+    const auto *map_mode = config.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode");
+    return plain(config) && unscaled("filament_shrink") && unscaled("filament_shrinkage_compensation_z") &&
+           (map_mode == nullptr || is_auto_filament_map_mode(map_mode->value)) && off("belt_printer") &&
+           off("enable_pre_heating") && off("spiral_mode") && off("fewer_filament_changes") &&
            config.option<ConfigOptionEnum<RotaryLayout>>("nonplanar_kinematics")->value == RotaryLayout::None &&
            std::all_of(model.objects.begin(), model.objects.end(), [&plain](const ModelObject *object) {
                return plain(object->config.get()) && std::all_of(object->volumes.begin(), object->volumes.end(), [&plain](const ModelVolume *volume) {

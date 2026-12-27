@@ -4136,6 +4136,8 @@ int run_tool(int argc, char **argv, LiveSession *live)
 
         std::mutex progress_mutex;
         int last_percent = 0, export_percent = 0;
+        if (live != nullptr && !LiveSession::extruders_exist(config))
+            return LiveNotServed;
         Print &print = live != nullptr ? live->print(model, config) : *new Print;
         const LiveSession::Active active(live, live != nullptr ? &print : nullptr);
         if (live == nullptr && !args.verify && !args.floating && !calib_plate)
