@@ -1,3 +1,4 @@
+#if defined(__linux__) && defined(__x86_64__) && defined(__GNUC__)
 .intel_syntax noprefix
 .section .rodata
 .balign 64
@@ -125,3 +126,4 @@ pancake_furthest:
     jmp .calc
 .size pancake_furthest,.-pancake_furthest
 .section .note.GNU-stack,"",@progbits
+#endif

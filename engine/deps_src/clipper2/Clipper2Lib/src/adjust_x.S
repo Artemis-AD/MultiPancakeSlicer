@@ -1,3 +1,4 @@
+#if defined(__linux__) && defined(__x86_64__) && defined(__GNUC__)
 .intel_syntax noprefix
 .text
 .globl pancake_adjust_x
@@ -46,3 +47,4 @@ pancake_adjust_x:
     ret
 .size pancake_adjust_x,.-pancake_adjust_x
 .section .note.GNU-stack,"",@progbits
+#endif

@@ -1,3 +1,4 @@
+#if defined(__linux__) && defined(__x86_64__) && defined(__GNUC__)
 .intel_syntax noprefix
 .section .rodata
 .balign 64
@@ -106,3 +107,4 @@ pancake_emit_xye:
     ret
 .size pancake_emit_xye,.-pancake_emit_xye
 .section .note.GNU-stack,"",@progbits
+#endif

@@ -1,3 +1,4 @@
+#if defined(__linux__) && defined(__x86_64__) && defined(__GNUC__)
 .intel_syntax noprefix
 .section .rodata
 .Lone:
@@ -116,3 +117,4 @@ pancake_thread_distance:
     jmp .Lreturn
 .size pancake_thread_distance,.-pancake_thread_distance
 .section .note.GNU-stack,"",@progbits
+#endif

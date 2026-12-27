@@ -1,3 +1,4 @@
+#if defined(__linux__) && defined(__x86_64__) && defined(__GNUC__)
 .intel_syntax noprefix
 .section .rodata
 .balign 64
@@ -108,3 +109,4 @@ pancake_contains:
     jmp .smask
 .size pancake_contains,.-pancake_contains
 .section .note.GNU-stack,"",@progbits
+#endif
