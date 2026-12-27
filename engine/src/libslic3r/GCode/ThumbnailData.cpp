@@ -10,6 +10,7 @@
 #include <admesh/stl.h>
 #include <tbb/blocked_range.h>
 #include <tbb/parallel_for.h>
+#include <tbb/parallel_reduce.h>
 #include "libslic3r/Point.hpp"
 #include "libslic3r/BoundingBox.hpp"
 
@@ -55,15 +56,15 @@ ThumbnailData render_thumbnail(const indexed_triangle_set &mesh, unsigned width,
     const Vec3d  up     = toward.cross(right);
     const Vec3d  light = Vec3d(-0.3, -0.5, 1.).normalized();
     std::vector<Vec3d> p(mesh.vertices.size());
-    tbb::parallel_for(tbb::blocked_range<size_t>(0, p.size(), 16384), [&](const tbb::blocked_range<size_t> &range) {
-        for (size_t i = range.begin(); i < range.end(); ++i) {
-            const Vec3d v = mesh.vertices[i].cast<double>();
-            p[i]          = Vec3d(v.dot(right), v.dot(up), v.dot(toward));
-        }
-    });
-    BoundingBoxf box;
-    for (const Vec3d &q : p)
-        box.merge(Vec2d(q.x(), q.y()));
+    const BoundingBoxf box = tbb::parallel_reduce(tbb::blocked_range<size_t>(0, p.size(), 16384), BoundingBoxf{},
+        [&](const tbb::blocked_range<size_t> &range, BoundingBoxf bounds) {
+            for (size_t i = range.begin(); i < range.end(); ++i) {
+                const Vec3d v = mesh.vertices[i].cast<double>();
+                p[i] = Vec3d(v.dot(right), v.dot(up), v.dot(toward));
+                bounds.merge(Vec2d(p[i].x(), p[i].y()));
+            }
+            return bounds;
+        }, [](BoundingBoxf a, const BoundingBoxf &b) { a.merge(b); return a; });
     if (! box.defined)
         return thumb;
     const double scale = 0.9 * std::min(width / std::max(box.size().x(), 1e-3), height / std::max(box.size().y(), 1e-3));
@@ -93,8 +94,7 @@ ThumbnailData render_thumbnail(const indexed_triangle_set &mesh, unsigned width,
             const double area = (b.x() - a.x()) * (d.y() - a.y()) - (d.x() - a.x()) * (b.y() - a.y());
             if (std::abs(area) < 1e-12)
                 continue;
-            const Vec3d  n     = (mesh.vertices[f[1]] - mesh.vertices[f[0]]).cast<double>().cross((mesh.vertices[f[2]] - mesh.vertices[f[0]]).cast<double>()).normalized();
-            const double shade = 0.35 + 0.65 * std::abs(n.dot(light));
+            double shade = 0.;
             const int    x0 = std::max(0, int(std::floor(std::min({ a.x(), b.x(), d.x() })))), x1 = std::min(int(width) - 1, int(std::ceil(std::max({ a.x(), b.x(), d.x() }))));
             for (int y = y0; y <= y1; ++y)
                 for (int x = x0; x <= x1; ++x) {
@@ -108,6 +108,10 @@ ThumbnailData render_thumbnail(const indexed_triangle_set &mesh, unsigned width,
                     double      &zb = depth[size_t(y) * width + x];
                     if (z <= zb)
                         continue;
+                    if (shade == 0.) {
+                        const Vec3d n = (mesh.vertices[f[1]] - mesh.vertices[f[0]]).cast<double>().cross((mesh.vertices[f[2]] - mesh.vertices[f[0]]).cast<double>()).normalized();
+                        shade = 0.35 + 0.65 * std::abs(n.dot(light));
+                    }
                     zb                = z;
                     unsigned char *px4 = &thumb.pixels[4 * (size_t(y) * width + x)];
                     for (size_t c = 0; c < 3; ++c)

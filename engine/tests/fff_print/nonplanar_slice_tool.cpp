@@ -1083,6 +1083,8 @@ indexed_triangle_set plate_mesh(const Model &model)
         parts[i] = instances[i]->get_object()->raw_indexed_triangle_set();
         its_transform(parts[i], instances[i]->get_matrix(), true);
     });
+    if (parts.size() == 1)
+        return std::move(parts.front());
     indexed_triangle_set out;
     for (const indexed_triangle_set &part : parts)
         its_merge(out, part);
