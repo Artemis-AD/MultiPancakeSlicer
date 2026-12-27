@@ -81,10 +81,25 @@ struct LayerWalls
 private:
     struct Grid
     {
+        std::vector<uint64_t> used;
+        std::vector<uint32_t> before;
         std::vector<uint32_t> starts;
         std::vector<uint32_t> cells;
         std::vector<Vec2f>    points;
         std::vector<int32_t>  walls;
+
+        static uint32_t count_bits(uint64_t bits)
+        {
+            bits -= bits >> 1 & 0x5555555555555555ull;
+            bits = (bits & 0x3333333333333333ull) + (bits >> 2 & 0x3333333333333333ull);
+            return uint32_t(((bits + (bits >> 4)) & 0x0F0F0F0F0F0F0F0Full) * 0x0101010101010101ull >> 56);
+        }
+        uint32_t rank(size_t cell) const { return before[cell >> 6] + count_bits(used[cell >> 6] & ((uint64_t(1) << (cell & 63)) - 1)); }
+        uint32_t three(size_t cell) const
+        {
+            const size_t word = cell >> 6, shift = cell & 63;
+            return uint32_t(used[word] >> shift | (shift > 61 ? used[word + 1] << (64 - shift) : 0)) & 7;
+        }
     };
 
     static constexpr float reach = 0.6f;
@@ -106,19 +121,28 @@ private:
             return this->touching_sparse(other);
         const int    first_x = cell(low.x()) - 2, first_y = cell(low.y()) - 2;
         const size_t columns = size_t(cell(high.x()) + 3 - first_x), rows = size_t(cell(high.y()) + 3 - first_y);
-        if (columns * rows > 65536 + 16 * count)
+        if (columns * rows > (size_t(1) << 22) + 64 * count)
             return this->touching_sparse(other);
 
         thread_local Grid grid;
-        grid.starts.assign(columns * rows + 1, 0);
+        grid.used.assign((columns * rows >> 6) + 2, 0);
+        grid.before.resize(grid.used.size());
         grid.cells.resize(count);
         grid.points.resize(count);
         grid.walls.resize(count);
         for (size_t p = 0; p < count; ++p) {
             grid.cells[p] = uint32_t(size_t(cell(other.points[p].x()) - first_x) * rows + size_t(cell(other.points[p].y()) - first_y));
-            ++grid.starts[grid.cells[p]];
+            grid.used[grid.cells[p] >> 6] |= uint64_t(1) << (grid.cells[p] & 63);
         }
         uint32_t total = 0;
+        for (size_t word = 0; word < grid.used.size(); ++word) {
+            grid.before[word] = total;
+            total += Grid::count_bits(grid.used[word]);
+        }
+        grid.starts.assign(total + 1, 0);
+        for (uint32_t &cell : grid.cells)
+            ++grid.starts[cell = grid.rank(cell)];
+        total = 0;
         for (uint32_t &start : grid.starts)
             start = total += start;
         for (size_t wall = 0; wall < other.starts.size(); ++wall)
@@ -138,8 +162,12 @@ private:
                 continue;
             float nearest = reach * reach;
             for (int column = x - 1; column <= x + 1; ++column) {
-                const uint32_t *start = grid.starts.data() + size_t(column) * rows + size_t(y - 1);
-                for (uint32_t q = start[0]; q < start[3]; ++q)
+                const size_t   below = size_t(column) * rows + size_t(y - 1);
+                const uint32_t used  = grid.three(below);
+                if (used == 0)
+                    continue;
+                const uint32_t *start = grid.starts.data() + grid.rank(below);
+                for (uint32_t q = start[0], end = start[(used & 1) + (used >> 1 & 1) + (used >> 2)]; q < end; ++q)
                     if (const float d = (grid.points[q] - point).squaredNorm(); d < nearest) {
                         nearest = d;
                         out[p]  = grid.walls[q];
