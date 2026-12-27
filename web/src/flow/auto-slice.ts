@@ -49,7 +49,7 @@ export const autoSlice = createMachine<AutoState, AutoEvent, AutoContext>({
   id: 'auto-slice', initial: 'idle', context: { run: null, refused: null },
   states: {
     idle: { on: { EDIT: 'waiting', REFUSE: refuse } },
-    waiting: { after: { ms: () => following() ? LIVE_MS : IDLE_MS, target: 'slicing' }, on: { EDIT: 'waiting', STOP: 'idle', NOW: 'slicing', REFUSE: refuse } },
+    waiting: { after: { ms: () => following() ? LIVE_MS : IDLE_MS, target: 'slicing' }, on: { EDIT: 'waiting', STOP: { target: 'idle', action: () => clearLiveFrame() }, NOW: 'slicing', REFUSE: refuse } },
     slicing: { entry: () => ({ run: begin() }), on: { ...live,
       READY: { target: 'ready', guard: mine },
       FAIL: { target: 'idle', guard: mine, action: fail } } },
