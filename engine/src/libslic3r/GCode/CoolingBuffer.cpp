@@ -56,6 +56,7 @@ void CoolingBuffer::reset(const Vec3d &position)
     m_fans          = { -1, -1, -1 };
     m_next_pos      = m_current_pos;
     m_next_extruder = m_current_extruder;
+    m_linked.reset();
     m_fan_layer_time = std::numeric_limits<float>::infinity();
     m_min_layer_time = 0.f;
 }
@@ -560,9 +561,11 @@ void CoolingBuffer::chain(Job &job)
     }
     job.flush |= job.last_layer && !job.gcode.empty();
     if (!job.flush) {
-        const bool last_layer = job.last_layer;
-        m_pending      = std::exchange(job, Job());
-        job.last_layer = last_layer;
+        const bool last_layer = job.last_layer, drain = job.drain;
+        m_pending       = std::exchange(job, Job());
+        m_pending.drain = false;
+        job.last_layer  = last_layer;
+        job.drain       = drain;
     }
 }
 
@@ -641,6 +644,7 @@ void CoolingBuffer::read_lines(Job &job) const
     job.end_position       = job.position;
     job.reads_old_center   = false;
     job.lines              = std::make_shared<Lines>();
+    job.lines_below.reset();
     job.lines->by_extruder = this->parse_layer_gcode(job, *scratch);
     std::vector<PerExtruderAdjustments> &adjustments = job.lines->by_extruder;
     const LayerSpan span = m_config.layer_time_by_height.value && job.layer_id > 0 ? layer_span(job.gcode) : LayerSpan();
@@ -669,9 +673,25 @@ void CoolingBuffer::read(Job &job) const
         this->read_lines(job);
 }
 
+void CoolingBuffer::link(Job &job)
+{
+    if (m_wall_speed_ratio > 1.f && job.lines)
+        job.lines_below = std::exchange(m_linked, job.lines);
+}
+
+void CoolingBuffer::touch(Job &job) const
+{
+    if (job.lines_below && job.lines_below->by_extruder.size() == job.lines->by_extruder.size())
+        for (size_t i = 0; i < job.lines->by_extruder.size(); ++i)
+            LayerWalls::stack(job.lines_below->by_extruder[i].walls, job.lines->by_extruder[i].walls);
+    else
+        job.lines_below.reset();
+}
+
 void CoolingBuffer::connect_walls()
 {
     Job                                 &layer       = m_waiting.back();
+    const bool                           stacked     = m_waiting.size() > 1 && layer.lines_below && layer.lines_below == m_waiting[m_waiting.size() - 2].lines;
     std::vector<PerExtruderAdjustments> &adjustments = layer.lines->by_extruder;
     for (size_t i = 0; i < adjustments.size(); ++i) {
         LayerWalls &walls        = adjustments[i].walls;
@@ -684,7 +704,9 @@ void CoolingBuffer::connect_walls()
         if (m_waiting.size() < 2)
             continue;
         LayerWalls &previous = m_waiting[m_waiting.size() - 2].lines->by_extruder[i].walls;
-        LayerWalls::stack(previous, walls);
+        if (!stacked)
+            LayerWalls::stack(previous, walls);
+        previous.release_points();
         walls.follow(walls.below, previous, m_wall_speed_ratio);
         for (size_t k = m_waiting.size() - 1; k > 0; --k) {
             LayerWalls &lower = m_waiting[k - 1].lines->by_extruder[i].walls;
@@ -692,6 +714,7 @@ void CoolingBuffer::connect_walls()
                 break;
         }
     }
+    layer.lines_below.reset();
     if (m_waiting.size() > 1) {
         layer.continues_below                           = mostly_continue(adjustments, &LayerWalls::below);
         m_waiting[m_waiting.size() - 2].continues_above = mostly_continue(m_waiting[m_waiting.size() - 2].lines->by_extruder, &LayerWalls::above);
@@ -736,9 +759,10 @@ CoolingBuffer::Job CoolingBuffer::release_layer()
     return layer;
 }
 
-std::vector<CoolingBuffer::Job> CoolingBuffer::smooth(Job job)
+std::vector<CoolingBuffer::Job> CoolingBuffer::smooth(Job job, bool drains)
 {
-    const bool last_layer = job.last_layer;
+    const bool   last_layer = job.last_layer;
+    const size_t kept       = job.drain && !m_waiting.empty() ? m_waiting.size() - 1 : last_layer && !drains ? 0 : m_lookahead;
     if (job.flush) {
         const bool relative_e  = m_config.use_relative_e_distances.value;
         bool       as_expected = job.lines != nullptr && job.extruder == m_current_extruder;
@@ -760,7 +784,7 @@ std::vector<CoolingBuffer::Job> CoolingBuffer::smooth(Job job)
             this->connect_walls();
     }
     std::vector<Job> released;
-    while (m_waiting.size() > (last_layer ? 0 : m_lookahead))
+    while (m_waiting.size() > kept)
         released.emplace_back(this->release_layer());
     return released;
 }

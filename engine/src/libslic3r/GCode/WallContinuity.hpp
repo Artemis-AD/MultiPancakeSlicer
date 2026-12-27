@@ -46,9 +46,14 @@ struct LayerWalls
 
     static void stack(LayerWalls &lower, LayerWalls &upper)
     {
-        lower.connect(upper);
-        lower.points.clear();
-        lower.points.shrink_to_fit();
+        lower.above = lower.touching(upper);
+        upper.below = upper.touching(lower);
+    }
+
+    void release_points()
+    {
+        points.clear();
+        points.shrink_to_fit();
     }
 
     bool follow(const std::vector<int32_t> &touching, const LayerWalls &other, float ratio)
@@ -74,64 +79,147 @@ struct LayerWalls
     }
 
 private:
-    void connect(LayerWalls &upper)
+    struct Grid
     {
-        static constexpr float reach = 0.6f;
-        above.assign(points.size(), -1);
-        upper.below.assign(upper.points.size(), -1);
-        if (points.empty() || upper.points.empty())
-            return;
+        std::vector<uint64_t> used;
+        std::vector<uint32_t> before;
+        std::vector<uint32_t> starts;
+        std::vector<uint32_t> cells;
+        std::vector<Vec2f>    points;
+        std::vector<int32_t>  walls;
+
+        static uint32_t count_bits(uint64_t bits)
+        {
+            bits -= bits >> 1 & 0x5555555555555555ull;
+            bits = (bits & 0x3333333333333333ull) + (bits >> 2 & 0x3333333333333333ull);
+            return uint32_t(((bits + (bits >> 4)) & 0x0F0F0F0F0F0F0F0Full) * 0x0101010101010101ull >> 56);
+        }
+        uint32_t rank(size_t cell) const { return before[cell >> 6] + count_bits(used[cell >> 6] & ((uint64_t(1) << (cell & 63)) - 1)); }
+        uint32_t three(size_t cell) const
+        {
+            const size_t word = cell >> 6, shift = cell & 63;
+            return uint32_t(used[word] >> shift | (shift > 61 ? used[word + 1] << (64 - shift) : 0)) & 7;
+        }
+    };
+
+    static constexpr float reach = 0.6f;
+
+    static int cell(float v) { return int(std::floor(v / reach)); }
+
+    std::vector<int32_t> touching(const LayerWalls &other) const
+    {
+        const size_t count = other.points.size();
+        Vec2f        low = Vec2f::Constant(unlimited), high = Vec2f::Constant(-unlimited);
+        for (const Vec2f &point : other.points) {
+            low  = low.cwiseMin(point);
+            high = high.cwiseMax(point);
+        }
+        constexpr float widest = 1e6f;
+        if (count == 0)
+            return std::vector<int32_t>(points.size(), -1);
+        if (!(low.x() > -widest && low.y() > -widest && high.x() < widest && high.y() < widest))
+            return this->touching_sparse(other);
+        const int    first_x = cell(low.x()) - 2, first_y = cell(low.y()) - 2;
+        const size_t columns = size_t(cell(high.x()) + 3 - first_x), rows = size_t(cell(high.y()) + 3 - first_y);
+        if (columns * rows > (size_t(1) << 22) + 64 * count)
+            return this->touching_sparse(other);
+
+        thread_local Grid grid;
+        grid.used.assign((columns * rows >> 6) + 2, 0);
+        grid.before.resize(grid.used.size());
+        grid.cells.resize(count);
+        grid.points.resize(count);
+        grid.walls.resize(count);
+        for (size_t p = 0; p < count; ++p) {
+            grid.cells[p] = uint32_t(size_t(cell(other.points[p].x()) - first_x) * rows + size_t(cell(other.points[p].y()) - first_y));
+            grid.used[grid.cells[p] >> 6] |= uint64_t(1) << (grid.cells[p] & 63);
+        }
+        uint32_t total = 0;
+        for (size_t word = 0; word < grid.used.size(); ++word) {
+            grid.before[word] = total;
+            total += Grid::count_bits(grid.used[word]);
+        }
+        grid.starts.assign(total + 1, 0);
+        for (uint32_t &cell : grid.cells)
+            ++grid.starts[cell = grid.rank(cell)];
+        total = 0;
+        for (uint32_t &start : grid.starts)
+            start = total += start;
+        for (size_t wall = 0; wall < other.starts.size(); ++wall)
+            for (size_t p = other.starts[wall], end = wall + 1 < other.starts.size() ? other.starts[wall + 1] : count; p < end; ++p) {
+                const uint32_t slot = --grid.starts[grid.cells[p]];
+                grid.points[slot]   = other.points[p];
+                grid.walls[slot]    = int32_t(wall);
+            }
+
+        std::vector<int32_t> out(points.size(), -1);
+        for (size_t p = 0; p < points.size(); ++p) {
+            const Vec2f &point = points[p];
+            if (!(point.x() > low.x() - 2.f * reach && point.x() < high.x() + 2.f * reach && point.y() > low.y() - 2.f * reach && point.y() < high.y() + 2.f * reach))
+                continue;
+            const int x = cell(point.x()) - first_x, y = cell(point.y()) - first_y;
+            if (x < 1 || y < 1 || x + 1 >= int(columns) || y + 1 >= int(rows))
+                continue;
+            float nearest = reach * reach;
+            for (int column = x - 1; column <= x + 1; ++column) {
+                const size_t   below = size_t(column) * rows + size_t(y - 1);
+                const uint32_t used  = grid.three(below);
+                if (used == 0)
+                    continue;
+                const uint32_t *start = grid.starts.data() + grid.rank(below);
+                for (uint32_t q = start[0], end = start[(used & 1) + (used >> 1 & 1) + (used >> 2)]; q < end; ++q)
+                    if (const float d = (grid.points[q] - point).squaredNorm(); d < nearest) {
+                        nearest = d;
+                        out[p]  = grid.walls[q];
+                    }
+            }
+        }
+        return out;
+    }
+
+    std::vector<int32_t> touching_sparse(const LayerWalls &other) const
+    {
+        static constexpr uint64_t empty = uint64_t(1) << 63;
 
         size_t size = 16;
-        while (size < 4 * upper.points.size())
+        while (size < 2 * other.points.size())
             size *= 2;
-        const auto cell = [](float v) { return int(std::floor(v / reach)); };
-        const auto slot = [size](int x, int y) { return (size_t(x) * 0x9e3779b9u + size_t(y)) & (size - 1); };
-        struct Entry {
-            int x, y;
-            int32_t wall, next;
-            float nearest = reach * reach;
-            int order = 0;
+        std::vector<uint64_t> keys(size, empty);
+        std::vector<uint32_t> found(size);
+        const auto slot = [&keys, size](int x, int y) {
+            const uint64_t key = (uint64_t(uint32_t(x)) << 32) | uint32_t(y);
+            size_t         i   = size_t((key * 0x9E3779B97F4A7C15ull) >> 32) & (size - 1);
+            while (keys[i] != empty && keys[i] != key)
+                i = (i + 1) & (size - 1);
+            return std::make_pair(i, key);
         };
-        std::vector<int32_t> heads(size, -1);
-        std::vector<Entry> entries;
-        entries.reserve(upper.points.size());
-        for (size_t p = 0, wall = 0; p < upper.points.size(); ++p) {
-            while (wall + 1 < upper.starts.size() && upper.starts[wall + 1] <= p)
-                ++wall;
-            const int x = cell(upper.points[p].x()), y = cell(upper.points[p].y());
-            int32_t &head = heads[slot(x, y)];
-            entries.push_back({x, y, int32_t(wall), head});
-            head = int32_t(p);
+        std::vector<int32_t> next(other.points.size(), -1);
+        for (size_t p = 0; p < other.points.size(); ++p) {
+            const auto [i, key] = slot(cell(other.points[p].x()), cell(other.points[p].y()));
+            if (keys[i] == key)
+                next[p] = int32_t(found[i]);
+            keys[i]  = key;
+            found[i] = uint32_t(p);
         }
 
-        for (size_t p = 0, wall = 0; p < points.size(); ++p) {
-            while (wall + 1 < starts.size() && starts[wall + 1] <= p)
-                ++wall;
+        std::vector<int32_t> out(points.size(), -1);
+        for (size_t p = 0; p < points.size(); ++p) {
             const Vec2f &point   = points[p];
             const int    x       = cell(point.x()), y = cell(point.y());
             float        nearest = reach * reach;
+            int32_t      hit     = -1;
             for (int dx = -1; dx <= 1; ++dx)
                 for (int dy = -1; dy <= 1; ++dy)
-                    for (int32_t q = heads[slot(x + dx, y + dy)]; q >= 0; q = entries[q].next) {
-                        Entry &entry = entries[q];
-                        if (entry.x != x + dx || entry.y != y + dy)
-                            continue;
-                        const float d = (upper.points[q] - point).squaredNorm();
-                        if (d >= reach * reach)
-                            continue;
-                        if (d < nearest) {
-                            nearest = d;
-                            above[p] = entry.wall;
-                        }
-                        const int reverse_order = -3 * dx - dy;
-                        if (d < entry.nearest || (d == entry.nearest && reverse_order <= entry.order)) {
-                            entry.nearest = d;
-                            entry.order = reverse_order;
-                            upper.below[q] = int32_t(wall);
-                        }
-                    }
+                    if (const size_t i = slot(x + dx, y + dy).first; keys[i] != empty)
+                        for (int32_t q = int32_t(found[i]); q >= 0; q = next[q])
+                            if (const float d = (other.points[q] - point).squaredNorm(); d < nearest) {
+                                nearest = d;
+                                hit     = q;
+                            }
+            if (hit >= 0)
+                out[p] = int32_t(std::upper_bound(other.starts.begin(), other.starts.end(), size_t(hit)) - other.starts.begin()) - 1;
         }
+        return out;
     }
 };
 

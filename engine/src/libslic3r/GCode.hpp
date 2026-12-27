@@ -676,6 +676,7 @@ protected:
                                            const std::vector<const PrintInstance *> *ordering, size_t single_object_instance_idx);
     void                        extrude_visits(std::string &gcode, VisitContext &context, LayerPlan &plan, unsigned int extruder_id);
     bool                        can_write_ahead(const Print &print) const;
+    bool                        can_drain_layers() const;
     std::unique_ptr<GCode>      make_ahead_writer() const;
     static bool                 can_write_layer_ahead(const Print &print, const Layer *layer, int layer_index, const LayerTools &layer_tools);
     class AheadWriters;

@@ -45,6 +45,7 @@ public:
         size_t               layers{ 0 };
         bool                 flush{ false };
         bool                 last_layer{ false };
+        bool                 drain{ false };
         bool                 written{ false };
         std::array<bool, 5>  position_seen{};
         std::array<float, 5> last_position{};
@@ -73,6 +74,7 @@ public:
         bool                 continues_below{ false };
         bool                 continues_above{ false };
         std::shared_ptr<Lines> lines;
+        std::shared_ptr<Lines> lines_below;
     };
 
     static constexpr const char *CoolingShareTag = ";_COOLING_SHARE:";
@@ -85,7 +87,10 @@ public:
     Job         scan(std::string &&gcode, size_t layer_id, bool flush, bool last_layer) const;
     void        chain(Job &job);
     void        read(Job &job) const;
-    std::vector<Job> smooth(Job job);
+    void        link(Job &job);
+    void        touch(Job &job) const;
+    std::vector<Job> smooth(Job job, bool drains);
+    size_t      lookahead() const { return m_lookahead; }
     void        write(std::vector<Job> &jobs) const;
     std::string finish(std::vector<Job> jobs);
 
@@ -115,6 +120,7 @@ private:
     float                       m_layer_time_ratio;
     size_t                      m_lookahead;
     std::deque<Job>             m_waiting;
+    std::shared_ptr<Lines>      m_linked;
     float                       m_fan_layer_time;
     float                       m_min_layer_time;
 
