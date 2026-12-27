@@ -43,6 +43,9 @@ region SPLITS, 8*MAXM+512
 region TREE,  8*MAXR+512
 region OUTP,  16*MAXN+512, 512
 region LOADS, 16*MAXR+512
+region IDS,   4*MAXN+512, 320
+region CUTS,  4*MAXN+512, 832
+region LINES, MAXN/8+512, 1408
 .set CTX_BYTES, HERE
 .set RX, RECX-4*RECS
 .set XLEFT, 0
@@ -120,6 +123,8 @@ region LOADS, 16*MAXR+512
 .set H_LAST, 432
 .set H_BOX, 440
 .set H_OPSEND, 456
+.set H_CUT, 460
+.set H_CUTS, 464
 .set H_SPOT, 1024
 
 .set OX, 0
@@ -207,6 +212,7 @@ c_swaps:
     .quad 0, 1, 2, 3, 5, 4, 6, 7
     .quad 0, 1, 2, 3, 4, 6, 5, 7
     .quad 0, 1, 2, 3, 4, 5, 7, 6
+c_lanes: .byte 0, 2, 4, 6, 1, 3, 5, 7
 c_tails: .byte 0, 1, 5, 21, 85, 87, 95, 127
 c_order: .byte 0, 4, 1, 5, 2, 6, 3, 7
 .p2align 4
@@ -6320,15 +6326,46 @@ fn emit
     ret
 endfn emit
 
+.macro cut_point
+    mov eax, [r15+H_CUTS]
+    mov [r15+rax*4+CUTS], edx
+    inc eax
+    mov [r15+H_CUTS], eax
+    mov dword ptr [r15+H_CUT], -1
+.endm
+
+fn in_line
+    mov rax, [r9]
+    sub rax, [r8]
+    mov rcx, [r10+8]
+    sub rcx, [r9+8]
+    imul rcx
+    mov rcx, rax
+    mov rsi, rdx
+    mov rax, [r9+8]
+    sub rax, [r8+8]
+    mov rdx, [r10]
+    sub rdx, [r9]
+    imul rdx
+    cmp rax, rcx
+    jne 1f
+    cmp rdx, rsi
+1:
+    ret
+endfn in_line
+
 fn ring_fast
     mov eax, [r15+rbx+RPTS]
     mov ecx, [r15+rax+ONEXT]
     mov rdi, [r15+H_OUTPEND]
     mov r11, rdi
     mov edx, ecx
+    lea r8, [r15+IDS]
 .p2align 5
 1:
     vmovdqu xmm0, [r15+rdx]
+    mov [r8], edx
+    add r8, 4
     mov edx, [r15+rdx+ONEXT]
     vmovdqu [rdi], xmm0
     add rdi, 16
@@ -6337,8 +6374,11 @@ fn ring_fast
     mov rsi, rdi
     sub rsi, r11
     cmp rsi, 48
-    jbe .Lrf_slow
+    jbe .Lrf_three
     vmovdqu xmm15, [r11-16]
+    mov dword ptr [r15+H_CUT], 0
+.Lrf_check:
+    vmovdqu xmm0, [r11+rsi-16]
     vmovdqu [r11-16], xmm0
     cmp rsi, 192
     jb 2f
@@ -6362,7 +6402,9 @@ fn ring_fast
     vbroadcastsd zmm29, [rip+c_close]
     vpxorq zmm28, zmm28, zmm28
     kxorb k7, k7, k7
+    kxorb k6, k6, k6
     xor ecx, ecx
+    lea r8, [r15+LINES]
 .p2align 5
 5:
     vmovdqu64 zmm0, [r11+rcx]
@@ -6421,20 +6463,32 @@ fn ring_fast
     vcmppd k2{k2}, zmm9, zmm8, 1
     vcmppd k2{k2}, zmm28, zmm10, 1
     vcmppd k2{k2}, zmm10, zmm8, 1
-    korb k7, k7, k1
+    korb k6, k6, k1
     korb k7, k7, k2
+    kmovb [r8], k1
+    inc r8
     sub rcx, -128
     cmp rcx, rsi
     jb 5b
-    vmovdqu [r11-16], xmm15
     kortestb k7, k7
     jnz .Lrf_slow
+    kortestb k6, k6
+    jnz .Lrf_lines
+.Lrf_done:
+    vmovdqu [r11-16], xmm15
     mov rax, [r15+H_OUTCEND]
     mov [r15+H_OUTPEND], rdi
     lea rcx, [rax+4]
     mov [r15+H_OUTCEND], rcx
     shr rsi, 4
     mov [rax], esi
+    mov rax, rdi
+    sub rax, r15
+    capacity rax, OUTP+16*MAXN-1024
+    mov eax, [r15+H_TREE]
+    and eax, [r15+H_CUT]
+    jnz .Lrf_unlink
+.Lrf_flip:
     cmp dword ptr [r15+H_REV], 0
     je 7f
 6:
@@ -6449,9 +6503,202 @@ fn ring_fast
     jmp 6b
 7:
     ret
+.Lrf_unlink:
+    mov eax, [r15+H_CUTS]
+    xor ecx, ecx
+1:
+    mov edx, [r15+rcx*4+CUTS]
+    mov r8d, [r15+rdx+OPREV]
+    mov r9d, [r15+rdx+ONEXT]
+    mov [r15+r8+ONEXT], r9d
+    mov [r15+r9+OPREV], r8d
+    cmp [r15+rbx+RPTS], edx
+    jne 2f
+    mov [r15+rbx+RPTS], r8d
+2:
+    inc ecx
+    cmp ecx, eax
+    jb 1b
+    jmp .Lrf_flip
 .Lrf_slow:
+    vmovdqu [r11-16], xmm15
+.Lrf_list:
     call clean_ring
     jmp emit
+.Lrf_three:
+    jne .Lrf_gone
+    cmp dword ptr [r15+H_PRES], 0
+    jne .Lrf_list
+    vmovdqu xmm0, [r11]
+    vmovdqu xmm1, [r11+16]
+    vmovdqu xmm2, [r11+32]
+    vpsubq xmm3, xmm0, xmm1
+    vpsubq xmm4, xmm1, xmm2
+    vpsubq xmm5, xmm2, xmm0
+    vpabsq xmm3, xmm3
+    vpabsq xmm4, xmm4
+    vpabsq xmm5, xmm5
+    vpsrlq xmm3, xmm3, 1
+    vpsrlq xmm4, xmm4, 1
+    vpsrlq xmm5, xmm5, 1
+    vptest xmm3, xmm3
+    jz .Lrf_gone
+    vptest xmm4, xmm4
+    jz .Lrf_gone
+    vptest xmm5, xmm5
+    jz .Lrf_gone
+    mov r8, r11
+    lea r9, [r11+16]
+    lea r10, [r11+32]
+    call in_line
+    je .Lrf_gone
+    mov dword ptr [r15+H_CUT], 0
+    vmovdqu xmm15, [r11-16]
+    mov esi, 48
+    jmp .Lrf_done
+.Lrf_gone:
+    mov dword ptr [r15+rbx+RPTS], 0
+    ret
+.Lrf_lines:
+    cmp dword ptr [r15+H_PRES], 0
+    jne .Lrf_slow
+    push r12
+    push r13
+    push r14
+    push rbp
+    mov rbp, rsi
+    shr rbp, 4
+    cmp dword ptr [r15+H_CUT], 0
+    jne 1f
+    mov dword ptr [r15+H_CUTS], 0
+1:
+    mov dword ptr [r15+H_CUT], 0
+    lea r12, [rbp-1]
+    mov r13, rbp
+    shl r13, 4
+    add r13, r11
+    lea r8, [r13-32]
+    lea r9, [r13-16]
+    mov r10, r11
+    call in_line
+    mov r14d, 0
+    jne 2f
+    mov edx, [r15+r12*4+IDS]
+    cut_point
+    dec rbp
+    cmp rbp, 3
+    jbe .Lrf_give_up
+    dec r12
+    mov r14d, 1
+2:
+    xor r13d, r13d
+    xor edi, edi
+.Lrf_next:
+    cmp rdi, r12
+    jae .Lrf_lap
+    test r14d, r14d
+    jnz 3f
+    mov rax, rdi
+    shr rax, 3
+    movzx eax, byte ptr [r15+rax+LINES]
+    lea rdx, [rip+c_lanes]
+    mov ecx, edi
+    and ecx, 7
+    movzx ecx, byte ptr [rdx+rcx]
+    bt eax, ecx
+    jc 3f
+    test ecx, ecx
+    jnz 21f
+    test eax, eax
+    jnz 21f
+    lea rax, [rdi+8]
+    cmp rax, r12
+    ja 21f
+    cmp r13, rdi
+    je 22f
+    mov r8, rdi
+    shl r8, 4
+    mov r9, r13
+    shl r9, 4
+    vmovdqu64 zmm0, [r11+r8]
+    vmovdqu64 zmm1, [r11+r8+64]
+    vmovdqu ymm2, [r15+rdi*4+IDS]
+    vmovdqu64 [r11+r9], zmm0
+    vmovdqu64 [r11+r9+64], zmm1
+    vmovdqu [r15+r13*4+IDS], ymm2
+22:
+    add rdi, 8
+    add r13, 8
+    jmp .Lrf_next
+3:
+    mov r9, rdi
+    shl r9, 4
+    add r9, r11
+    lea r10, [r9+16]
+    mov r8, r13
+    test r13, r13
+    cmovz r8, rbp
+    shl r8, 4
+    lea r8, [r11+r8-16]
+    test r13, r13
+    jnz 31f
+    mov r8, r12
+    shl r8, 4
+    add r8, r11
+31:
+    call in_line
+    mov r14d, 0
+    jne 21f
+    mov edx, [r15+rdi*4+IDS]
+    cut_point
+    dec rbp
+    cmp rbp, 3
+    jbe .Lrf_give_up
+    mov r14d, 1
+    inc rdi
+    jmp .Lrf_next
+21:
+    mov r8, rdi
+    shl r8, 4
+    vmovdqu xmm0, [r11+r8]
+    mov ecx, [r15+rdi*4+IDS]
+    mov r9, r13
+    shl r9, 4
+    vmovdqu [r11+r9], xmm0
+    mov [r15+r13*4+IDS], ecx
+    inc r13
+    inc rdi
+    jmp .Lrf_next
+.Lrf_lap:
+    mov r8, r12
+    shl r8, 4
+    vmovdqu xmm0, [r11+r8]
+    mov ecx, [r15+r12*4+IDS]
+    mov r9, r13
+    shl r9, 4
+    vmovdqu [r11+r9], xmm0
+    mov [r15+r13*4+IDS], ecx
+    mov rsi, rbp
+    shl rsi, 4
+    lea rdi, [r11+rsi]
+    pop rbp
+    pop r14
+    pop r13
+    pop r12
+    cmp dword ptr [r15+H_CUT], 0
+    jne .Lrf_check
+    cmp dword ptr [r15+H_CUTS], 0
+    setne al
+    movzx eax, al
+    neg eax
+    mov [r15+H_CUT], eax
+    jmp .Lrf_done
+.Lrf_give_up:
+    pop rbp
+    pop r14
+    pop r13
+    pop r12
+    jmp .Lrf_slow
 endfn ring_fast
 
 fn count_output
@@ -8453,6 +8700,29 @@ fn asmclip_offset
     capacity rax, OUTC+4*MAXR
     xor r8d, r8d
     xor r11d, r11d
+    vmovq xmm1, rbx
+    vpinsrq xmm1, xmm1, rbp, 1
+    vshufi64x2 zmm1, zmm1, zmm1, 0
+.p2align 4
+11:
+    lea rax, [r8+64]
+    cmp rax, rdx
+    ja 1f
+    vmovdqu64 zmm0, [rdi+r8]
+    vpcmpgtq k1, zmm0, zmm1
+    vpcmpeqq k2, zmm0, zmm1
+    vpcmpgtq k3, zmm1, zmm0
+    kmovb eax, k1
+    kmovb ecx, k2
+    kmovb esi, k3
+    and ecx, 0xAA
+    add esi, esi
+    and ecx, esi
+    or eax, ecx
+    test eax, 0xAA
+    jnz 1f
+    add r8, 64
+    jmp 11b
 1:
     cmp r8, rdx
     jae 5f
@@ -8479,8 +8749,11 @@ fn asmclip_offset
 3:
     mov rbx, [rdi+r8]
     mov rbp, [rdi+r8+8]
+    vbroadcasti64x2 zmm1, [rdi+r8]
 4:
     add r8, 16
+    test r8d, 48
+    jz 11b
     jmp 1b
 5:
     lea rdi, [rdi+rdx+32]
