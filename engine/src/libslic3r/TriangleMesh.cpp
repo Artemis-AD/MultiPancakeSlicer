@@ -70,12 +70,16 @@ static void update_bounding_box(const indexed_triangle_set &its, TriangleMeshSta
     out.size                = out.max - out.min;    
 }
 
-static void fill_initial_stats(const indexed_triangle_set &its, TriangleMeshStats &out)
+static void fill_geometry_stats(const indexed_triangle_set &its, TriangleMeshStats &out)
 {
     out.number_of_facets    = its.indices.size();
     out.volume              = its_volume(its);
     update_bounding_box(its, out);
+}
 
+static void fill_initial_stats(const indexed_triangle_set &its, TriangleMeshStats &out)
+{
+    fill_geometry_stats(its, out);
     const std::vector<Vec3i32> face_neighbors = its_face_neighbors_par(its);
     out.number_of_parts = its_number_of_patches(its, face_neighbors);
     out.open_edges      = its_num_open_edges(face_neighbors);
@@ -133,8 +137,47 @@ static bool trianglemesh_repair_on_import(stl_file &stl)
     return true;
 }
 
+static bool index_closed_stl(const stl_file &stl, indexed_triangle_set &its)
+{
+    const uint32_t facets = stl.stats.number_of_facets;
+    if (stl.stats.backwards_edges || stl.stats.degenerate_facets || stl.stats.connected_facets_3_edge != int(facets) || stl.stats.number_of_parts == 0)
+        return false;
+
+    its.indices.assign(facets, Vec3i32(-1, -1, -1));
+    its.vertices.clear();
+    its.vertices.reserve(facets / 2 + 2);
+    std::vector<int> last_neighbor;
+    last_neighbor.reserve(facets / 2 + 2);
+    for (uint32_t seed = 0; seed < facets; ++seed)
+        for (int corner = 0; corner < 3; ++corner) {
+            if (its.indices[seed][corner] != -1)
+                continue;
+            const int vertex = int(its.vertices.size());
+            its.vertices.push_back(stl.facet_start[seed].vertex[corner]);
+            last_neighbor.push_back(-1);
+            uint32_t face = seed;
+            int pivot = corner;
+            do {
+                const int edge = (pivot + 2) % 3;
+                const int other = its.indices[face][edge];
+                if (other >= 0 && std::exchange(last_neighbor[other], vertex) == vertex)
+                    return false;
+                if (its.indices[face][pivot] != -1)
+                    return false;
+                its.indices[face][pivot] = vertex;
+                const stl_neighbors &adj = stl.neighbors_start[face];
+                pivot = (adj.which_vertex_not[edge] + 1) % 3;
+                face = adj.neighbor[edge];
+            } while (face != seed);
+            if (pivot != corner)
+                return false;
+        }
+    return true;
+}
+
 bool TriangleMesh::from_stl(stl_file& stl, bool repair)
 {
+    const bool fresh = stl.stats.number_of_parts == 0;
     if (repair && ! trianglemesh_repair_on_import(stl)) {
         const uint32_t unconnected = stl.stats.number_of_facets - stl.stats.connected_facets_3_edge;
         this->its.clear();
@@ -159,10 +202,18 @@ bool TriangleMesh::from_stl(stl_file& stl, bool repair)
         return true;
     }
 
-    stl_generate_shared_vertices(&stl, this->its);
+    const bool closed = repair && fresh && index_closed_stl(stl, this->its);
+    if (!closed)
+        stl_generate_shared_vertices(&stl, this->its);
     std::vector<stl_facet>().swap(stl.facet_start);
     std::vector<stl_neighbors>().swap(stl.neighbors_start);
-    fill_initial_stats(this->its, this->m_stats);
+    if (closed) {
+        fill_geometry_stats(its, m_stats);
+        m_stats.number_of_parts = stl.stats.number_of_parts;
+        m_stats.open_edges = 0;
+    } else {
+        fill_initial_stats(its, m_stats);
+    }
     if (repair) {
         m_stats.repaired_errors.edges_fixed       = stl.stats.edges_fixed;
         m_stats.repaired_errors.degenerate_facets = stl.stats.degenerate_facets;
