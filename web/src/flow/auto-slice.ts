@@ -9,6 +9,7 @@ import { methodsOpen } from '../methods';
 import { slotFilaments } from '../profiles/slots';
 import { filamentColor } from '../plater/filamentColor';
 import { dropStandby, prepareMoves } from '../preview/standby';
+import { clearLiveFrame, liveFocus, showLiveFrame } from '../preview/live-frame';
 import { loadPreviewView } from '../components/preview-loader';
 import { createMachine, useMachine } from './fsm';
 import { lease } from './project-lease';
@@ -17,7 +18,7 @@ import { versionView } from './version-view';
 
 export const AUTO_SLICE = 'orca.auto_slice';
 export const LOST = 'auto_slice_lost';
-const IDLE_MS = 500, HEAVY_S = 8;
+const IDLE_MS = 500, LIVE_MS = 25, HEAVY_S = 8;
 
 export interface AutoRun {
   signature: string;
@@ -37,16 +38,16 @@ type AutoEvent = { type: 'EDIT' } | { type: 'STOP' } | { type: 'NOW' } | { type:
 interface AutoContext { run: AutoRun | null; refused: string | null }
 
 const drop = (c: AutoContext) => { c.run?.stop(); dropStandby(); return { run: null }; };
-const fail = (c: AutoContext, e: { run: AutoRun; again?: boolean }) => ({ ...drop(c), ...(e.again ? {} : { refused: e.run.signature }) });
+const fail = (c: AutoContext, e: { run: AutoRun; again?: boolean }) => (clearLiveFrame(), { ...drop(c), ...(e.again ? {} : { refused: e.run.signature }) });
 const refuse = { target: 'idle', action: (c: AutoContext, e: { signature: string }) => ({ ...drop(c), refused: e.signature }) } as const;
 const mine = (c: AutoContext, e: { run: AutoRun }) => c.run === e.run;
-const live = { EDIT: { target: 'waiting', action: drop }, STOP: { target: 'idle', action: drop }, TAKE: { target: 'idle', action: () => ({ run: null }) }, REFUSE: refuse } as const;
+const live = { EDIT: { target: 'waiting', action: drop }, STOP: { target: 'idle', action: (c: AutoContext) => { clearLiveFrame(); return drop(c); } }, TAKE: { target: 'idle', action: () => ({ run: null }) }, REFUSE: refuse } as const;
 
 export const autoSlice = createMachine<AutoState, AutoEvent, AutoContext>({
   id: 'auto-slice', initial: 'idle', context: { run: null, refused: null },
   states: {
     idle: { on: { EDIT: 'waiting', REFUSE: refuse } },
-    waiting: { after: { ms: IDLE_MS, target: 'slicing' }, on: { EDIT: 'waiting', STOP: 'idle', NOW: 'slicing', REFUSE: refuse } },
+    waiting: { after: { ms: () => following() ? LIVE_MS : IDLE_MS, target: 'slicing' }, on: { EDIT: 'waiting', STOP: 'idle', NOW: 'slicing', REFUSE: refuse } },
     slicing: { entry: () => ({ run: begin() }), on: { ...live,
       READY: { target: 'ready', guard: mine },
       FAIL: { target: 'idle', guard: mine, action: fail } } },
@@ -55,6 +56,7 @@ export const autoSlice = createMachine<AutoState, AutoEvent, AutoContext>({
 });
 
 export const autoSliceOn = () => preferenceText(AUTO_SLICE) !== '0';
+const following = (s = getState()) => s.tab === 'preview' && s.job.state === 'done' && !!s.job.id && !s.job.calib && !methodsOpen();
 
 const heavy = new Map<string, number[]>();
 const plateKey = (s: State, generation = documentGeneration()) => `${generation}:${s.plateIndex}`;
@@ -107,7 +109,9 @@ function begin(): AutoRun | null {
     if (stopped) return;
     if (!request || typeof request === 'string') return autoSlice.send({ type: 'FAIL', run });
     run.submitted = true;
-    abort = runJob(api, { ...request, priority: 'speculative' }, signature, {
+    const focus = following() ? liveFocus() : null;
+    abort = runJob(api, { ...request, priority: 'speculative', ...(focus === null ? {} : { live: true, focus }) }, signature, {
+      frame: (data) => { if (!run.job) showLiveFrame(data); },
       progress: (p) => {
         const accepted = !run.id && !!p.id;
         Object.assign(run, p);
@@ -120,8 +124,9 @@ function begin(): AutoRun | null {
         if (run.sink) return run.sink.done(run.job);
         if (!first) return;
         void loadPreviewView();
-        void prepareMoves(run.job).catch(() => undefined);
+        if (!following()) void prepareMoves(run.job).catch(() => undefined);
         autoSlice.send({ type: 'READY', run });
+        if (following()) void import('../actions').then((m) => { if (autoSlice.get().context.run === run) m.adoptAutoSlice(true); });
       },
       failed: (error, code) => {
         const dropped = code === 'job_canceled' || code === 'couldnt_find_slice_job';

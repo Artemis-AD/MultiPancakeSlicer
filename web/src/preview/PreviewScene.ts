@@ -14,6 +14,8 @@ import { binOf, type SurfaceGrid } from './surface-grid';
 import { toolAxis } from './pose';
 import { VOXEL_MM, voxelCentre } from './results';
 import { takePreviewCanvas } from './warm-canvas';
+import { KEPT_ROLES, SUPPORT_ROLES, type LiveFrame } from './live-frame';
+import { MoveType } from './format';
 
 const SURFACE_LIFT_MM = 0.15;
 
@@ -32,6 +34,8 @@ export class PreviewScene {
   private segments: SegmentRenderer;
   private back: { data: PreviewData; segments: SegmentRenderer; uploaded: number; colorCtx: ColorContext | null } | null = null;
   private spare: SegmentRenderer | null = null;
+  private live: { frame: LiveFrame; segments: SegmentRenderer; range: [number, number]; cut: number } | null = null;
+  private liveSegments: SegmentRenderer | null = null;
   private removed: { mesh: THREE.InstancedMesh; z: Float32Array } | null = null;
   private overlay = new THREE.Group();
   private disposed = false;
@@ -203,6 +207,9 @@ export class PreviewScene {
     const b = this.back;
     if (!b) return;
     this.spare = this.segments;
+    this.spare.clear();
+    if (this.recoloring) cancelAnimationFrame(this.recoloring.frame);
+    this.recoloring = null;
     this.segments = b.segments;
     this.data = b.data;
     this.uploaded = b.uploaded;
@@ -216,6 +223,24 @@ export class PreviewScene {
     if (!this.back) return;
     this.spare = this.back.segments;
     this.back = null;
+  }
+
+  setLive(frame: LiveFrame | null, range: [number, number] = [0, 0], cut = 0) {
+    if (!frame || !this.data) {
+      if (!this.live) return;
+      this.live = null;
+      this.liveSegments?.clear();
+      this.request();
+      return;
+    }
+    const segments = this.liveSegments ??= new SegmentRenderer(this.renderer);
+    if (this.live?.frame !== frame) {
+      segments.reset(frame.data);
+      segments.addChunk(0, frame.data.loaded);
+      if (this.colorCtx) segments.recolorRange(this.colorCtx, 0, frame.data.loaded);
+    }
+    this.live = { frame, segments, range, cut };
+    this.request();
   }
 
   showDiff(color: [number, number, number] | null) {
@@ -272,7 +297,22 @@ export class PreviewScene {
     }
   }
 
+  private renderSegments(viewportHeight: number) {
+    const l = this.live;
+    if (!l) return this.segments.render(this.camera, this.draw, viewportHeight);
+    const { range, roleMask, typeMask, optionMask } = this.draw;
+    if (l.frame.kind === 'seams') {
+      this.segments.render(this.camera, { ...this.draw, optionMask: optionMask & ~(1 << MoveType.Seam) }, viewportHeight);
+      l.segments.render(this.camera, { ...this.draw, range: l.range, typeMask: 0, optionMask: optionMask & (1 << MoveType.Seam) }, viewportHeight);
+      return;
+    }
+    this.segments.render(this.camera, { ...this.draw, range: [range[0], l.cut] }, viewportHeight);
+    this.segments.render(this.camera, { ...this.draw, range: [l.cut, range[1]], roleMask: roleMask & (KEPT_ROLES | (l.frame.support ? 0 : SUPPORT_ROLES)) }, viewportHeight);
+    l.segments.render(this.camera, { ...this.draw, range: l.range, typeMask: typeMask & (1 << MoveType.Extrude), optionMask: 0 }, viewportHeight);
+  }
+
   clear() {
+    this.setLive(null);
     this.dropBack();
     this.spare?.clear();
     this.segments.clear();
@@ -313,6 +353,7 @@ export class PreviewScene {
     this.colorCtx = ctx;
     this.colorKeyed = key;
     this.draw = { ...this.draw, needsActual: EXTENDED_VIEWS.has(ctx.view) };
+    if (this.live) this.live.segments.recolorRange(ctx, 0, this.live.frame.data.loaded);
     const d = this.data;
     if (!d || same) {
       this.request();
@@ -509,7 +550,7 @@ export class PreviewScene {
     this.overlay.visible = false;
     showBedFor(this.bed, this.camera);
     this.renderer.render(this.scene, this.camera);
-    if (this.data) this.segments.render(this.camera, this.draw, Math.round(this.renderer.domElement.height * scale));
+    if (this.data) this.renderSegments(Math.round(this.renderer.domElement.height * scale));
     const removed = !!this.removed && this.diffVisible;
     if (this.shells.children.length || removed) {
       this.shells.visible = true;
@@ -648,6 +689,7 @@ void main() { frag = texture(tex, uv * scale); }`);
     this.segments.dispose();
     this.back?.segments.dispose();
     this.spare?.dispose();
+    this.liveSegments?.dispose();
     this.setRemoved(null);
     this.views.dispose();
     this.renderer.dispose();

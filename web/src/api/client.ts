@@ -12,7 +12,7 @@ export interface Api {
   mock: boolean;
   submit(req: JobRequest, signal?: AbortSignal, onUpload?: (fraction: number) => void): Promise<string>;
   status(id: string): Promise<JobStatus>;
-  events(id: string, on: { progress(e: ProgressEvent): void; done(s: JobStatus): void; error(msg: string, code: string): void; log?(stream: string, line: string): void; result?(s: JobStatus): void }): () => void;
+  events(id: string, on: { progress(e: ProgressEvent): void; done(s: JobStatus): void; error(msg: string, code: string): void; log?(stream: string, line: string): void; result?(s: JobStatus): void; frame?(data: string): void }): () => void;
   cancel(id: string, quiet?: boolean): Promise<void>;
   claim(id: string): Promise<boolean>;
   downloadUrl(id: string, format?: 'gcode' | 'gcode.3mf'): string;
@@ -98,6 +98,10 @@ const realApi: Api = {
     };
     const receive = (e: JobStreamEvent) => {
       if (finished) return;
+      if (e.type === 'frame') {
+        try { on.frame?.(String(JSON.parse(e.data).data)); } catch {}
+        return;
+      }
       last = e.seq;
       switch (e.type) {
         case 'message': case 'progress': case 'state': {

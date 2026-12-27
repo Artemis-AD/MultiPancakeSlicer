@@ -34,13 +34,17 @@ async function read(key: string, id: string, stream: Stream, after: number, logs
             else if (line.startsWith('event:')) type = line.slice(6).trim();
             else if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
           }
+          if (type === 'frame' && data.length) {
+            for (const f of [...stream.followers]) f.event({ type, data: data.join('\n'), seq: last });
+            continue;
+          }
           if (!data.length || !Number.isSafeInteger(seq) || seq <= last) continue;
           last = seq;
           const e = { type, data: data.join('\n'), seq };
           stream.events.push(e);
           for (const f of [...stream.followers]) if (seq > f.after) { f.after = seq; f.event(e); }
         }
-        if (buffer.length > 1_048_576) throw new Error('Oops! A progress update from the slicer was too large to read.');
+        if (buffer.length > 8_388_608) throw new Error('Oops! A progress update from the slicer was too large to read.');
         if (done) break;
       }
     } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
