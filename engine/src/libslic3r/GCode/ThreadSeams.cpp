@@ -132,10 +132,17 @@ void sink_seams_into_threads(const PrintObject &po, std::vector<PrintObjectSeamD
             const Vec2d edge_point = at(0).position.head<2>().cast<double>();
             const bool is_hole = holes[i].nearest(edge_point) < outsides[i].nearest(edge_point);
             const Outlines &outlines = is_hole ? holes : outsides;
-            auto bump = [&](const Vec2d &point, int step) {
+            const auto end_layer = [&](int step) {
+                int j = int(i) + step;
+                while (j >= 0 && j < int(layers.size()) && !outlines[j].empty() && std::abs(po.layers()[j]->print_z - po.layers()[i]->print_z) < reach)
+                    j += step;
+                return j;
+            };
+            const int above = end_layer(1), below = end_layer(-1);
+            auto bump = [&](const Vec2d &point, int step, int end) {
                 float peak = 0.f, back = 0.f;
                 int layers_to_crest = 0;
-                for (int j = int(i) + step; j >= 0 && j < int(layers.size()) && !outlines[j].empty() && std::abs(po.layers()[j]->print_z - po.layers()[i]->print_z) < reach; j += step) {
+                for (int j = int(i) + step; j != end; j += step) {
                     const double distance = outlines[j].distance(point, is_hole ? 1 : -1);
                     const float out = std::max(0.f, (is_hole ? 1.f : -1.f) * float(distance) - 0.5f * perimeter.flow_width);
                     if (out > peak + 0.02f) {
@@ -148,7 +155,7 @@ void sink_seams_into_threads(const PrintObject &po, std::vector<PrintObjectSeamD
             };
             const auto depth_at = [&](size_t k) {
                 const Vec2d point = at(k).position.head<2>().cast<double>();
-                return std::max(bump(point, 1), bump(point, -1));
+                return std::max(bump(point, 1, above), bump(point, -1, below));
             };
             const size_t stride = std::max<size_t>(1, count / 24);
             std::vector<float> depth(count, -1.f);
