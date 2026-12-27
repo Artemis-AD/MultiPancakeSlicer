@@ -172,6 +172,7 @@ region LOADS, 16*MAXR+512
 .set REQ_REV, 40
 .set REQ_PRES, 44
 .set REQ_TREE, 48
+.set REQ_OPEN, 52
 
 .section .rodata
 .p2align 6
@@ -1937,6 +1938,68 @@ fn push_horz
     ret
 endfn push_horz
 
+fn insert_pair
+    cmp r14, 6
+    ja 9f
+    mov eax, 3
+    shlx eax, eax, edi
+    kmovb k5, eax
+    knotb k6, k5
+    vpexpandq zmm0{k6}{z}, [r15+CXC]
+    vpexpandq zmm1{k6}{z}, [r15+BXC]
+    vpexpandq zmm2{k6}{z}, [r15+BYC]
+    vpexpandq zmm3{k6}{z}, [r15+TYC]
+    vpexpandq zmm4{k6}{z}, [r15+DXC]
+    vpexpandq zmm5{k6}{z}, [r15+N1C]
+    vpexpandq zmm6{k6}{z}, [r15+N2C]
+    vpexpandq zmm0{k5}, zmm14
+    vpexpandq zmm1{k5}, zmm14
+    vpexpandq zmm2{k5}, zmm15
+    vpexpandq zmm3{k5}, zmm10
+    vpexpandq zmm4{k5}, zmm11
+    vpexpandq zmm5{k5}, zmm12
+    vpexpandq zmm6{k5}, zmm13
+    vmovdqa64 [r15+CXC], zmm0
+    vmovdqa64 [r15+BXC], zmm1
+    vmovdqa64 [r15+BYC], zmm2
+    vmovdqa64 [r15+TYC], zmm3
+    vmovdqa64 [r15+DXC], zmm4
+    vmovdqa64 [r15+N1C], zmm5
+    vmovdqa64 [r15+N2C], zmm6
+    vmovdqa64 [r15+CXC+64], zmm24
+    vmovdqa64 [r15+BXC+64], zmm24
+    vmovdqa64 [r15+BYC+64], zmm26
+    vmovdqa64 [r15+DXC+64], zmm26
+    vmovdqa64 [r15+TYC+64], zmm25
+    vmovdqa64 [r15+N1C+64], zmm25
+    vmovdqa64 [r15+N2C+64], zmm25
+    vpexpandd ymm0{k6}{z}, [r15+OREC]
+    vmovdqu [r15+OREC], ymm0
+    mov eax, edi
+    shl rax, 5
+    vmovdqu64 zmm0, [r15+rax+COLD]
+    vmovdqu64 zmm1, [r15+rax+COLD+64]
+    vmovdqu64 zmm2, [r15+rax+COLD+128]
+    vmovdqu64 [r15+rax+COLD+64], zmm0
+    vmovdqu64 [r15+rax+COLD+128], zmm1
+    vmovdqu64 [r15+rax+COLD+192], zmm2
+    add r14, 2
+    ret
+9:
+    call open2
+    mov qword ptr [r15+rdi*4+OREC], 0
+    vmovdqu [r15+rdi*8+CXC], xmm14
+    vmovdqu [r15+rdi*8+BXC], xmm14
+    vmovdqu [r15+rdi*8+BYC], xmm15
+    vmovdqu [r15+rdi*8+TYC], xmm10
+    vmovdqu [r15+rdi*8+DXC], xmm11
+    vmovdqu [r15+rdi*8+N1C], xmm12
+    vmovdqu [r15+rdi*8+N2C], xmm13
+    mov eax, edi
+    shl rax, 5
+    ret
+endfn insert_pair
+
 fn insert_minima
     push rbx
     push rax
@@ -2115,65 +2178,7 @@ fn insert_minima
     vpunpcklqdq xmm14, xmm14, xmm14
     vmovq xmm15, r9
     vpunpcklqdq xmm15, xmm15, xmm15
-    cmp r14, 6
-    ja 9f
-    mov eax, 3
-    shlx eax, eax, edi
-    kmovb k5, eax
-    knotb k6, k5
-    vpexpandq zmm0{k6}{z}, [r15+CXC]
-    vpexpandq zmm1{k6}{z}, [r15+BXC]
-    vpexpandq zmm2{k6}{z}, [r15+BYC]
-    vpexpandq zmm3{k6}{z}, [r15+TYC]
-    vpexpandq zmm4{k6}{z}, [r15+DXC]
-    vpexpandq zmm5{k6}{z}, [r15+N1C]
-    vpexpandq zmm6{k6}{z}, [r15+N2C]
-    vpexpandq zmm0{k5}, zmm14
-    vpexpandq zmm1{k5}, zmm14
-    vpexpandq zmm2{k5}, zmm15
-    vpexpandq zmm3{k5}, zmm10
-    vpexpandq zmm4{k5}, zmm11
-    vpexpandq zmm5{k5}, zmm12
-    vpexpandq zmm6{k5}, zmm13
-    vmovdqa64 [r15+CXC], zmm0
-    vmovdqa64 [r15+BXC], zmm1
-    vmovdqa64 [r15+BYC], zmm2
-    vmovdqa64 [r15+TYC], zmm3
-    vmovdqa64 [r15+DXC], zmm4
-    vmovdqa64 [r15+N1C], zmm5
-    vmovdqa64 [r15+N2C], zmm6
-    vmovdqa64 [r15+CXC+64], zmm24
-    vmovdqa64 [r15+BXC+64], zmm24
-    vmovdqa64 [r15+BYC+64], zmm26
-    vmovdqa64 [r15+DXC+64], zmm26
-    vmovdqa64 [r15+TYC+64], zmm25
-    vmovdqa64 [r15+N1C+64], zmm25
-    vmovdqa64 [r15+N2C+64], zmm25
-    vpexpandd ymm0{k6}{z}, [r15+OREC]
-    vmovdqu [r15+OREC], ymm0
-    mov eax, edi
-    shl rax, 5
-    vmovdqu64 zmm0, [r15+rax+COLD]
-    vmovdqu64 zmm1, [r15+rax+COLD+64]
-    vmovdqu64 zmm2, [r15+rax+COLD+128]
-    vmovdqu64 [r15+rax+COLD+64], zmm0
-    vmovdqu64 [r15+rax+COLD+128], zmm1
-    vmovdqu64 [r15+rax+COLD+192], zmm2
-    add r14, 2
-    jmp 91f
-9:
-    call open2
-    mov qword ptr [r15+rdi*4+OREC], 0
-    vmovdqu [r15+rdi*8+CXC], xmm14
-    vmovdqu [r15+rdi*8+BXC], xmm14
-    vmovdqu [r15+rdi*8+BYC], xmm15
-    vmovdqu [r15+rdi*8+TYC], xmm10
-    vmovdqu [r15+rdi*8+DXC], xmm11
-    vmovdqu [r15+rdi*8+N1C], xmm12
-    vmovdqu [r15+rdi*8+N2C], xmm13
-    mov eax, edi
-    shl rax, 5
-91:
+    call insert_pair
     vmovdqu ymm0, [r15+H_NEWL]
     vmovdqu ymm1, [r15+H_NEWR]
     vmovdqu [r15+rax+COLD], ymm0
@@ -2917,9 +2922,8 @@ fn add_node
     jmp 45b
 endfn add_node
 
-fn intersect
+fn build_nodes
     push rbx
-    push rax
     mov dword ptr [r15+H_NODEEND], NODES
     mov rax, 0x8000000000000000
     vpbroadcastq zmm1, rax
@@ -3096,28 +3100,25 @@ fn intersect
     add rbx, rbx
     jmp .Lix_level
 .Lix_sort:
+    pop rbx
     mov eax, [r15+H_NODEEND]
     cmp eax, NODES+32
-    jbe 1f
-    call sort_nodes
-1:
-    lea rbx, [r15+NODES]
-.Lix_node:
-    mov eax, [r15+H_NODEEND]
-    add rax, r15
-    cmp rbx, rax
-    jae .Lix_done
+    ja sort_nodes
+    ret
+endfn build_nodes
+
+.macro next_node
     mov ecx, [rbx+NA]
     mov edx, [rbx+NB]
     mov edi, [r15+rcx*4+WHERE]
     mov esi, [r15+rdx*4+WHERE]
     sub esi, edi
     cmp esi, 1
-    je 4f
+    je 774f
     cmp esi, -1
-    je 4f
+    je 774f
     mov r8, rbx
-2:
+772:
     add r8, 32
     mov ecx, [r8+NA]
     mov edx, [r8+NB]
@@ -3125,17 +3126,30 @@ fn intersect
     mov esi, [r15+rdx*4+WHERE]
     sub esi, edi
     cmp esi, 1
-    je 3f
+    je 773f
     cmp esi, -1
-    jne 2b
-3:
+    jne 772b
+773:
     swap32 rbx, r8
-4:
+774:
     mov [r15+rdx*4+WHERE], edi
     lea eax, [rdi+1]
     mov [r15+rcx*4+WHERE], eax
     mov r9, [rbx]
     mov r8, [rbx+8]
+.endm
+
+fn intersect
+    push rbx
+    push rax
+    call build_nodes
+    lea rbx, [r15+NODES]
+.Lix_node:
+    mov eax, [r15+H_NODEEND]
+    add rax, r15
+    cmp rbx, rax
+    jae .Lix_done
+    next_node
     call cross
     test rdi, rdi
     jz 5f
@@ -3472,8 +3486,149 @@ fn fill_x
     ret
 endfn fill_x
 
-fn sweep
-    push rax
+fn grow_tops
+    add ecx, 64
+    mov [r15+H_HW], ecx
+    lea eax, [r14+7]
+    and eax, -8
+1:
+    vmovdqa64 [r15+rax*8+TYC], zmm25
+    add eax, 8
+    cmp eax, ecx
+    jb 1b
+    ret
+endfn grow_tops
+
+.macro beam_positions
+    vpbroadcastq zmm16, r13
+    lea ecx, [r14+63]
+    and ecx, -64
+    cmp ecx, [r15+H_HW]
+    jbe 771f
+    call grow_tops
+771:
+    vmovdqa64 zmm17, zmm25
+    vpsubq zmm18, zmm25, zmm16
+    kxorb k4, k4, k4
+    xor ecx, ecx
+    lea r8, [r15+H_SPOT]
+772:
+    xor eax, eax
+    lea r10, [rcx+64]
+    cmp r10, r14
+    cmova r10, r14
+.p2align 5
+773:
+    vmovdqa64 zmm4, [r15+rcx*8+TYC]
+    vpsubq zmm0, zmm16, [r15+rcx*8+BYC]
+    vpsubq zmm4, zmm4, zmm16
+    vcvtqq2pd zmm0, zmm0
+    vpmaxuq zmm18, zmm18, zmm4
+    vmulpd zmm0, zmm0, [r15+rcx*8+DXC]
+    vptestnmq k2, zmm4, zmm4
+    vcvtpd2qq zmm0, zmm0
+    vpaddq zmm0, zmm0, [r15+rcx*8+BXC]
+    kmovb edx, k2
+    vmovdqa64 [r15+rcx*8+CXC], zmm0
+    valignq zmm1, zmm0, zmm17, 7
+    vmovdqa64 zmm17, zmm0
+    vpcmpgtq k1, zmm1, zmm0
+    korb k4, k4, k1
+    shlx rdx, rdx, rcx
+    or rax, rdx
+    add rcx, 8
+    cmp rcx, r10
+    jb 773b
+    mov [r8], rax
+    add r8, 8
+    cmp rcx, r14
+    jb 772b
+    vextracti64x4 ymm1, zmm18, 1
+    vpmaxuq ymm1, ymm1, ymm18
+    vextracti128 xmm2, ymm1, 1
+    vpmaxuq xmm1, xmm1, xmm2
+    vpunpckhqdq xmm2, xmm1, xmm1
+    vpmaxuq xmm1, xmm1, xmm2
+    vmovq rbp, xmm1
+    add rbp, r13
+    xor ecx, ecx
+    mov [r15+H_GROUP], rcx
+    mov [r15+H_SHIFT], rcx
+    lea rcx, [r14+63]
+    shr rcx, 6
+    mov [r15+H_GROUPS], rcx
+    mov rbx, [r15+H_SPOT]
+.endm
+
+.macro beam_tops
+    vpbroadcastq zmm16, r13
+    vpsubq zmm18, zmm25, zmm16
+    lea r8, [r15+H_SPOT]
+    xor ecx, ecx
+.p2align 5
+773:
+    vmovdqa64 zmm0, [r15+rcx*8+TYC]
+    vmovdqa64 zmm1, [r15+rcx*8+TYC+64]
+    vmovdqa64 zmm2, [r15+rcx*8+TYC+128]
+    vmovdqa64 zmm3, [r15+rcx*8+TYC+192]
+    vmovdqa64 zmm4, [r15+rcx*8+TYC+256]
+    vmovdqa64 zmm5, [r15+rcx*8+TYC+320]
+    vmovdqa64 zmm6, [r15+rcx*8+TYC+384]
+    vmovdqa64 zmm7, [r15+rcx*8+TYC+448]
+    vpsubq zmm0, zmm0, zmm16
+    vpsubq zmm1, zmm1, zmm16
+    vpsubq zmm2, zmm2, zmm16
+    vpsubq zmm3, zmm3, zmm16
+    vpsubq zmm4, zmm4, zmm16
+    vpsubq zmm5, zmm5, zmm16
+    vpsubq zmm6, zmm6, zmm16
+    vpsubq zmm7, zmm7, zmm16
+    vptestnmq k0, zmm0, zmm0
+    vptestnmq k1, zmm1, zmm1
+    vptestnmq k2, zmm2, zmm2
+    vptestnmq k3, zmm3, zmm3
+    vptestnmq k4, zmm4, zmm4
+    vptestnmq k5, zmm5, zmm5
+    vptestnmq k6, zmm6, zmm6
+    vptestnmq k7, zmm7, zmm7
+    vpmaxuq zmm0, zmm0, zmm1
+    vpmaxuq zmm2, zmm2, zmm3
+    vpmaxuq zmm4, zmm4, zmm5
+    vpmaxuq zmm6, zmm6, zmm7
+    kunpckbw k0, k1, k0
+    kunpckbw k2, k3, k2
+    kunpckbw k4, k5, k4
+    kunpckbw k6, k7, k6
+    vpmaxuq zmm0, zmm0, zmm2
+    vpmaxuq zmm4, zmm4, zmm6
+    kunpckwd k0, k2, k0
+    kunpckwd k4, k6, k4
+    vpmaxuq zmm0, zmm0, zmm4
+    kunpckdq k0, k4, k0
+    vpmaxuq zmm18, zmm18, zmm0
+    kmovq [r8], k0
+    add r8, 8
+    add rcx, 64
+    cmp rcx, r14
+    jb 773b
+    vextracti64x4 ymm1, zmm18, 1
+    vpmaxuq ymm1, ymm1, ymm18
+    vextracti128 xmm2, ymm1, 1
+    vpmaxuq xmm1, xmm1, xmm2
+    vpunpckhqdq xmm2, xmm1, xmm1
+    vpmaxuq xmm1, xmm1, xmm2
+    vmovq rbp, xmm1
+    add rbp, r13
+    xor ecx, ecx
+    mov [r15+H_GROUP], rcx
+    mov [r15+H_SHIFT], rcx
+    lea rcx, [r14+63]
+    shr rcx, 6
+    mov [r15+H_GROUPS], rcx
+    mov rbx, [r15+H_SPOT]
+.endm
+
+.macro begin_sweep
     lea rsi, [r15+MINS]
     mov edi, [r15+H_NMIN]
     add rdi, r15
@@ -3490,6 +3645,11 @@ fn sweep
     not rcx
     vpbroadcastq zmm24, rcx
     vpxorq zmm26, zmm26, zmm26
+.endm
+
+fn sweep
+    push rax
+    begin_sweep
     cmp r13, rbp
     je .Lsw_done
 .Lsw_outer:
@@ -3962,63 +4122,7 @@ fn sweep
 
 .p2align 5
 .Lwd_beam:
-    vpbroadcastq zmm16, r13
-    lea ecx, [r14+63]
-    and ecx, -64
-    cmp ecx, [r15+H_HW]
-    ja .Lwd_grow
-.Lwd_grown:
-    vmovdqa64 zmm17, zmm25
-    vpsubq zmm18, zmm25, zmm16
-    kxorb k4, k4, k4
-    xor ecx, ecx
-    lea r8, [r15+H_SPOT]
-.Lwd_group:
-    xor eax, eax
-    lea r10, [rcx+64]
-    cmp r10, r14
-    cmova r10, r14
-.p2align 5
-1:
-    vmovdqa64 zmm4, [r15+rcx*8+TYC]
-    vpsubq zmm0, zmm16, [r15+rcx*8+BYC]
-    vpsubq zmm4, zmm4, zmm16
-    vcvtqq2pd zmm0, zmm0
-    vpmaxuq zmm18, zmm18, zmm4
-    vmulpd zmm0, zmm0, [r15+rcx*8+DXC]
-    vptestnmq k2, zmm4, zmm4
-    vcvtpd2qq zmm0, zmm0
-    vpaddq zmm0, zmm0, [r15+rcx*8+BXC]
-    kmovb edx, k2
-    vmovdqa64 [r15+rcx*8+CXC], zmm0
-    valignq zmm1, zmm0, zmm17, 7
-    vmovdqa64 zmm17, zmm0
-    vpcmpgtq k1, zmm1, zmm0
-    korb k4, k4, k1
-    shlx rdx, rdx, rcx
-    or rax, rdx
-    add rcx, 8
-    cmp rcx, r10
-    jb 1b
-    mov [r8], rax
-    add r8, 8
-    cmp rcx, r14
-    jb .Lwd_group
-    vextracti64x4 ymm1, zmm18, 1
-    vpmaxuq ymm1, ymm1, ymm18
-    vextracti128 xmm2, ymm1, 1
-    vpmaxuq xmm1, xmm1, xmm2
-    vpunpckhqdq xmm2, xmm1, xmm1
-    vpmaxuq xmm1, xmm1, xmm2
-    vmovq rbp, xmm1
-    add rbp, r13
-    xor ecx, ecx
-    mov [r15+H_GROUP], rcx
-    mov [r15+H_SHIFT], rcx
-    lea rcx, [r14+63]
-    shr rcx, 6
-    mov [r15+H_GROUPS], rcx
-    mov rbx, [r15+H_SPOT]
+    beam_positions
     kortestb k4, k4
     jnz .Lwd_unsorted
     cmp r14, 24
@@ -4221,17 +4325,6 @@ fn sweep
     call intersect
     call tops
     jmp .Lsw_after_tops
-.Lwd_grow:
-    add ecx, 64
-    mov [r15+H_HW], ecx
-    lea eax, [r14+7]
-    and eax, -8
-1:
-    vmovdqa64 [r15+rax*8+TYC], zmm25
-    add eax, 8
-    cmp eax, ecx
-    jb 1b
-    jmp .Lwd_grown
 
 .Lwd_lazy:
     mov dword ptr [r15+H_RUN], 0
@@ -4240,71 +4333,7 @@ fn sweep
     jmp .Lwl_event
 .p2align 5
 .Lwl_beam:
-    vpbroadcastq zmm16, r13
-    vpsubq zmm18, zmm25, zmm16
-    lea r8, [r15+H_SPOT]
-    xor ecx, ecx
-.p2align 5
-1:
-    vmovdqa64 zmm0, [r15+rcx*8+TYC]
-    vmovdqa64 zmm1, [r15+rcx*8+TYC+64]
-    vmovdqa64 zmm2, [r15+rcx*8+TYC+128]
-    vmovdqa64 zmm3, [r15+rcx*8+TYC+192]
-    vmovdqa64 zmm4, [r15+rcx*8+TYC+256]
-    vmovdqa64 zmm5, [r15+rcx*8+TYC+320]
-    vmovdqa64 zmm6, [r15+rcx*8+TYC+384]
-    vmovdqa64 zmm7, [r15+rcx*8+TYC+448]
-    vpsubq zmm0, zmm0, zmm16
-    vpsubq zmm1, zmm1, zmm16
-    vpsubq zmm2, zmm2, zmm16
-    vpsubq zmm3, zmm3, zmm16
-    vpsubq zmm4, zmm4, zmm16
-    vpsubq zmm5, zmm5, zmm16
-    vpsubq zmm6, zmm6, zmm16
-    vpsubq zmm7, zmm7, zmm16
-    vptestnmq k0, zmm0, zmm0
-    vptestnmq k1, zmm1, zmm1
-    vptestnmq k2, zmm2, zmm2
-    vptestnmq k3, zmm3, zmm3
-    vptestnmq k4, zmm4, zmm4
-    vptestnmq k5, zmm5, zmm5
-    vptestnmq k6, zmm6, zmm6
-    vptestnmq k7, zmm7, zmm7
-    vpmaxuq zmm0, zmm0, zmm1
-    vpmaxuq zmm2, zmm2, zmm3
-    vpmaxuq zmm4, zmm4, zmm5
-    vpmaxuq zmm6, zmm6, zmm7
-    kunpckbw k0, k1, k0
-    kunpckbw k2, k3, k2
-    kunpckbw k4, k5, k4
-    kunpckbw k6, k7, k6
-    vpmaxuq zmm0, zmm0, zmm2
-    vpmaxuq zmm4, zmm4, zmm6
-    kunpckwd k0, k2, k0
-    kunpckwd k4, k6, k4
-    vpmaxuq zmm0, zmm0, zmm4
-    kunpckdq k0, k4, k0
-    vpmaxuq zmm18, zmm18, zmm0
-    kmovq [r8], k0
-    add r8, 8
-    add rcx, 64
-    cmp rcx, r14
-    jb 1b
-    vextracti64x4 ymm1, zmm18, 1
-    vpmaxuq ymm1, ymm1, ymm18
-    vextracti128 xmm2, ymm1, 1
-    vpmaxuq xmm1, xmm1, xmm2
-    vpunpckhqdq xmm2, xmm1, xmm1
-    vpmaxuq xmm1, xmm1, xmm2
-    vmovq rbp, xmm1
-    add rbp, r13
-    xor ecx, ecx
-    mov [r15+H_GROUP], rcx
-    mov [r15+H_SHIFT], rcx
-    lea rcx, [r14+63]
-    shr rcx, 6
-    mov [r15+H_GROUPS], rcx
-    mov rbx, [r15+H_SPOT]
+    beam_tops
     test rbx, rbx
     jnz .Lwl_event
     jmp .Lwl_group_done
@@ -5814,6 +5843,20 @@ fn ring_fast
     jmp emit
 endfn ring_fast
 
+fn count_output
+    mov rax, [r15+H_OUTPEND]
+    lea rcx, [r15+OUTP]
+    sub rax, rcx
+    shr rax, 4
+    mov [r15+H_NPOINTS], rax
+    mov rax, [r15+H_OUTCEND]
+    lea rcx, [r15+OUTC]
+    sub rax, rcx
+    shr rax, 2
+    mov [r15+H_NPATHS], eax
+    ret
+endfn count_output
+
 fn build_paths
     push rbx
     mov ebx, RECS+16
@@ -5834,16 +5877,7 @@ fn build_paths
     call place_rec
     jmp 2b
 3:
-    mov rax, [r15+H_OUTPEND]
-    lea rcx, [r15+OUTP]
-    sub rax, rcx
-    shr rax, 4
-    mov [r15+H_NPOINTS], rax
-    mov rax, [r15+H_OUTCEND]
-    lea rcx, [r15+OUTC]
-    sub rax, rcx
-    shr rax, 2
-    mov [r15+H_NPATHS], eax
+    call count_output
     pop rbx
     ret
 endfn build_paths
@@ -5862,6 +5896,1546 @@ fn set_fill
     ret
 endfn set_fill
 
+.set M_OPEN, 16
+.set M_OEND, 32
+.set V_CLIP, 1
+.set V_OPEN, 2
+.set V_START, 4
+.set V_END, 8
+
+fn load_open_views
+    push rax
+    mov [r15+H_T0], rdi
+    mov [r15+H_T1], rsi
+1:
+    cmp qword ptr [r15+H_T1], 0
+    je 2f
+    mov rax, [r15+H_T0]
+    mov rsi, [rax]
+    mov rdx, [rax+8]
+    call load_open
+    add qword ptr [r15+H_T0], 16
+    dec qword ptr [r15+H_T1]
+    jmp 1b
+2:
+    pop rax
+    ret
+endfn load_open_views
+
+.macro open_minimum flags
+    vpermilpd xmm6, [r15+r9], 1
+    vmovupd [r11], xmm6
+    mov eax, r9d
+    mov [r11+MVB], eax
+    or eax, \flags
+    mov [r11+MVF], eax
+    mov [r11+MMB], ebp
+    add r11, 32
+.endm
+
+fn load_open
+    cmp rdx, 2
+    jb 99f
+    mov eax, [r15+H_PTSEND]
+    lea rcx, [rdx+4]
+    shl rcx, 4
+    add rcx, rax
+    capacity rcx, PTS+16*MAXN
+    mov r11d, [r15+H_NMIN]
+    lea rcx, [rdx+4]
+    shl rcx, 5
+    add rcx, r11
+    capacity rcx, MINS+32*MAXM
+    lea rdi, [r15+rax+16]
+    shl rdx, 4
+    add rdx, rsi
+    vmovdqu xmm0, [rsi]
+    vmovdqu [rdi], xmm0
+    lea rcx, [rdi+16]
+    add rsi, 16
+    mov r8, [rdi]
+    mov r9, [rdi+8]
+1:
+    mov rax, [rsi]
+    mov r10, [rsi+8]
+    add rsi, 16
+    mov [rcx], rax
+    mov [rcx+8], r10
+    xor r8, rax
+    xor r9, r10
+    or r8, r9
+    lea r9, [rcx+16]
+    cmovnz rcx, r9
+    mov r8, rax
+    mov r9, r10
+    cmp rsi, rdx
+    jb 1b
+    mov rdx, rcx
+    sub rdx, rdi
+    cmp rdx, 32
+    jb 99f
+    vmovdqu xmm0, [rcx-16]
+    vmovdqu [rdi-16], xmm0
+    vmovdqu xmm0, [rdi]
+    vmovdqu [rcx], xmm0
+    mov r8d, [r15+H_NLOADS]
+    lea r9d, [r8+1]
+    capacity r9d, MAXR
+    mov [r15+H_NLOADS], r9d
+    shl r8, 4
+    mov r9, rdi
+    sub r9, r15
+    mov [r15+r8+LOADS], r9d
+    mov eax, edx
+    shr eax, 4
+    mov [r15+r8+LOADS+4], eax
+    mov dword ptr [r15+r8+LOADS+8], 2
+    lea rax, [rcx+16]
+    sub rax, r15
+    mov [r15+H_PTSEND], eax
+    add r11, r15
+    mov r10, [rdi+8]
+    lea rsi, [rdi+16]
+2:
+    cmp [rsi+8], r10
+    jne 3f
+    add rsi, 16
+    cmp rsi, rcx
+    jb 2b
+    jmp 31f
+3:
+    jl 31f
+    xor r8d, r8d
+    lea ebp, [r9+1]
+    jmp 4f
+31:
+    mov r8d, 1
+    xor ebp, ebp
+    open_minimum V_OPEN+V_START
+4:
+    lea rdx, [rcx-16]
+    mov r10, [rdi+8]
+5:
+    cmp rdi, rdx
+    jae 8f
+    mov rax, [rdi+24]
+    cmp rax, r10
+    mov r10, rax
+    jg 6f
+    jl 7f
+51:
+    add rdi, 16
+    jmp 5b
+6:
+    test r8d, r8d
+    jz 51b
+    xor r8d, r8d
+    mov rbp, rdi
+    sub rbp, r15
+    mov [r11-32+MMF], ebp
+    jmp 51b
+7:
+    test r8d, r8d
+    jnz 51b
+    mov r8d, 1
+    mov r9, rdi
+    sub r9, r15
+    open_minimum V_OPEN
+    jmp 51b
+8:
+    mov r9, rdi
+    sub r9, r15
+    test r8d, r8d
+    jz 9f
+    or r9d, 1
+    mov [r11-32+MMF], r9d
+    jmp 91f
+9:
+    open_minimum V_OPEN+V_END
+    mov dword ptr [r11-32+MMF], 0
+91:
+    sub r11, r15
+    mov [r15+H_NMIN], r11d
+99:
+    ret
+endfn load_open
+
+fn start_open
+    mov eax, [r15+H_RECEND]
+    lea ecx, [rax+16]
+    capacity ecx, RECS+16*MAXR
+    mov [r15+H_RECEND], ecx
+    mov ecx, edi
+    shl rcx, 5
+    xor edx, edx
+    cmp dword ptr [r15+rcx+COLD+WDX], 0
+    setg dl
+    or edx, eax
+    mov [r15+rdi*4+OREC], edx
+start_ring:
+    mov [r15+rax+RPTS], r12d
+    mov dword ptr [r15+rax+ROWN], 0
+    mov dword ptr [r15+rax+RACT], 1
+    mov [r15+r12+OX], r8
+    mov [r15+r12+OY], r9
+    mov [r15+r12+ONEXT], r12d
+    mov [r15+r12+OPREV], r12d
+    mov [r15+r12+OREC_], eax
+    mov dword ptr [r15+r12+OHORZ], 0
+    add r12d, 32
+    capacity r12d, OPS+32*MAXN
+    ret
+endfn start_open
+
+fn start_open_pair
+    mov eax, [r15+H_RECEND]
+    lea ecx, [rax+16]
+    capacity ecx, RECS+16*MAXR
+    mov [r15+H_RECEND], ecx
+    mov ecx, edi
+    shl rcx, 5
+    xor edx, edx
+    cmp dword ptr [r15+rcx+COLD+WDX], 0
+    setg dl
+    or edx, eax
+    mov [r15+rdi*4+OREC], edx
+    xor edx, 1
+    mov [r15+rdi*4+OREC+4], edx
+    jmp start_ring
+endfn start_open_pair
+
+fn add_max_open
+    mov ecx, [r15+rdi*4+OREC]
+    mov edx, [r15+rdi*4+OREC+4]
+    test edx, edx
+    jz fail_capacity
+    xor edx, ecx
+    test edx, 1
+    jz fail_sweep
+    call add_op
+    mov ecx, [r15+rdi*4+OREC]
+    mov edx, [r15+rdi*4+OREC+4]
+    and ecx, -2
+    and edx, -2
+    cmp ecx, edx
+    jne 2f
+    mov [r15+rcx+RPTS], eax
+    mov dword ptr [r15+rcx+RACT], 0
+    mov qword ptr [r15+rdi*4+OREC], 0
+    ret
+2:
+    mov ecx, edi
+    shl rcx, 5
+    cmp dword ptr [r15+rcx+COLD+WDX], 0
+    jge 3f
+    lea rsi, [rdi+1]
+    jmp join_recs
+3:
+    mov rsi, rdi
+    inc rdi
+    call join_recs
+    dec rdi
+    ret
+endfn add_max_open
+
+fn find_partner
+    mov ecx, edi
+    shl rcx, 5
+    mov edx, [r15+rcx+COLD+EID]
+    and edx, -32
+    mov r10, [r15+rdi*8+BXC]
+    mov r11, [r15+rdi*8+BYC]
+    lea rax, [rdi+1]
+1:
+    cmp rax, r14
+    jae 3f
+    mov ecx, eax
+    shl rcx, 5
+    mov ecx, [r15+rcx+COLD+EID]
+    and ecx, -32
+    cmp ecx, edx
+    je 9f
+    mov rcx, [r15+rax*8+BYC]
+    cmp rcx, [r15+rax*8+TYC]
+    je 2f
+    cmp rcx, r11
+    jne 3f
+    cmp r10, [r15+rax*8+BXC]
+    jne 3f
+2:
+    inc rax
+    jmp 1b
+3:
+    mov rax, rdi
+4:
+    dec rax
+    js 9f
+    mov ecx, eax
+    shl rcx, 5
+    mov ecx, [r15+rcx+COLD+EID]
+    and ecx, -32
+    cmp ecx, edx
+    je 9f
+    mov rcx, [r15+rax*8+BYC]
+    cmp rcx, [r15+rax*8+TYC]
+    je 4b
+    cmp rcx, r11
+    jne 5f
+    cmp r10, [r15+rax*8+BXC]
+    je 4b
+5:
+    mov rax, -1
+9:
+    ret
+endfn find_partner
+
+fn cross_open
+    push rbx
+    mov ebx, edi
+    shl rbx, 5
+    lea rbx, [r15+rbx+COLD]
+    mov eax, [rbx+META]
+    mov ecx, [rbx+32+META]
+    test eax, M_OPEN
+    jnz 2f
+    test ecx, M_OPEN
+    jnz 3f
+    mov esi, [rbx+WDX]
+    mov edx, [rbx+32+WDX]
+    mov eax, [rbx+WC]
+    mov ecx, [rbx+32+WC]
+    lea r10d, [rax+rdx]
+    neg eax
+    test r10d, r10d
+    cmovnz eax, r10d
+    mov r11d, ecx
+    neg ecx
+    sub r11d, esi
+    cmovnz ecx, r11d
+    mov [rbx+WC], eax
+    mov [rbx+32+WC], ecx
+    jmp 70f
+2:
+    test ecx, M_OPEN
+    jnz 70f
+    mov eax, [rbx+32+WC]
+    jmp 4f
+3:
+    mov eax, [rbx+WC]
+    inc rdi
+4:
+    inc eax
+    test eax, -3
+    jnz 60f
+    cmp dword ptr [r15+rdi*4+OREC], 0
+    je 5f
+    call add_op
+    mov dword ptr [r15+rdi*4+OREC], 0
+    jmp 60f
+5:
+    mov eax, edi
+    shl rax, 5
+    mov eax, [r15+rax+COLD+EID]
+    and eax, -32
+    cmp [r15+rax+MX], r8
+    jne 6f
+    cmp [r15+rax+MY], r9
+    jne 6f
+    test dword ptr [r15+rax+MVF], V_START+V_END
+    jnz 6f
+    call find_partner
+    test rax, rax
+    js 6f
+    mov edx, [r15+rax*4+OREC]
+    test edx, edx
+    jz 6f
+    and edx, -2
+    mov ecx, edi
+    shl rcx, 5
+    xor r10d, r10d
+    cmp dword ptr [r15+rcx+COLD+WDX], 0
+    setg r10b
+    or r10d, edx
+    mov [r15+rdi*4+OREC], r10d
+    xor r10d, 1
+    mov [r15+rax*4+OREC], r10d
+    jmp 60f
+6:
+    call start_open
+60:
+    mov rdi, rbx
+    sub rdi, r15
+    sub rdi, COLD
+    shr rdi, 5
+70:
+    rol qword ptr [r15+rdi*4+OREC], 32
+    vpermilpd xmm0, [r15+rdi*8+CXC], 1
+    vpermilpd xmm1, [r15+rdi*8+BXC], 1
+    vpermilpd xmm2, [r15+rdi*8+BYC], 1
+    vpermilpd xmm3, [r15+rdi*8+TYC], 1
+    vpermilpd xmm4, [r15+rdi*8+DXC], 1
+    vpermilpd xmm7, [r15+rdi*8+N1C], 1
+    vpermilpd xmm8, [r15+rdi*8+N2C], 1
+    vmovupd [r15+rdi*8+N1C], xmm7
+    vmovupd [r15+rdi*8+N2C], xmm8
+    vmovdqu ymm5, [rbx]
+    vmovdqu ymm6, [rbx+32]
+    vmovupd [r15+rdi*8+CXC], xmm0
+    vmovupd [r15+rdi*8+BXC], xmm1
+    vmovupd [r15+rdi*8+BYC], xmm2
+    vmovupd [r15+rdi*8+TYC], xmm3
+    vmovupd [r15+rdi*8+DXC], xmm4
+    vmovdqu [rbx], ymm6
+    vmovdqu [rbx+32], ymm5
+    pop rbx
+    ret
+endfn cross_open
+
+fn advance_open
+    mov ecx, edi
+    shl rcx, 5
+    mov eax, [r15+rcx+COLD+VTOP]
+    movsxd rdx, dword ptr [r15+rcx+COLD+DIR]
+    lea r10, [rax+rdx]
+    mov [r15+rcx+COLD+VTOP], r10d
+    lea r11, [r10+rdx]
+    add rdx, r11
+    vmovdqu xmm0, [r15+rax]
+    vmovdqu xmm1, [r15+r10]
+    mov r8, [r15+rax]
+    mov r9, [r15+rax+8]
+    mov rax, [r15+r11+8]
+    mov rdx, [r15+rdx+8]
+    mov [r15+rdi*8+N1C], rax
+    mov [r15+rdi*8+N2C], rdx
+    mov rax, [r15+r10+8]
+    mov [r15+rdi*8+BXC], r8
+    mov [r15+rdi*8+CXC], r8
+    mov [r15+rdi*8+BYC], r9
+    mov [r15+rdi*8+TYC], rax
+    cmp rax, r9
+    je 1f
+    vpsubq xmm2, xmm1, xmm0
+    vcvtqq2pd xmm2, xmm2
+    vunpckhpd xmm3, xmm2, xmm2
+    vdivsd xmm3, xmm2, xmm3
+    vmovsd [r15+rdi*8+DXC], xmm3
+    cmp rbp, rax
+    cmovl rbp, rax
+    ret
+1:
+    test dword ptr [r15+rcx+COLD+META], M_OPEN
+    jz trim
+    mov rax, [rip+c_dblmax]
+    mov rdx, rax
+    btc rdx, 63
+    cmp [r15+r10], r8
+    cmovg rax, rdx
+    mov [r15+rdi*8+DXC], rax
+    ret
+endfn advance_open
+
+.macro squeeze1 col, fill
+    vmovdqa64 zmm1, [r15+\col]
+    vmovdqa64 zmm0, \fill
+    vpcompressq zmm0{k5}, zmm1
+    vmovdqa64 [r15+\col], zmm0
+.endm
+
+fn erase1
+    cmp r14, 8
+    ja 1f
+    mov edx, 1
+    shlx edx, edx, edi
+    not edx
+    kmovb k5, edx
+    mov eax, edi
+    shl eax, 5
+    vmovdqu64 zmm0, [r15+rax+COLD+32]
+    vmovdqu64 zmm1, [r15+rax+COLD+96]
+    vmovdqu64 zmm2, [r15+rax+COLD+160]
+    vmovdqu64 zmm3, [r15+rax+COLD+224]
+    vmovdqu64 [r15+rax+COLD], zmm0
+    vmovdqu64 [r15+rax+COLD+64], zmm1
+    vmovdqu64 [r15+rax+COLD+128], zmm2
+    vmovdqu64 [r15+rax+COLD+192], zmm3
+    squeeze1 CXC, zmm24
+    squeeze1 BXC, zmm24
+    squeeze1 BYC, zmm26
+    squeeze1 DXC, zmm26
+    squeeze1 TYC, zmm25
+    squeeze1 N1C, zmm25
+    squeeze1 N2C, zmm25
+    vmovdqu ymm1, [r15+OREC]
+    vpcompressd ymm1{k5}, ymm1
+    vmovdqu [r15+OREC], ymm1
+    dec r14
+    ret
+1:
+    lea rcx, [r14+7]
+    mov rax, rdi
+    mov edx, edi
+    shl rdx, 5
+2:
+    vmovdqu64 zmm0, [r15+rax*8+CXC+8]
+    vmovdqu64 zmm1, [r15+rax*8+BXC+8]
+    vmovdqu64 zmm2, [r15+rax*8+BYC+8]
+    vmovdqu64 zmm3, [r15+rax*8+TYC+8]
+    vmovdqu64 zmm4, [r15+rax*8+DXC+8]
+    vmovdqu64 zmm6, [r15+rax*8+N1C+8]
+    vmovdqu64 zmm7, [r15+rax*8+N2C+8]
+    vmovdqu ymm5, [r15+rax*4+OREC+4]
+    vmovdqu64 [r15+rax*8+CXC], zmm0
+    vmovdqu64 [r15+rax*8+BXC], zmm1
+    vmovdqu64 [r15+rax*8+BYC], zmm2
+    vmovdqu64 [r15+rax*8+TYC], zmm3
+    vmovdqu64 [r15+rax*8+DXC], zmm4
+    vmovdqu64 [r15+rax*8+N1C], zmm6
+    vmovdqu64 [r15+rax*8+N2C], zmm7
+    vmovdqu [r15+rax*4+OREC], ymm5
+    add rax, 8
+    cmp rax, rcx
+    jb 2b
+    lea rax, [rdi+1]
+3:
+    vmovdqu64 zmm0, [r15+rdx+COLD+32]
+    vmovdqu64 [r15+rdx+COLD], zmm0
+    add rdx, 64
+    add rax, 2
+    cmp rax, r14
+    jb 3b
+    dec r14
+    ret
+endfn erase1
+
+.macro spread1 col, fill, value
+    vpexpandq zmm0{k6}{z}, [r15+\col]
+    vpbroadcastq zmm0{k5}, \value
+    vmovdqa64 [r15+\col], zmm0
+    vmovdqa64 [r15+\col+64], \fill
+.endm
+
+fn open1
+    cmp r14, 7
+    ja 1f
+    mov eax, 1
+    shlx eax, eax, edi
+    kmovb k5, eax
+    knotb k6, k5
+    spread1 CXC, zmm24, xmm14
+    spread1 BXC, zmm24, xmm14
+    spread1 BYC, zmm26, xmm15
+    spread1 TYC, zmm25, xmm10
+    spread1 DXC, zmm26, xmm11
+    spread1 N1C, zmm25, xmm12
+    spread1 N2C, zmm25, xmm13
+    vpexpandd ymm0{k6}{z}, [r15+OREC]
+    vmovdqu [r15+OREC], ymm0
+    mov eax, edi
+    shl eax, 5
+    vmovdqu64 zmm0, [r15+rax+COLD]
+    vmovdqu64 zmm1, [r15+rax+COLD+64]
+    vmovdqu64 zmm2, [r15+rax+COLD+128]
+    vmovdqu64 zmm3, [r15+rax+COLD+192]
+    vmovdqu64 [r15+rax+COLD+32], zmm0
+    vmovdqu64 [r15+rax+COLD+96], zmm1
+    vmovdqu64 [r15+rax+COLD+160], zmm2
+    vmovdqu64 [r15+rax+COLD+224], zmm3
+    inc r14
+    ret
+1:
+    lea rax, [r14+7]
+    sub rax, rdi
+    and rax, -8
+    add rax, rdi
+2:
+    vmovdqu64 zmm0, [r15+rax*8+CXC]
+    vmovdqu64 zmm1, [r15+rax*8+BXC]
+    vmovdqu64 zmm2, [r15+rax*8+BYC]
+    vmovdqu64 zmm3, [r15+rax*8+TYC]
+    vmovdqu64 zmm4, [r15+rax*8+DXC]
+    vmovdqu64 zmm6, [r15+rax*8+N1C]
+    vmovdqu64 zmm7, [r15+rax*8+N2C]
+    vmovdqu ymm5, [r15+rax*4+OREC]
+    vmovdqu64 [r15+rax*8+CXC+8], zmm0
+    vmovdqu64 [r15+rax*8+BXC+8], zmm1
+    vmovdqu64 [r15+rax*8+BYC+8], zmm2
+    vmovdqu64 [r15+rax*8+TYC+8], zmm3
+    vmovdqu64 [r15+rax*8+DXC+8], zmm4
+    vmovdqu64 [r15+rax*8+N1C+8], zmm6
+    vmovdqu64 [r15+rax*8+N2C+8], zmm7
+    vmovdqu [r15+rax*4+OREC+4], ymm5
+    sub rax, 8
+    cmp rax, rdi
+    jge 2b
+    mov edx, edi
+    shl rdx, 5
+    mov rax, r14
+    shl rax, 5
+3:
+    cmp rax, rdx
+    jle 4f
+    sub rax, 64
+    vmovdqu64 zmm0, [r15+rax+COLD]
+    vmovdqu64 [r15+rax+COLD+32], zmm0
+    jmp 3b
+4:
+    mov dword ptr [r15+rdi*4+OREC], 0
+    vmovq [r15+rdi*8+CXC], xmm14
+    vmovq [r15+rdi*8+BXC], xmm14
+    vmovq [r15+rdi*8+BYC], xmm15
+    vmovq [r15+rdi*8+TYC], xmm10
+    vmovq [r15+rdi*8+DXC], xmm11
+    vmovq [r15+rdi*8+N1C], xmm12
+    vmovq [r15+rdi*8+N2C], xmm13
+    inc r14
+    capacity r14, MAXK-16
+    ret
+endfn open1
+
+fn place_new
+    vpbroadcastq zmm0, r8
+    xor edi, edi
+3:
+    vpcmpleq k1, zmm0, [r15+rdi*8+CXC]
+    kortestb k1, k1
+    jnz 4f
+    add rdi, 8
+    jmp 3b
+4:
+    kmovb eax, k1
+    tzcnt eax, eax
+    add rdi, rax
+5:
+    cmp rdi, r14
+    jae 6f
+    cmp [r15+rdi*8+CXC], r8
+    jl 51f
+    jg 6f
+    lea rsi, [r15+H_NEWL]
+    call order_tie
+    jz 6f
+51:
+    inc rdi
+    jmp 5b
+6:
+    mov eax, edi
+    shl rax, 5
+    lea rax, [r15+rax+COLD]
+    lea r11, [r15+COLD]
+    xor ecx, ecx
+    xor edx, edx
+7:
+    cmp rax, r11
+    je 8f
+    sub rax, 32
+    test dword ptr [rax+META], M_OPEN
+    jnz 7b
+    mov ecx, [rax+WC]
+    mov edx, [rax+WDX]
+8:
+    ret
+endfn place_new
+
+fn open_insert
+    push rbx
+    push rax
+.Loi_next:
+    mov ecx, [r15+H_MINCUR]
+    cmp [r15+rcx+MY], r13
+    jne .Loi_done
+    lea eax, [rcx+32]
+    mov [r15+H_MINCUR], eax
+    lea rsi, [r15+rcx]
+    mov r8, [rsi+MX]
+    mov r9, r13
+    mov eax, [rsi+MVF]
+    mov edx, eax
+    and edx, V_CLIP
+    mov r10d, eax
+    and r10d, V_OPEN
+    shl r10d, 3
+    or edx, r10d
+    mov [r15+H_TYPE], edx
+    test eax, V_START+V_END
+    jnz .Loi_single
+    and eax, -16
+    vmovdqu xmm0, [r15+rax]
+    mov edx, [rsi+MVB]
+    vmovdqu xmm1, [r15+rdx-16]
+    vmovdqu xmm2, [r15+rax+16]
+    vpsubq xmm3, xmm1, xmm0
+    vpsubq xmm4, xmm2, xmm0
+    vcvtqq2pd xmm3, xmm3
+    vcvtqq2pd xmm4, xmm4
+    vunpckhpd xmm5, xmm3, xmm3
+    vunpckhpd xmm6, xmm4, xmm4
+    vdivsd xmm3, xmm3, xmm5
+    vdivsd xmm4, xmm4, xmm6
+    mov r10, [r15+rdx-8]
+    mov r11, [r15+rax+24]
+    cmp r10, r13
+    jne 1f
+    vmovsd xmm3, [rip+c_dblmax]
+    cmp [r15+rdx-16], r8
+    jle 1f
+    vxorpd xmm5, xmm5, xmm5
+    vsubsd xmm3, xmm5, xmm3
+1:
+    sub edx, 16
+    add eax, 16
+    mov edi, [rsi+MMB]
+    mov ebx, [rsi+MMF]
+    mov esi, -16
+    vucomisd xmm4, xmm3
+    jbe 2f
+    xchg eax, edx
+    xchg edi, ebx
+    xchg r10, r11
+    vmovapd xmm5, xmm3
+    vmovapd xmm3, xmm4
+    vmovapd xmm4, xmm5
+    neg esi
+2:
+    mov [r15+H_NEWL+VTOP], edx
+    mov [r15+H_NEWL+EID], ecx
+    mov [r15+H_NEWL+DIR], esi
+    mov [r15+H_NEWR+VTOP], eax
+    or ecx, 1
+    mov [r15+H_NEWR+EID], ecx
+    neg esi
+    mov [r15+H_NEWR+DIR], esi
+    sar esi, 4
+    mov [r15+H_NEWR+WDX], esi
+    neg esi
+    mov [r15+H_NEWL+WDX], esi
+    mov ecx, [r15+H_TYPE]
+    mov eax, ebx
+    and eax, 1
+    shl eax, 5
+    or eax, ecx
+    mov [r15+H_NEWR+META], eax
+    and ebx, -16
+    mov [r15+H_NEWR+VMAX], ebx
+    mov eax, edi
+    and eax, 1
+    shl eax, 5
+    lea eax, [rax+rcx+M_LEFT]
+    mov [r15+H_NEWL+META], eax
+    and edi, -16
+    mov [r15+H_NEWL+VMAX], edi
+    vmovq xmm10, r10
+    vpinsrq xmm10, xmm10, r11, 1
+    vunpcklpd xmm11, xmm3, xmm4
+    call place_new
+    test dword ptr [r15+H_TYPE], V_CLIP
+    jz 40f
+    mov esi, [r15+H_NEWL+WDX]
+    test edx, edx
+    jz 32f
+    mov eax, ecx
+    imul eax, edx
+    test eax, eax
+    jns 31f
+    lea eax, [rcx+1]
+    cmp eax, 2
+    jbe 32f
+31:
+    xor edx, esi
+    lea eax, [rcx+rsi]
+    test edx, edx
+    cmovns ecx, eax
+    jmp 33f
+32:
+    mov ecx, esi
+33:
+    mov [r15+H_NEWL+WC], ecx
+    mov [r15+H_NEWR+WC], ecx
+    xor ebx, ebx
+    jmp 50f
+40:
+    call inside_clip
+    mov ebx, eax
+50:
+    movsxd rcx, dword ptr [r15+H_NEWL+DIR]
+    mov edx, [r15+H_NEWL+VTOP]
+    mov eax, [r15+H_NEWR+VTOP]
+    add rdx, rcx
+    sub rax, rcx
+    vmovq xmm12, [r15+rdx+8]
+    vmovhps xmm12, xmm12, [r15+rax+8]
+    add rdx, rcx
+    sub rax, rcx
+    vmovq xmm13, [r15+rdx+8]
+    vmovhps xmm13, xmm13, [r15+rax+8]
+    vmovq xmm14, r8
+    vpunpcklqdq xmm14, xmm14, xmm14
+    vmovq xmm15, r9
+    vpunpcklqdq xmm15, xmm15, xmm15
+    call insert_pair
+    vmovdqu ymm0, [r15+H_NEWL]
+    vmovdqu ymm1, [r15+H_NEWR]
+    vmovdqu [r15+rax+COLD], ymm0
+    vmovdqu [r15+rax+COLD+32], ymm1
+    test ebx, ebx
+    jz 20f
+    call start_open_pair
+20:
+    mov rbx, rdi
+    inc rdi
+21:
+    lea rax, [rdi+1]
+    cmp rax, r14
+    jae 25f
+    cmp r8, [r15+rdi*8+CXC+8]
+    jl 25f
+    jg 22f
+    mov esi, edi
+    shl rsi, 5
+    lea rsi, [r15+rsi+COLD]
+    inc rdi
+    call order_tie
+    lea rdi, [rdi-1]
+    jz 25f
+22:
+    call cross_open
+    inc rdi
+    jmp 21b
+25:
+    mov r10, [r15+rdi*8+TYC]
+    cmp r10, r9
+    je 26f
+    cmp rbp, r10
+    cmovl rbp, r10
+    jmp 27f
+26:
+    call push_horz
+27:
+    mov rdi, rbx
+28:
+    mov r10, [r15+rdi*8+TYC]
+    cmp r10, r9
+    je 29f
+    cmp rbp, r10
+    cmovl rbp, r10
+    jmp .Loi_next
+29:
+    call push_horz
+    jmp .Loi_next
+.Loi_single:
+    mov edx, eax
+    and edx, -16
+    test eax, V_END
+    mov r10d, 16
+    mov r11d, -16
+    cmovnz r10d, r11d
+    mov ebx, [rsi+MMF]
+    cmovnz ebx, [rsi+MMB]
+    movsxd r10, r10d
+    mov [r15+H_NEWL+DIR], r10d
+    lea r11, [rdx+r10]
+    mov [r15+H_NEWL+VTOP], r11d
+    mov [r15+H_NEWL+EID], ecx
+    mov eax, r10d
+    sar eax, 4
+    mov [r15+H_NEWL+WDX], eax
+    mov eax, ebx
+    and eax, 1
+    shl eax, 5
+    or eax, M_OPEN+M_LEFT
+    mov [r15+H_NEWL+META], eax
+    and ebx, -16
+    mov [r15+H_NEWL+VMAX], ebx
+    mov rax, [r15+r11+8]
+    vmovq xmm10, rax
+    vmovdqu xmm0, [r15+rdx]
+    vmovdqu xmm1, [r15+r11]
+    vpsubq xmm2, xmm1, xmm0
+    vcvtqq2pd xmm2, xmm2
+    vunpckhpd xmm3, xmm2, xmm2
+    vdivsd xmm11, xmm2, xmm3
+    cmp rax, r13
+    jne 1f
+    vmovsd xmm11, [rip+c_dblmax]
+    cmp [r15+r11], r8
+    jle 1f
+    vxorpd xmm5, xmm5, xmm5
+    vsubsd xmm11, xmm5, xmm11
+1:
+    vmovq xmm12, [r15+r11+24]
+    vmovq xmm13, [r15+r11+40]
+    test r10d, r10d
+    jns 2f
+    vmovq xmm12, [r15+r11-8]
+    vmovq xmm13, [r15+r11-24]
+2:
+    vmovq xmm14, r8
+    vmovq xmm15, r9
+    call place_new
+    call inside_clip
+    mov ebx, eax
+    call open1
+    mov eax, edi
+    shl rax, 5
+    vmovdqu ymm0, [r15+H_NEWL]
+    vmovdqu [r15+rax+COLD], ymm0
+    test ebx, ebx
+    jz 28b
+    call start_open
+    jmp 28b
+.Loi_done:
+    cmp rbp, [r15+rcx+MY]
+    cmovl rbp, [r15+rcx+MY]
+    pop rax
+    pop rbx
+    ret
+endfn open_insert
+
+fn inside_clip
+    test edx, edx
+    jz 1f
+    mov eax, ecx
+    imul eax, edx
+    add edx, ecx
+    test eax, eax
+    cmovs ecx, edx
+1:
+    xor eax, eax
+    test ecx, ecx
+    setnz al
+    mov ecx, [r15+H_OP]
+    and ecx, 1
+    xor eax, ecx
+    ret
+endfn inside_clip
+
+fn horizontal_open
+    push rbx
+    mov rbx, rdi
+    mov ecx, edi
+    shl rcx, 5
+    mov eax, [r15+rcx+COLD+VMAX]
+    xor edx, edx
+    cmp [r15+rax+8], r13
+    cmovne eax, edx
+    mov [r15+H_VM], eax
+    call heading
+    cmp dword ptr [r15+rbx*4+OREC], 0
+    je .Lho_outer
+    mov rdi, rbx
+    mov r8, [r15+rbx*8+CXC]
+    mov r9, r13
+    call add_op
+.Lho_outer:
+.Lho_inner:
+    mov rsi, rbx
+    cmp dword ptr [r15+H_LTR], 0
+    je 1f
+    inc rsi
+    cmp rsi, r14
+    jae .Lho_end
+    jmp 2f
+1:
+    dec rsi
+    js .Lho_end
+2:
+    mov ecx, esi
+    shl rcx, 5
+    mov eax, [r15+rcx+COLD+VTOP]
+    mov r11d, [r15+H_VM]
+    cmp eax, r11d
+    je .Lho_pair
+    mov edx, ebx
+    shl rdx, 5
+    cmp r11d, [r15+rdx+COLD+VTOP]
+    jne 21f
+    test dword ptr [r15+rdx+COLD+META], M_OEND
+    jz .Lho_cross
+21:
+    mov rax, [r15+rsi*8+CXC]
+    cmp dword ptr [r15+H_LTR], 0
+    je 3f
+    cmp rax, [r15+H_HR]
+    jg .Lho_end
+    jmp 4f
+3:
+    cmp rax, [r15+H_HL]
+    jl .Lho_end
+4:
+    mov r11d, [r15+rdx+COLD+VTOP]
+    cmp rax, [r15+r11]
+    jne .Lho_cross
+    mov r10, [r15+rsi*8+TYC]
+    cmp r10, [r15+rsi*8+BYC]
+    je .Lho_cross
+    mov ecx, [r15+rcx+COLD+META]
+    test dword ptr [r15+rdx+COLD+META], M_OPEN
+    movsxd rdx, dword ptr [r15+rdx+COLD+DIR]
+    lea r11, [r11+rdx]
+    mov r10, [r15+r11+8]
+    mov edx, 0
+    jnz 45f
+    test ecx, M_OPEN
+    jz 45f
+    cmp dword ptr [r15+rsi*4+OREC], 0
+    sete dl
+45:
+    call top_x_at
+    cmp dword ptr [r15+H_LTR], 0
+    je 5f
+    sub rax, rdx
+    cmp rax, [r15+r11]
+    jge .Lho_end
+    jmp .Lho_cross
+5:
+    add rax, rdx
+    cmp rax, [r15+r11]
+    jle .Lho_end
+.Lho_cross:
+    mov r8, [r15+rsi*8+CXC]
+    mov r9, r13
+    mov [r15+H_T0], r8
+    cmp dword ptr [r15+H_LTR], 0
+    je 6f
+    mov rdi, rbx
+    call cross_open
+    inc rbx
+    jmp 7f
+6:
+    mov rdi, rsi
+    call cross_open
+    dec rbx
+7:
+    mov rax, [r15+H_T0]
+    mov [r15+rbx*8+CXC], rax
+    jmp .Lho_inner
+.Lho_pair:
+    mov [r15+H_PAIR], rsi
+    cmp dword ptr [r15+rbx*4+OREC], 0
+    je 12f
+9:
+    mov ecx, ebx
+    shl rcx, 5
+    mov eax, [r15+rcx+COLD+VTOP]
+    mov r8, [r15+rax]
+    mov r9, [r15+rax+8]
+    mov rdi, rbx
+    cmp eax, [r15+H_VM]
+    je 11f
+    call add_op
+    call advance_open
+    jmp 9b
+11:
+    mov rsi, [r15+H_PAIR]
+    cmp rdi, rsi
+    cmova rdi, rsi
+    call add_max_open
+12:
+    mov rdi, rbx
+    mov rsi, [r15+H_PAIR]
+    cmp rdi, rsi
+    cmova rdi, rsi
+    call erase2
+    pop rbx
+    ret
+.Lho_end:
+    mov rdi, rbx
+    mov ecx, ebx
+    shl rcx, 5
+    mov eax, [r15+rcx+COLD+VTOP]
+    mov r8, [r15+rax]
+    mov r9, [r15+rax+8]
+    cmp eax, [r15+rcx+COLD+VMAX]
+    jne 14f
+    test dword ptr [r15+rcx+COLD+META], M_OEND
+    jnz .Lho_open_end
+14:
+    movsxd rdx, dword ptr [r15+rcx+COLD+DIR]
+    add rdx, rax
+    mov rdx, [r15+rdx+8]
+    cmp dword ptr [r15+rbx*4+OREC], 0
+    je 13f
+    mov [r15+H_T1], rdx
+    call add_op
+    mov rdx, [r15+H_T1]
+13:
+    mov rdi, rbx
+    cmp rdx, r13
+    jne 15f
+    call advance_open
+    mov rdi, rbx
+    call heading
+    jmp .Lho_outer
+15:
+    call advance_open
+    pop rbx
+    ret
+.Lho_open_end:
+    cmp dword ptr [r15+rbx*4+OREC], 0
+    je 16f
+    call add_op
+16:
+    mov rdi, rbx
+    call erase1
+    pop rbx
+    ret
+endfn horizontal_open
+
+fn horizontals_open
+    mov ecx, [r15+H_STACKN]
+    test ecx, ecx
+    jz 9f
+    dec ecx
+    mov [r15+H_STACKN], ecx
+    mov eax, [r15+rcx*4+STACK]
+    lea rcx, [r15+COLD+EID]
+    xor edi, edi
+1:
+    cmp rdi, r14
+    jae horizontals_open
+    cmp [rcx], eax
+    je 2f
+    add rcx, 32
+    inc rdi
+    jmp 1b
+2:
+    call horizontal_open
+    jmp horizontals_open
+9:
+    ret
+endfn horizontals_open
+
+fn intersect_open
+    push rbx
+    push rax
+    call build_nodes
+    lea rbx, [r15+NODES]
+.Lio_node:
+    mov eax, [r15+H_NODEEND]
+    add rax, r15
+    cmp rbx, rax
+    jae .Lio_done
+    next_node
+    call cross_open
+    add rbx, 32
+    jmp .Lio_node
+.Lio_done:
+    pop rax
+    pop rbx
+    ret
+endfn intersect_open
+
+fn tops_open
+    push rbx
+    push rax
+    mov rbx, rdi
+.Lto_next:
+    vpbroadcastq zmm16, r13
+    mov rax, rbx
+    and rax, -8
+    mov ecx, ebx
+    and ecx, 7
+    mov edx, 255
+    shl edx, cl
+    and edx, 255
+1:
+    cmp rax, r14
+    jae .Lto_done
+    vpcmpeqq k1, zmm16, [r15+rax*8+TYC]
+    kmovb ecx, k1
+    and ecx, edx
+    jnz 2f
+    mov edx, 255
+    add rax, 8
+    jmp 1b
+2:
+    tzcnt ecx, ecx
+    lea rbx, [rax+rcx]
+    cmp rbx, r14
+    jae .Lto_done
+    mov ecx, ebx
+    shl rcx, 5
+    mov eax, [r15+rcx+COLD+VTOP]
+    mov r8, [r15+rax]
+    mov r9, [r15+rax+8]
+    mov [r15+rbx*8+CXC], r8
+    mov rdi, rbx
+    cmp eax, [r15+rcx+COLD+VMAX]
+    je .Lto_max
+    cmp dword ptr [r15+rbx*4+OREC], 0
+    je 3f
+    call add_op
+3:
+    call advance_open
+    mov rdi, rbx
+    inc rbx
+    cmp [r15+rdi*8+TYC], r13
+    jne .Lto_next
+    call push_horz
+    jmp .Lto_next
+.Lto_max:
+    test dword ptr [r15+rcx+COLD+META], M_OEND
+    jnz .Lto_end
+    lea rsi, [rbx+1]
+4:
+    cmp rsi, r14
+    jae 5f
+    add rcx, 32
+    cmp [r15+rcx+COLD+VTOP], eax
+    je 6f
+    inc rsi
+    jmp 4b
+5:
+    inc rbx
+    jmp .Lto_next
+6:
+    mov [r15+H_PAIR], rsi
+9:
+    lea rax, [rdi+1]
+    cmp rax, [r15+H_PAIR]
+    jae 10f
+    call cross_open
+    inc rdi
+    jmp 9b
+10:
+    cmp dword ptr [r15+rdi*4+OREC], 0
+    je 11f
+    call add_max_open
+11:
+    call erase2
+    jmp .Lto_next
+.Lto_end:
+    cmp dword ptr [r15+rbx*4+OREC], 0
+    je 12f
+    call add_op
+12:
+    call erase1
+    jmp .Lto_next
+.Lto_done:
+    pop rax
+    pop rbx
+    ret
+endfn tops_open
+
+.macro open_events lazy
+.Lop\lazy\()_events:
+    test rbx, rbx
+    jz .Lop\lazy\()_group_done
+.Lop\lazy\()_event:
+    tzcnt rdi, rbx
+    mov rax, [r15+H_GROUP]
+    shl rax, 6
+    sub rax, [r15+H_SHIFT]
+    add rdi, rax
+    mov ecx, edi
+    shl rcx, 5
+    mov eax, [r15+rcx+COLD+VTOP]
+    cmp eax, [r15+rcx+COLD+VMAX]
+    je .Lop\lazy\()_max
+    movsxd r9, dword ptr [r15+rcx+COLD+DIR]
+    lea rdx, [rax+r9]
+    lea r11, [rdx+r9*2]
+    vmovdqu xmm0, [r15+rax]
+    vmovdqu xmm1, [r15+rdx]
+    mov r8, [r15+rax]
+    mov [r15+rcx+COLD+VTOP], edx
+    vpsubq xmm2, xmm1, xmm0
+    vcvtqq2pd xmm2, xmm2
+    vunpckhpd xmm3, xmm2, xmm2
+    vdivsd xmm3, xmm2, xmm3
+    mov rdx, [r15+rdx+8]
+    mov r10d, edi
+    and r10d, 7
+    mov eax, 1
+    shlx eax, eax, r10d
+    kmovb k5, eax
+    mov r10, rdi
+    and r10, -8
+    vmovdqa64 zmm8, [r15+r10*8+TYC]
+    vmovdqa64 zmm9, [r15+r10*8+N1C]
+    vmovdqa64 zmm4, [r15+r10*8+N2C]
+    vmovdqa64 zmm8{k5}, zmm9
+    vmovdqa64 zmm9{k5}, zmm4
+    vpbroadcastq zmm4{k5}, [r15+r11+8]
+    vmovdqa64 zmm5, [r15+r10*8+BXC]
+    vmovdqa64 zmm6, [r15+r10*8+BYC]
+    vmovdqa64 zmm7, [r15+r10*8+DXC]
+    vpbroadcastq zmm5{k5}, xmm0
+    vmovdqa64 zmm6{k5}, zmm16
+    vbroadcastsd zmm7{k5}, xmm3
+    vmovdqa64 [r15+r10*8+TYC], zmm8
+    vmovdqa64 [r15+r10*8+N1C], zmm9
+    vmovdqa64 [r15+r10*8+N2C], zmm4
+    vmovdqa64 [r15+r10*8+BXC], zmm5
+    vmovdqa64 [r15+r10*8+BYC], zmm6
+    vmovdqa64 [r15+r10*8+DXC], zmm7
+    mov esi, [r15+rdi*4+OREC]
+    blsr rbx, rbx
+    test esi, esi
+    jz .Lop\lazy\()_cold
+    append_op
+.Lop\lazy\()_cold:
+    cmp rdx, r13
+    je .Lop\lazy\()_flat
+    cmp rbp, rdx
+    cmovl rbp, rdx
+.if \lazy
+    neighbour_bounds
+.endif
+.Lop\lazy\()_after:
+    test rbx, rbx
+    jnz .Lop\lazy\()_event
+.Lop\lazy\()_group_done:
+    mov rax, [r15+H_GROUP]
+    inc rax
+    cmp rax, [r15+H_GROUPS]
+    jae .Lop\lazy\()_next
+    mov [r15+H_GROUP], rax
+    mov rbx, [r15+rax*8+H_SPOT]
+    jmp .Lop\lazy\()_events
+.Lop\lazy\()_flat:
+    mov eax, edi
+    shl rax, 5
+    test dword ptr [r15+rax+COLD+META], M_OPEN
+    jnz 1f
+    call trim
+    jmp 2f
+1:
+    mov eax, [r15+rax+COLD+VTOP]
+    mov rcx, [r15+rax]
+    mov rax, [rip+c_dblmax]
+    mov rdx, rax
+    btc rdx, 63
+    cmp rcx, r8
+    cmovg rax, rdx
+    mov [r15+rdi*8+DXC], rax
+2:
+    call push_horz
+.if \lazy
+    call fill_x
+.endif
+    inc rdi
+    jmp .Los_tops_from
+.Lop\lazy\()_max:
+    mov r8, [r15+rax]
+    mov r9, r13
+    test dword ptr [r15+rcx+COLD+META], M_OEND
+    jnz .Lop\lazy\()_end
+    lea rdx, [rdi+1]
+    cmp rdx, r14
+    jae .Lop\lazy\()_slow
+    cmp [r15+rcx+COLD+32+VTOP], eax
+    jne .Lop\lazy\()_slow
+    blsr rdx, rbx
+    jz .Lop\lazy\()_slow
+    mov rbx, rdx
+    blsr rbx, rbx
+    cmp dword ptr [r15+rdi*4+OREC], 0
+    je 1f
+    call add_max_open
+1:
+    call erase2
+    add qword ptr [r15+H_SHIFT], 2
+.if \lazy
+    call pair_bound
+.endif
+    jmp .Lop\lazy\()_after
+.Lop\lazy\()_end:
+    blsr rbx, rbx
+    cmp dword ptr [r15+rdi*4+OREC], 0
+    je 1f
+    call add_op
+1:
+    call erase1
+    inc qword ptr [r15+H_SHIFT]
+.if \lazy
+    call pair_bound
+.endif
+    jmp .Lop\lazy\()_after
+.Lop\lazy\()_slow:
+.if \lazy
+    call fill_x
+.endif
+    jmp .Los_tops_from
+.endm
+
+fn open_sweep
+    push rax
+    begin_sweep
+    cmp r13, rbp
+    je .Los_done
+.Los_outer:
+    call open_insert
+    cmp dword ptr [r15+H_STACKN], 0
+    je .Los_dispatch
+    call horizontals_open
+.Los_dispatch:
+    mov [r15+H_BOTY], r13
+    mov rax, 0x8000000000000000
+    cmp rbp, rax
+    je .Los_done
+    test r14, r14
+    jz .Los_empty
+    mov r13, rbp
+.p2align 5
+.Lop0_beam:
+    beam_positions
+    kortestb k4, k4
+    jnz .Los_unsorted
+    cmp r14, 24
+    jbe .Lop0_events
+    dec dword ptr [r15+H_COOL]
+    jns .Lop0_events
+    call wide_bounds
+    vcvtsi2sd xmm0, xmm15, rbp
+    vucomisd xmm0, xmm20
+    ja .Los_lazy
+    mov eax, [r15+H_WAIT]
+    mov [r15+H_COOL], eax
+    lea ecx, [rax+rax]
+    mov edx, 64
+    cmp ecx, edx
+    cmova ecx, edx
+    mov [r15+H_WAIT], ecx
+    open_events 0
+.Lop0_next:
+    mov eax, [r15+H_MINCUR]
+    mov rcx, [r15+rax+MY]
+    cmp rcx, r13
+    je .Los_outer
+    cmp rbp, rcx
+    cmovl rbp, rcx
+    mov [r15+H_BOTY], r13
+    test r14, r14
+    jz .Los_dispatch
+    mov r13, rbp
+    jmp .Lop0_beam
+.Los_unsorted:
+    call intersect_open
+    xor edi, edi
+.Los_tops_from:
+    call tops_open
+    cmp dword ptr [r15+H_STACKN], 0
+    je 1f
+    call horizontals_open
+    jmp .Los_outer
+1:
+    mov eax, [r15+H_MINCUR]
+    mov rcx, [r15+rax+MY]
+    cmp rcx, r13
+    je .Los_outer
+    cmp rbp, rcx
+    cmovl rbp, rcx
+    jmp .Los_dispatch
+.Los_empty:
+    mov r13, rbp
+    mov rbp, 0x8000000000000000
+    jmp .Los_outer
+.Los_done:
+    pop rax
+    ret
+.Los_lazy:
+    mov dword ptr [r15+H_RUN], 0
+    jmp .Lop1_events
+.p2align 5
+.Lop1_beam:
+    beam_tops
+    open_events 1
+.Lop1_next:
+    mov eax, [r15+H_MINCUR]
+    mov rcx, [r15+rax+MY]
+    cmp rcx, r13
+    je .Los_lazy_minimum
+    cmp rbp, rcx
+    cmovl rbp, rcx
+    mov [r15+H_BOTY], r13
+    cmp r14, 8
+    jbe .Los_dispatch
+    mov r13, rbp
+    inc dword ptr [r15+H_RUN]
+    vcvtsi2sd xmm0, xmm15, rbp
+    vucomisd xmm0, xmm20
+    ja .Lop1_beam
+    cmp dword ptr [r15+H_RUN], 3
+    jb 1f
+    mov dword ptr [r15+H_WAIT], 4
+    jmp .Lop0_beam
+1:
+    mov eax, [r15+H_WAIT]
+    mov [r15+H_COOL], eax
+    lea ecx, [rax+rax]
+    mov edx, 64
+    cmp ecx, edx
+    cmova ecx, edx
+    mov [r15+H_WAIT], ecx
+    jmp .Lop0_beam
+.Los_lazy_minimum:
+    call fill_x
+    jmp .Los_outer
+endfn open_sweep
+
+fn build_open
+    push rbx
+    mov ebx, RECS+16
+    mov rdi, [r15+H_OUTPEND]
+    mov r11, [r15+H_OUTCEND]
+    mov esi, OPREV
+    cmp dword ptr [r15+H_REV], 0
+    jne 1f
+    mov esi, ONEXT
+1:
+    add rsi, r15
+2:
+    cmp ebx, [r15+H_RECEND]
+    jae 9f
+    mov eax, [r15+rbx+RPTS]
+    add ebx, 16
+    test eax, eax
+    jz 2b
+    mov ecx, [r15+rax+ONEXT]
+    cmp ecx, eax
+    je 2b
+    cmp dword ptr [r15+H_REV], 0
+    cmove eax, ecx
+    mov rdx, rdi
+    mov r8, [r15+rax]
+    mov r9, [r15+rax+8]
+    mov [rdi], r8
+    mov [rdi+8], r9
+    add rdi, 16
+    mov ecx, [rsi+rax]
+3:
+    cmp ecx, eax
+    je 4f
+    xor r8, [r15+rcx]
+    xor r9, [r15+rcx+8]
+    vmovdqu xmm0, [r15+rcx]
+    vmovdqu [rdi], xmm0
+    or r8, r9
+    lea r10, [rdi+16]
+    cmovnz rdi, r10
+    mov r8, [r15+rcx]
+    mov r9, [r15+rcx+8]
+    mov ecx, [rsi+rcx]
+    jmp 3b
+4:
+    mov rcx, rdi
+    sub rcx, rdx
+    shr rcx, 4
+    mov [r11], ecx
+    add r11, 4
+    mov rax, rdi
+    sub rax, r15
+    capacity rax, OUTP+16*MAXN-64
+    jmp 2b
+9:
+    mov [r15+H_OUTPEND], rdi
+    mov [r15+H_OUTCEND], r11
+    call count_output
+    pop rbx
+    ret
+endfn build_open
+
 .globl asmclip_begin
 fn asmclip_begin
     push r15
@@ -5877,7 +7451,12 @@ fn asmclip_add
     mov [r15+H_TYPE], ecx
     mov rdi, rsi
     mov rsi, rdx
+    cmp ecx, 2
+    je 1f
     call load_views
+    jmp finish_ok
+1:
+    call load_open_views
     jmp finish_ok
 endfn asmclip_add
 
@@ -5894,7 +7473,14 @@ fn asmclip_run
     mov [r15+H_PRES], eax
     mov eax, [rsi+REQ_FILL]
     call set_fill
-    jmp .Lof_union
+    mov eax, [rsi+REQ_OPEN]
+    mov [r15+H_OPEN], eax
+    test eax, eax
+    jz .Lof_union
+    call open_sweep
+    call build_open
+    mov [r15+H_OPSEND], r12d
+    jmp finish_ok
 endfn asmclip_run
 
 .set PATHS, FLATX+64

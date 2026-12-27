@@ -111,7 +111,7 @@ namespace Clipper2Lib {
     thread_local std::vector<AsmclipView> views;
     views.clear();
     for (const Path64& path : paths) views.push_back({ path.empty() ? nullptr : &path.data()->x, path.size() });
-    const AsmclipRequest request{ views.data(), views.size(), delta, miter_limit, 0, 0, reverse_solution, preserve_collinear, solution_tree != nullptr };
+    const AsmclipRequest request{ views.data(), views.size(), delta, miter_limit, 0, 0, reverse_solution, preserve_collinear, solution_tree != nullptr, 0 };
     const bool done = asmclip_offset(sweep, &request) != ASMCLIP_CAPACITY;
     if (done && solution_tree) FlatSweepResult(sweep, *solution_tree);
     else if (done) FlatSweepResult(sweep, *solution, nullptr);
@@ -122,7 +122,6 @@ namespace Clipper2Lib {
 
   bool ClipperBase::SweepAdd(const PathView64* paths, size_t path_count, PathType polytype, bool is_open)
   {
-    if (is_open) SweepToLists();
     if (sweep_off_) return false;
     if (!sweep_)
     {
@@ -186,11 +185,13 @@ namespace Clipper2Lib {
   {
     sweep_done_ = false;
     if (!sweep_ || ct == ClipType::NoClip) return false;
+    const bool open = sweep_types_ & (1u << ASMCLIP_OPEN);
     int status = ASMCLIP_CAPACITY;
-    if (!(sweep_types_ & (1u << ASMCLIP_OPEN)))
+    if (!open || (!tree && fr == FillRule::NonZero && (ct == ClipType::Intersection || ct == ClipType::Difference) &&
+      !(sweep_types_ & (1u << ASMCLIP_SUBJECT))))
     {
       const uint32_t op = ct == ClipType::Union ? 0 : ct == ClipType::Difference ? 1 : ct == ClipType::Intersection ? 2 : 3;
-      const AsmclipRequest request{ nullptr, 0, 0, 0, op, uint32_t(fr), reverse_solution_, preserve_collinear_, tree };
+      const AsmclipRequest request{ nullptr, 0, 0, 0, op, uint32_t(fr), reverse_solution_, preserve_collinear_, tree, open };
       status = asmclip_run(sweep_, &request);
     }
     if (status == ASMCLIP_CAPACITY)

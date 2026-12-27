@@ -23,6 +23,7 @@ typedef struct {
     uint32_t           reverse;
     uint32_t           preserve_collinear;
     uint32_t           tree;
+    uint32_t           open;
 } AsmclipRequest;
 
 typedef struct {
