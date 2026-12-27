@@ -475,6 +475,8 @@ public:
         this->ptr_err.ptr = out + 2;
     }
 
+    void emit_xye(const Vec2d &point, double e);
+
     GCodeG1Formatter(const GCodeG1Formatter&) = delete;
     GCodeG1Formatter& operator=(const GCodeG1Formatter&) = delete;
 };
