@@ -6,27 +6,28 @@
 #include "STEP.hpp"
 
 #include <BRepAdaptor_Curve.hxx>
-#include <BRepAdaptor_Surface.hxx>
 #include <BRepAdaptor_Curve2d.hxx>
-#include <BRepBuilderAPI_MakeEdge.hxx>
-#include <BRep_Tool.hxx>
-#include <Geom_Surface.hxx>
-#include <gp_Cone.hxx>
-#include <gp_Elips.hxx>
-#include <gp_Sphere.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Section.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepLProp_SLProps.hxx>
 #include <BRepTools_WireExplorer.hxx>
+#include <BRep_Tool.hxx>
 #include <GCPnts_TangentialDeflection.hxx>
+#include <Geom_Surface.hxx>
 #include <IntCurvesFace_ShapeIntersector.hxx>
+#include <STEPControl_Reader.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <gp_Circ.hxx>
-#include <gp_Pln.hxx>
+#include <gp_Cone.hxx>
 #include <gp_Cylinder.hxx>
+#include <gp_Elips.hxx>
+#include <gp_Pln.hxx>
+#include <gp_Sphere.hxx>
 #include <tbb/enumerable_thread_specific.h>
 #include <tbb/parallel_for.h>
 #include <algorithm>
@@ -117,16 +118,18 @@ std::vector<size_t> plan_sections(const std::vector<Face> &faces, const std::vec
     std::vector<size_t> indices;
     for (float z : zs) {
         auto it = intervals.upper_bound(z);
-        if (it != intervals.begin() && (--it)->second.varying == 0) {
-            if (it->second.index == size_t(-1)) {
-                it->second.index = cuts.size();
-                cuts.push_back(z);
+        if (it != intervals.begin()) {
+            Interval &interval = std::prev(it)->second;
+            if (interval.varying == 0) {
+                if (interval.index != size_t(-1)) {
+                    indices.push_back(interval.index);
+                    continue;
+                }
+                interval.index = cuts.size();
             }
-            indices.push_back(it->second.index);
-        } else {
-            indices.push_back(cuts.size());
-            cuts.push_back(z);
         }
+        indices.push_back(cuts.size());
+        cuts.push_back(z);
     }
     return indices;
 }
@@ -353,11 +356,22 @@ NativeStep::NativeStep(Model &model, const std::string &path, bool mesh_guide, d
     : data(std::make_unique<Data>())
 {
     try {
-        Step source(path);
-        if (source.load() != Step::Step_Status::LOAD_SUCCESS || source.solids().size() != 1)
-            throw SlicingError("Native STEP needs one solid.");
-        TopExp_Explorer solids(source.solids().front().solid, TopAbs_SOLID);
-        if (!solids.More() || TopExp_Explorer(source.solids().front().solid, TopAbs_FACE, TopAbs_SOLID).More())
+        TopoDS_Shape shape;
+        std::unique_ptr<Step> source;
+        if (mesh_guide) {
+            source = std::make_unique<Step>(path);
+            if (source->load() != Step::Step_Status::LOAD_SUCCESS || source->solids().size() != 1)
+                throw SlicingError("Native STEP needs one solid.");
+            shape = source->solids().front().solid;
+        } else {
+            STEPControl_Reader reader;
+            if (reader.ReadFile(path.c_str()) != IFSelect_RetDone || reader.NbRootsForTransfer() != 1 ||
+                reader.TransferRoots() != 1 || reader.NbShapes() != 1)
+                throw SlicingError("Native STEP needs one solid.");
+            shape = reader.OneShape();
+        }
+        TopExp_Explorer solids(shape, TopAbs_SOLID);
+        if (!solids.More() || TopExp_Explorer(shape, TopAbs_FACE, TopAbs_SOLID).More())
             throw SlicingError("Native STEP needs a closed solid.");
         data->solid = solids.Current();
         solids.Next();
@@ -370,7 +384,7 @@ NativeStep::NativeStep(Model &model, const std::string &path, bool mesh_guide, d
         data->guide = mesh_guide;
         if (mesh_guide) {
             bool cancel = false;
-            if (source.mesh(&model, cancel, false, linear, angular) != Step::Step_Status::MESH_SUCCESS)
+            if (source->mesh(&model, cancel, false, linear, angular) != Step::Step_Status::MESH_SUCCESS)
                 throw SlicingError("Could not build the STEP guide mesh.");
         } else {
             TriangleMesh bounds = make_cube(hi.X() - lo.X(), hi.Y() - lo.Y(), data->height);
@@ -398,7 +412,11 @@ void NativeStep::bind(Print &print)
     gp_Trsf translation;
     translation.SetTranslation(gp_Vec(shift.x(), shift.y(), shift.z()));
     data->solid = BRepBuilderAPI_Transform(data->solid, translation, false).Shape();
-    data->faces = scan_faces(data->solid);
+    try {
+        data->faces = scan_faces(data->solid);
+    } catch (const Standard_Failure &failure) {
+        throw SlicingError(std::string("STEP face scan failed: ") + failure.what());
+    }
     std::lock_guard<std::mutex> lock(bindings_mutex);
     if (!bindings.emplace(object, this).second)
         throw SlicingError("STEP solid is already bound to this print.");
@@ -443,14 +461,18 @@ std::vector<ExPolygons> NativeStep::slice(const std::vector<float> &zs, const st
             data->fallbacks += layer->fallbacks;
     }
     std::vector<ExPolygons> result(zs.size());
+    std::vector<size_t> uses(cuts.size());
+    for (size_t index : indices)
+        ++uses[index];
     for (size_t i = 0; i < zs.size(); ++i) {
         auto &layer = layers[indices[i]];
-        result[i] = layer->polygons;
+        if (--uses[indices[i]] == 0)
+            result[i] = std::move(layer->polygons);
+        else
+            result[i] = layer->polygons;
         if (keep_curves)
             data->sections.insert_or_assign(zs[i], layer);
     }
-    for (auto &layer : layers)
-        layer->polygons.clear();
     return result;
 }
 

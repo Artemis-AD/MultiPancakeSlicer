@@ -1288,6 +1288,27 @@ void LayerRegion::simplify_multi_path(ExtrusionMultiPath* multipath)
         round_inner_wall_paths(multipath->paths, multipath->inset_idx, false);
 }
 
+static void fit_step_inner_wall(ExtrusionPath &path, double tolerance)
+{
+    struct Fit {
+        double tolerance = 0.;
+        Points3 input;
+        Polyline3 output;
+    };
+    static thread_local std::array<Fit, 8> cache;
+    static thread_local size_t next = 0;
+    for (const auto &fit : cache) {
+        if (fit.tolerance == tolerance && fit.input == path.polyline.points) {
+            path.polyline = fit.output;
+            return;
+        }
+    }
+    Points3 input = path.polyline.points;
+    path.simplify_by_fitting_arc(tolerance);
+    cache[next] = {tolerance, std::move(input), path.polyline};
+    next = (next + 1) % cache.size();
+}
+
 void LayerRegion::simplify_loop(ExtrusionLoop* loop)
 {
     const auto &print_config = this->layer()->object()->print()->config();
@@ -1295,7 +1316,8 @@ void LayerRegion::simplify_loop(ExtrusionLoop* loop)
     const bool enable_arc_fitting = print_config.enable_arc_fitting;
     const auto scaled_resolution = scaled<double>(print_config.resolution.value);
 
-    if (loop->role() == erExternalPerimeter && NativeStep::find(this->layer()->object())) {
+    const bool native = NativeStep::find(this->layer()->object()) != nullptr;
+    if (native && loop->role() == erExternalPerimeter) {
         for (ExtrusionPath &path : loop->paths)
             path.simplify(std::min(scaled_resolution, scale_(0.0005)));
         return;
@@ -1303,8 +1325,12 @@ void LayerRegion::simplify_loop(ExtrusionLoop* loop)
     for (size_t i = 0; i < loop->paths.size(); ++i) {
         if (enable_arc_fitting &&
             !spiral_mode) {
-            if (loop->paths[i].role() == erInternalInfill)
-                loop->paths[i].simplify_by_fitting_arc(SCALED_SPARSE_INFILL_RESOLUTION);
+            ExtrusionPath &path = loop->paths[i];
+            if (native && path.role() == erPerimeter && !path.z_contoured && !path.nonplanar_source &&
+                path.polyline.points.size() >= 16 && path.polyline.points.size() <= 4096)
+                fit_step_inner_wall(path, scaled_resolution);
+            else if (path.role() == erInternalInfill)
+                path.simplify_by_fitting_arc(SCALED_SPARSE_INFILL_RESOLUTION);
             else
                 loop->paths[i].simplify_by_fitting_arc(scaled_resolution);
         } else {
