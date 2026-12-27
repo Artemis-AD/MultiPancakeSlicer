@@ -1069,12 +1069,13 @@ namespace Clipper2Lib {
 
   bool PathIndex64::WorthNarrowing(ClipType ct, const PathIndex64& subject, const PathIndex64& clip)
   {
-#ifndef USINGZ
-    if (FlatSweepReady() && !subject.is_open_) return false;
-#endif
     if (ct != ClipType::Intersection && ct != ClipType::Difference) return false;
+    double share = 0.6;
+#ifndef USINGZ
+    if (FlatSweepReady()) share = 0.15;
+#endif
     const Rect64 zone = Widened(SolutionArea(ct, subject.box_, clip.box_));
-    return subject.Work(zone) + clip.Work(zone) < 0.6 * static_cast<double>(subject.vertex_count_ + clip.vertex_count_);
+    return subject.Work(zone) + clip.Work(zone) < share * static_cast<double>(subject.vertex_count_ + clip.vertex_count_);
   }
 
   bool PathIndex64::IsScanned(size_t path) const
@@ -1262,6 +1263,13 @@ namespace Clipper2Lib {
   void ClipperBase::CleanUpReuse()
   {
     in_lanes_ = false;
+#ifndef USINGZ
+    if (sweep_done_)
+    {
+      sweep_done_ = false;
+      return;
+    }
+#endif
     actives_ = nullptr;
     active_count_ = 0;
     side_active_[0] = side_active_[1] = 0;
@@ -1290,6 +1298,12 @@ namespace Clipper2Lib {
   void ClipperBase::ClearReuse()
   {
 #ifndef USINGZ
+    if (sweep_)
+    {
+      SweepRelease();
+      has_open_paths_ = false;
+      return;
+    }
     SweepRelease();
 #endif
     CleanUpReuse();
@@ -2971,12 +2985,12 @@ namespace Clipper2Lib {
 
   bool ClipperBase::ExecuteInternal(ClipType ct, FillRule fillrule, bool use_polytrees)
   {
-#ifndef USINGZ
-    if (SweepExecute(ct, fillrule, use_polytrees)) return succeeded_;
-#endif
     cliptype_ = ct;
     fillrule_ = fillrule;
     using_polytree_ = use_polytrees;
+#ifndef USINGZ
+    if (SweepExecute(ct, fillrule, use_polytrees)) return succeeded_;
+#endif
     Reset();
     int64_t y;
     if (ct == ClipType::NoClip || !PopScanline(y)) return true;
@@ -5159,6 +5173,7 @@ namespace Clipper2Lib {
   void Clipper64::BuildPaths64(Paths64& solutionClosed, Paths64* solutionOpen)
   {
 #ifndef USINGZ
+    if (sweep_done_ && has_open_paths_ && !solutionOpen && !ExecuteOnLists()) return;
     if (sweep_done_)
     {
       FlatSweepResult(sweep_, solutionClosed, solutionOpen);
