@@ -122,6 +122,7 @@ pancake_lines_near:
     shl rbp,3
     vbroadcastsd zmm30,xmm0
     vbroadcastss ymm31,[rip+.Lgrow]
+    vpxord ymm29,ymm29,ymm29
     mov rbx,[rsi+8]
     mov rsi,[rsi]
     lea r12,[r11+rsi*8]
@@ -208,13 +209,14 @@ pancake_lines_near:
     vcvtdq2ps ymm7,ymm7
     vmulps ymm7,ymm7,ymm31
     vcvttps2dq ymm7,ymm7
+    vpcmpnltd k4,ymm7,ymm29
     vcvtdq2pd zmm7,ymm7
     vsubpd zmm9,zmm5,[r8+rcx*2+8*\i]{1to8}
     vsubpd zmm10,zmm6,[r9+rcx*2+8*\i]{1to8}
     vmulpd zmm9,zmm9,zmm9
     vfmadd231pd zmm9,zmm10,zmm10
     vmulpd zmm7,zmm7,zmm7
-    vcmplepd k2,zmm9,zmm7
+    vcmplepd k2{k4},zmm9,zmm7
     korb k3,k3,k2
     .endr
     kortestb k3,k3
