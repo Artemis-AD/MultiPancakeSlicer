@@ -592,9 +592,9 @@ if (APPLE)
 endif ()
 
 if (PANCAKE_X86_ASM)
-    list(APPEND core_sources asm/DouglasPeucker.S asm/PointInPolygon.S asm/WallOrder.S)
+    list(APPEND core_sources asm/DouglasPeucker.S asm/PointInPolygon.S asm/VoronoiQueue.S asm/WallOrder.S)
     list(APPEND libslic3r_sources asm/EmitXYE.S asm/ThreadDistance.S)
-    set_property(SOURCE Arachne/WallToolPaths.cpp MultiPoint.cpp Polygon.cpp GCodeWriter.cpp GCode/ThreadSeams.cpp APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
+    set_property(SOURCE Arachne/WallToolPaths.cpp Geometry/Voronoi.cpp MultiPoint.cpp Polygon.cpp GCodeWriter.cpp GCode/ThreadSeams.cpp APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
 endif ()
 
 add_library(libslic3r_deps INTERFACE)

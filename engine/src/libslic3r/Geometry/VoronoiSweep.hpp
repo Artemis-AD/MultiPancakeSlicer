@@ -250,6 +250,10 @@ private:
     const SweepSites *m_sites;
 };
 
+#ifdef PANCAKE_X86_ASM
+extern "C" size_t pancake_queue_descend(void *entries, size_t count, size_t hole);
+#endif
+
 template<typename Diagram> class VoronoiSweep
 {
     using Predicates = boost::polygon::detail::voronoi_predicates<VoronoiTraits>;
@@ -278,7 +282,7 @@ template<typename Diagram> class VoronoiSweep
         Ref      sites[3];
         Shape    shape;
         uint8_t  index;
-        bool     sketched, active;
+        bool     sketched, estimated, active;
     };
 
     struct Entry
@@ -286,6 +290,7 @@ template<typename Diagram> class VoronoiSweep
         int64_t key;
         Event  *event;
     };
+    static_assert(sizeof(Entry) == 16 && offsetof(Entry, key) == 0);
 
     struct LaterEndPoint
     {
@@ -300,14 +305,14 @@ template<typename Diagram> class VoronoiSweep
 public:
     explicit VoronoiSweep(Diagram &diagram) : m_diagram(diagram) {}
 
-    void reserve(size_t segments) { m_sites.reserve(3 * segments); }
+    void reserve(size_t segments) { m_inserted.reserve(3 * segments); }
 
     static bool fits(const Point &point) { return Circles::fits(point); }
 
     void insert_segment(const Point &from, const Point &to)
     {
         using namespace boost::polygon;
-        const auto add = [this](Site site, SourceCategory category) { m_sites.push_back(site.initial_index(m_segments).source_category(category)); };
+        const auto add = [this](Site site, SourceCategory category) { m_inserted.push_back(site.initial_index(m_segments).source_category(category)); };
         add(Site(from), SOURCE_CATEGORY_SEGMENT_START_POINT);
         add(Site(to), SOURCE_CATEGORY_SEGMENT_END_POINT);
         if (typename Predicates::template point_comparison_predicate<Point>()(from, to))
@@ -319,11 +324,8 @@ public:
 
     void construct()
     {
-        m_diagram._reserve(m_sites.size());
-        std::sort(m_sites.begin(), m_sites.end(), m_event_order);
-        m_sites.erase(std::unique(m_sites.begin(), m_sites.end()), m_sites.end());
-        for (size_t i = 0; i < m_sites.size(); ++i)
-            m_sites[i].sorted_index(i);
+        m_diagram._reserve(m_inserted.size());
+        this->sort_sites();
         m_table.assign(m_sites);
         this->start_beach_line();
         while (!m_queue.empty() || m_next_site < m_sites.size()) {
@@ -346,6 +348,24 @@ private:
         if (SweepSites::is_inverse(ref))
             out.inverse();
         return out;
+    }
+
+    void sort_sites()
+    {
+        struct Place
+        {
+            int32_t  x;
+            uint32_t index;
+        };
+        std::vector<Place> places;
+        places.reserve(m_inserted.size());
+        for (size_t i = 0; i < m_inserted.size(); ++i)
+            places.push_back({ m_inserted[i].x0(), uint32_t(i) });
+        std::sort(places.begin(), places.end(), [this](const Place &l, const Place &r) { return l.x != r.x ? l.x < r.x : m_event_order(m_inserted[l.index], m_inserted[r.index]); });
+        m_sites.reserve(m_inserted.size());
+        for (const Place &place : places)
+            if (const Site &site = m_inserted[place.index]; m_sites.empty() || m_sites.back() != site)
+                m_sites.push_back(Site(site).sorted_index(m_sites.size()));
     }
 
     void start_beach_line()
@@ -523,18 +543,46 @@ private:
         return out.error <= sketch_limit;
     }
 
+    void resolve(Event &event)
+    {
+        const Ref       *sites = event.sites;
+        const SweepSite &a = m_table[sites[0]], &b = m_table[sites[1]], &c = m_table[sites[2]];
+        Circle          &circle = event.circle;
+        constexpr int    everything = Circle::CentreX | Circle::CentreY | Circle::LowerX;
+        if (event.shape == Shape::PointAndTwoSegments) {
+            const int64_t turn      = (int64_t(b.dx) * c.dy - int64_t(b.dy) * c.dx) * (SweepSites::is_inverse(sites[1]) != SweepSites::is_inverse(sites[2]) ? -1 : 1);
+            const bool    at_corner = turn != 0 && m_table.across(sites[1], m_table.low(sites[0])) == 0 && m_table.across(sites[2], m_table.low(sites[0])) == 0;
+            if ((event.estimated || at_corner) &&
+                vague_point_and_two_segments(a, b, SweepSites::side(sites[1]), c, SweepSites::side(sites[2]), at_corner, at_corner ? double(a.x) : circle.x(),
+                                             at_corner ? double(a.y) : circle.y(), at_corner ? double(a.x) : circle.lower_x())) {
+                if (at_corner) {
+                    const Circles::One factor(turn);
+                    const double       x = Circles::multiply(factor, Circles::One(a.x)).value() / double(turn), y = Circles::multiply(factor, Circles::One(a.y)).value() / double(turn);
+                    circle = Circle(x, y, x);
+                } else
+                    circle.pending = everything;
+                return;
+            }
+        } else if (event.shape == Shape::ThreeSegments && event.estimated &&
+                   vague_three_segments(a, SweepSites::side(sites[0]), b, SweepSites::side(sites[1]), c, SweepSites::side(sites[2]), circle.x(), circle.y(), circle.lower_x())) {
+            circle.pending = everything;
+            return;
+        }
+        const Site site1 = this->directed(sites[0]), site2 = this->directed(sites[1]), site3 = this->directed(sites[2]);
+        switch (event.shape) {
+        case Shape::ThreePoints: m_formation.ppp(site1, site2, site3, circle); break;
+        case Shape::TwoPointsAndSegment: m_formation.pps(site1, site2, site3, event.index, circle); break;
+        case Shape::PointAndTwoSegments: m_formation.pss(site1, site2, site3, event.index, circle); break;
+        case Shape::ThreeSegments: m_formation.sss(site1, site2, site3, circle); break;
+        }
+    }
+
     void settle(Event &event, int parts)
     {
         Circle &circle = event.circle;
         if (event.sketched) {
             event.sketched = false;
-            const Site site1 = this->directed(event.sites[0]), site2 = this->directed(event.sites[1]), site3 = this->directed(event.sites[2]);
-            switch (event.shape) {
-            case Shape::ThreePoints: m_formation.ppp(site1, site2, site3, circle); break;
-            case Shape::TwoPointsAndSegment: m_formation.pps(site1, site2, site3, event.index, circle); break;
-            case Shape::PointAndTwoSegments: m_formation.pss(site1, site2, site3, event.index, circle); break;
-            case Shape::ThreeSegments: m_formation.sss(site1, site2, site3, circle); break;
-            }
+            this->resolve(event);
         }
         const int wanted = circle.pending & parts;
         if (wanted == 0)
@@ -567,7 +615,7 @@ private:
 
     void activate(Ref site1, Ref site2, Ref site3, Iterator node)
     {
-        Event draft{ {}, node, { site1, site2, site3 }, Shape::ThreePoints, 0, true, true };
+        Event draft{ {}, node, { site1, site2, site3 }, Shape::ThreePoints, 0, true, false, true };
         const auto shape_as = [&draft](Shape shape, int index, Ref a, Ref b, Ref c) {
             draft.shape    = shape;
             draft.index    = uint8_t(index);
@@ -589,6 +637,12 @@ private:
             return;
         Sketch       sketch;
         const bool   sketched = this->sketch(draft, sketch);
+        if (sketched) {
+            draft.estimated = true;
+            draft.circle.x(sketch.x);
+            draft.circle.y(sketch.y);
+            draft.circle.lower_x(sketch.lower_x);
+        }
         if (this->leaves_vertical_segment(draft, sketched ? &sketch : nullptr))
             return;
         if (!sketched)
@@ -655,6 +709,13 @@ private:
         const size_t count = m_queue.size() - 1;
         size_t       hole  = 0;
         while (2 * hole + 2 < count) {
+#ifdef PANCAKE_X86_ASM
+            if (!m_keys_unordered) {
+                hole = pancake_queue_descend(m_queue.data(), count, hole);
+                if (2 * hole + 2 >= count)
+                    break;
+            }
+#endif
             size_t child = 2 * hole + 2;
             if (this->later(m_queue[child], m_queue[child - 1]))
                 --child;
@@ -671,7 +732,7 @@ private:
     }
 
     Diagram          &m_diagram;
-    std::vector<Site> m_sites;
+    std::vector<Site> m_inserted, m_sites;
     SweepSites        m_table;
     size_t            m_segments = 0, m_next_site = 0;
     NodePool          m_beach_memory, m_event_memory;

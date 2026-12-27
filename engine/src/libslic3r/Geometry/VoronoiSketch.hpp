@@ -14,7 +14,7 @@ struct SweepSite
     double  slope[2];
 };
 
-struct Sketch { double lower_x, y, error; };
+struct Sketch { double lower_x, x, y, error; };
 
 inline SweepSite sweep_site(int32_t x0, int32_t y0, int32_t x1, int32_t y1)
 {
@@ -82,6 +82,7 @@ inline bool sketch_point_and_two_segments(const SweepSite &point, const SweepSit
     }
     const double spread = std::abs(inverse_turn);
     out.lower_x = double(point.x) + (x + radius);
+    out.x       = double(point.x) + x;
     out.y       = double(point.y) + y;
     out.error   = sketch_slack * ((radius + total) * (1. + spread) * spread + std::abs(double(point.x)) + std::abs(double(point.y)));
     return true;
@@ -103,6 +104,7 @@ inline bool sketch_three_segments(const SweepSite &line1, double side1, const Sw
     const double radius = (h1 * d23 + h3 * d12) * inverse;
     const double x = (h1 * (n3y - n2y) + h3 * (n2y - n1y)) * inverse, y = (h1 * (n2x - n3x) + h3 * (n1x - n2x)) * inverse;
     out.lower_x = double(ox) + (x + radius);
+    out.x       = double(ox) + x;
     out.y       = double(oy) + y;
     out.error   = sketch_slack * ((std::abs(h1) + std::abs(h3) + std::abs(x) + std::abs(y) + std::abs(radius)) * std::abs(inverse) + std::abs(double(ox)) + std::abs(double(oy)));
     return true;
@@ -133,9 +135,44 @@ inline bool sketch_two_points_and_segment(const SweepSite &point1, const SweepSi
     }
     const double radius = 0.5 * total + t * g;
     out.lower_x = double(point1.x) + (0.5 * dqx - t * dqy + radius);
+    out.x       = double(point1.x) + (0.5 * dqx - t * dqy);
     out.y       = double(point1.y) + (0.5 * dqy + t * dqx);
     out.error   = sketch_slack * (t_error * (length + std::abs(g)) + total + length + std::abs(double(point1.x)) + std::abs(double(point1.y)));
     return true;
+}
+
+inline double origin_distance(const SweepSite &line)
+{
+    return line.inverse_length * std::abs(double(int64_t(line.dx) * line.y - int64_t(line.dy) * line.x));
+}
+
+inline bool vague_point_and_two_segments(const SweepSite &point, const SweepSite &line1, double side1, const SweepSite &line2, double side2, bool at_corner, double x, double y, double lower_x)
+{
+    const double turn = line1.inverse_length * line2.inverse_length * std::abs(double(int64_t(line1.dx) * line2.dy - int64_t(line1.dy) * line2.dx));
+    const double cosine = side1 * side2 * (line1.normal_x * line2.normal_x + line1.normal_y * line2.normal_y);
+    const double opening = cosine > 0. ? turn * turn / (1. + cosine) : 1. - cosine;
+    const double x1 = std::abs(line1.normal_x), y1 = std::abs(line1.normal_y), x2 = std::abs(line2.normal_x), y2 = std::abs(line2.normal_y);
+    const double q1 = origin_distance(line1), q2 = origin_distance(line2), px = double(point.x), py = double(point.y);
+    const double corner_x = (y2 * q1 + y1 * q2) / turn, corner_y = (x1 * q2 + x2 * q1) / turn;
+    const double along = corner_x * (y1 + y2) + corner_y * (x1 + x2) + std::abs(line1.normal_x * py - line1.normal_y * px) + std::abs(line2.normal_x * py - line2.normal_y * px);
+    const double travel = along / (opening * opening), slack = 1e-9 * (travel + corner_x + corner_y);
+    const auto   vague = [slack](double terms, double value) { return terms > 2.15 * std::abs(value) + slack; };
+    const bool   vague_x = vague(travel * (y1 + y2) + corner_x, x), vague_y = vague(travel * (x1 + x2) + corner_y, y), vague_lower = vague(travel * (y1 + y2 + turn) + corner_x, lower_x);
+    return at_corner ? vague_x || vague_y || vague_lower : vague_x && vague_y && vague_lower;
+}
+
+inline bool vague_three_segments(const SweepSite &line1, double side1, const SweepSite &line2, double side2, const SweepSite &line3, double side3, double x, double y, double lower_x)
+{
+    const auto   turn = [](const SweepSite &a, double side_a, const SweepSite &b, double side_b) {
+        return side_a * side_b * a.inverse_length * b.inverse_length * double(int64_t(a.dx) * b.dy - int64_t(a.dy) * b.dx);
+    };
+    const double d12 = turn(line1, side1, line2, side2), d23 = turn(line2, side2, line3, side3), d31 = turn(line3, side3, line1, side1);
+    const double q1 = origin_distance(line1), q2 = origin_distance(line2), q3 = origin_distance(line3);
+    const double turns = std::abs(d12) + std::abs(d23) + std::abs(d31), cutoff = 62. * std::abs(d12 + d23 + d31) - (5. - 1e-9) * turns;
+    const double sum_x = std::abs(line1.normal_y) * (q2 + q3) + std::abs(line2.normal_y) * (q1 + q3) + std::abs(line3.normal_y) * (q1 + q2);
+    const double sum_y = std::abs(line1.normal_x) * (q2 + q3) + std::abs(line2.normal_x) * (q1 + q3) + std::abs(line3.normal_x) * (q1 + q2);
+    const double sum_r = std::abs(d12) * q3 + std::abs(d23) * q1 + std::abs(d31) * q2, slack = 1e-9 * (sum_x + sum_y + sum_r + 1.);
+    return 6. * sum_x > std::abs(x) * cutoff + slack && 6. * sum_y > std::abs(y) * cutoff + slack && 7. * sum_x + 5. * sum_r > std::abs(lower_x) * cutoff + slack;
 }
 
 }
