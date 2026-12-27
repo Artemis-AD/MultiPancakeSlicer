@@ -136,7 +136,7 @@ export interface LibraryTarget { type: PresetType; name?: string; edit?: boolean
 export interface SlideOutTarget { type: PresetType; key: string; setting?: string; aux?: string; at: number }
 export type MainTab = 'projects' | 'prepare' | 'preview' | 'device' | 'library' | 'settings';
 export type CalibMenu = 'temperature' | 'max-flowrate' | 'pressure-advance' | 'flow-ratio' | 'retraction' | 'cornering' | 'input-shaping-freq' | 'input-shaping-damp' | 'vfa' | 'nonplanar';
-export type Gizmo = 'none' | 'move' | 'rotate' | 'scale' | 'flatten' | 'cut' | 'slant' | 'measure' | 'layers' | 'brimears' | 'boolean' | 'text' | 'svg' | PaintKind;
+export type Gizmo = 'none' | 'move' | 'rotate' | 'scale' | 'flatten' | 'cut' | 'slant' | 'measure' | 'layers' | 'brimears' | 'loads' | 'boolean' | 'text' | 'svg' | PaintKind;
 
 export interface JobView {
   id?: string;

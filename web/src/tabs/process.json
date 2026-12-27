@@ -2181,6 +2181,10 @@
           "title": "Infill",
           "options": [
             "sparse_infill_density",
+            "adaptive_stress_infill",
+            "adaptive_stress_max_density",
+            "adaptive_stress_source",
+            "adaptive_stress_loads",
             "fill_multiline",
             "sparse_infill_pattern",
             "z_rivets",
@@ -2226,6 +2230,47 @@
               "source": "src/slic3r/GUI/Tab.cpp:3029",
               "modes": {
                 "sparse_infill_density": "Simple"
+              }
+            },
+            {
+              "options": [
+                "adaptive_stress_infill"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "adaptive_stress_infill": "Simple"
+              }
+            },
+            {
+              "options": [
+                "adaptive_stress_max_density"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "adaptive_stress_max_density": "Simple"
+              }
+            },
+            {
+              "options": [
+                "adaptive_stress_source"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "adaptive_stress_source": "Simple"
+              }
+            },
+            {
+              "options": [
+                "adaptive_stress_loads"
+              ],
+              "source": "src/slic3r/GUI/Tab.cpp",
+              "modes": {
+                "adaptive_stress_loads": "Simple"
+              },
+              "overrides": {
+                "adaptive_stress_loads": {
+                  "mode": "Simple"
+                }
               }
             },
             {
@@ -5521,6 +5566,10 @@
     "center_of_surface_pattern": "Expert",
     "top_bottom_infill_wall_overlap": "Advanced",
     "sparse_infill_density": "Simple",
+    "adaptive_stress_infill": "Simple",
+    "adaptive_stress_source": "Simple",
+    "adaptive_stress_loads": "Simple",
+    "adaptive_stress_max_density": "Simple",
     "fill_multiline": "Simple",
     "sparse_infill_pattern": "Simple",
     "z_rivets": "Simple",
@@ -9482,6 +9531,56 @@
       "effect": "visible",
       "source": "src/slic3r/GUI/ConfigManipulation.cpp",
       "condition_source": "brick_walls"
+    },
+    {
+      "options": [
+        "adaptive_stress_infill"
+      ],
+      "condition": "((sparse_infill_density > 0) && sparse_infill_density < 100)",
+      "effect": "visible",
+      "source": "src/slic3r/GUI/ConfigManipulation.cpp",
+      "condition_source": "have_infill"
+    },
+    {
+      "options": [
+        "adaptive_stress_source",
+        "adaptive_stress_loads",
+        "adaptive_stress_max_density"
+      ],
+      "condition": "((sparse_infill_density > 0) && sparse_infill_density < 100 && adaptive_stress_infill)",
+      "effect": "visible",
+      "source": "src/slic3r/GUI/ConfigManipulation.cpp",
+      "condition_source": "have_adaptive_stress"
+    },
+    {
+      "options": [
+        "sparse_infill_pattern",
+        "gyroid_optimized",
+        "infill_complete_top",
+        "infill_lock_depth",
+        "infill_overhang_angle",
+        "infill_shift_step",
+        "lateral_lattice_angle_1",
+        "lateral_lattice_angle_2",
+        "lightning_overhang_angle",
+        "lightning_prune_angle",
+        "lightning_straightening_angle",
+        "skeleton_infill_density",
+        "skeleton_infill_line_width",
+        "skin_infill_density",
+        "skin_infill_depth",
+        "skin_infill_line_width",
+        "sparse_infill_smooth_factor",
+        "symmetric_infill_y_axis",
+        "tpms_adaptive",
+        "tpms_adaptive_gradient",
+        "tpms_interior_density"
+      ],
+      "condition": "!(adaptive_stress_infill)",
+      "effect": "visible",
+      "source": "src/slic3r/GUI/ConfigManipulation.cpp",
+      "condition_source": "!have_adaptive_stress",
+      "when": "((sparse_infill_density > 0) && sparse_infill_density < 100 && adaptive_stress_infill)"
     }
   ],
   "source_counts": [

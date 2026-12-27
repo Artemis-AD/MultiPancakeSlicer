@@ -1,6 +1,6 @@
-import { followsStress } from '../stress';
+import { readsStressFile } from '../stress';
 import { objectValues } from '../profiles/view';
-import { firstLayer, jobFields } from '../slice-input';
+import { aloneOnBed, firstLayer, jobFields } from '../slice-input';
 import { loadMoves, supportGrams } from '../preview/data';
 import { getState, printerPreset, setState, subscribeStore, type OrientPrompt, type OrientSlice, type PlateObject, type State } from '../state/store';
 import { undoable } from '../state/history';
@@ -96,13 +96,7 @@ export function startOrientPrompt() {
 
 async function sliceAlone(o: PlateObject): Promise<OrientSlice> {
   const s = getState();
-  const area = parsePoints(printerPreset(s)?.config.printable_area), xs = area.map((p) => p.x), ys = area.map((p) => p.y);
-  const alone = { ...o, instances: [{ ...o.instances[0], z: 0 }] };
-  const box = instanceBox(alone, alone.instances[0]);
-  const inst = alone.instances[0];
-  alone.instances = [{ ...inst, x: inst.x + (Math.min(...xs) + Math.max(...xs)) / 2 - (box.min.x + box.max.x) / 2,
-    y: inst.y + (Math.min(...ys) + Math.max(...ys)) / 2 - (box.min.y + box.max.y) / 2 }];
-  const { plate, files } = await plateJson([alone], firstLayer(s), followsStress(s));
+  const { plate, files } = await plateJson([aloneOnBed(o, s)], firstLayer(s), readsStressFile(s));
   const id = await s.api!.submit({ ...jobFields(s), plate, files, output: 'gcode', priority: 'low', floating: true });
   try {
     const status = await new Promise<{ record?: Record<string, unknown> }>((resolve, reject) => {

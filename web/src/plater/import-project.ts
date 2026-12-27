@@ -1,6 +1,7 @@
 import { noticeText } from '../notice-codes';
 import { currentPlate } from '../settings/common';
 import { plateLabel, plateSetup } from '../profiles/plate-setup';
+import { Matrix4 } from 'three';
 import type * as THREE from 'three';
 import type { PlateObject, State } from '../state/store';
 import type { ProjectItem } from './threemf';
@@ -11,10 +12,11 @@ import { beginBusy } from '../state/busy';
 import { importing } from '../flow/import';
 import { importObjectsDialog } from '../components/Ask';
 import { newProject, printerBed } from '../actions';
-import { bakeStl, bedBounds, instanceBox, loadProject, nextFreeSpot, outsideBed, partMatrix } from './geometry';
+import { bakeStl, bedBounds, importedLoads, instanceBox, loadProject, nextFreeSpot, outsideBed, partMatrix } from './geometry';
 import { listedPlates } from './plates';
 import { slotFilaments } from '../profiles/slots';
 import { OPTIONS } from '../options';
+import { LOADS } from './stressLoads';
 
 type ImportedPlate = { index: number; objects: PlateObject[] };
 
@@ -67,7 +69,7 @@ export async function importObjects(file: File, allowNew = false, sourceUrl?: st
   let items: ProjectItem[] = [], skipped: string[] = [];
   const objects: PlateObject[] = [];
   const parents = new Map<number, PlateObject>();
-  const byItem = new Map<string, PlateObject[]>();
+  const byItem = new Map<string, PlateObject[]>(), turned = new Map<PlateObject, number[]>();
   let committed = false;
   try {
     await loadProject(file, {
@@ -87,6 +89,7 @@ export async function importObjects(file: File, allowNew = false, sourceUrl?: st
           extruder: item.extruder, settings: {}, source: new File([], 'object.stl'),
           simplification: { trianglesBefore: triangles, trianglesAfter: triangles, maxErrorMm: 0, kept: 'original' }, ...(sourceUrl ? { sourceUrl } : {}), instances: [{ id: newId(), x: centre.x, y: centre.y, z: centre.z, rotZ: 0 }] };
         parents.set(i, object);
+        turned.set(object, item.transform);
         objects.push(object); byItem.set(item.id, [...byItem.get(item.id) ?? [], object]);
         const plate = plates.get(item.plateIndex) ?? { index: item.plateIndex, objects: [] };
         plate.objects.push(object); plates.set(item.plateIndex, plate);
@@ -122,7 +125,7 @@ export async function importObjects(file: File, allowNew = false, sourceUrl?: st
     }
     if (choice !== 'new' && !task.current()) return 0;
     const placing = documentGeneration();
-    const report = project ? applyProjectProfiles(project, byItem) : [];
+    const report = project ? applyProjectProfiles(project, byItem, turned) : [];
     const area = await printerBed();
     if (!task.current() || placing !== documentGeneration() || !canImport()) return 0;
     undoable('Import objects', () => setState((state) => objectsPatch(state, [...plates.values()].sort((a, b) => a.index - b.index), area)));
@@ -150,7 +153,7 @@ async function readableLoadError(file: Blob, error: unknown): Promise<string> {
   return zip ? (error instanceof Error ? error.message : String(error)) : 'it isn\'t a 3MF project (not a valid ZIP archive).';
 }
 
-function applyProjectProfiles(project: import('../profiles/library-io').ProjectSettings, byItem: Map<string, PlateObject[]>): string[] {
+function applyProjectProfiles(project: import('../profiles/library-io').ProjectSettings, byItem: Map<string, PlateObject[]>, turned: Map<PlateObject, number[]>): string[] {
   const report: string[] = [];
   if (project.settings && project.printer.library && project.printer.library !== getState().printer) {
     try { selectPrinter(project.printer.library); } catch (e) { report.push(e instanceof Error ? e.message : String(e)); }
@@ -162,7 +165,11 @@ function applyProjectProfiles(project: import('../profiles/library-io').ProjectS
     projectSlotValues: project.slots.map((v) => Object.keys(v).length ? v : null) })));
   for (const [item, list] of byItem) {
     const values = project.objects.find((p) => p.id === item)?.values;
-    if (values) for (const o of list) o.settings = { ...o.settings, ...values };
+    if (values) for (const o of list) {
+      const t = turned.get(o);
+      o.settings = { ...o.settings, ...values, ...(values[LOADS] === undefined || !t ? {}
+        : { [LOADS]: importedLoads(o, values[LOADS], new Matrix4().set(t[0], t[3], t[6], 0, t[1], t[4], t[7], 0, t[2], t[5], t[8], 0, 0, 0, 0, 1).invert()) }) };
+    }
   }
   return report;
 }

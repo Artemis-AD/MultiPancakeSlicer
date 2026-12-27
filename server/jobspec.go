@@ -500,6 +500,12 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 		req.Output, req.Priority, req.PreviewBudget = "patch-preview", "low", budget
 	} else if r.URL.Path == "/api/top-surfaces/plan" {
 		req.Output, req.Priority = "plan-tops", "low"
+	} else if r.URL.Path == "/api/stress/preview" {
+		if !engineOffers(s.cfg.Tool, "--stress-preview") {
+			fail(w, 501, "stress_preview_unsupported")
+			return nil
+		}
+		req.Output, req.Priority = "stress-preview", "low"
 	} else if req.Output != "gcode" && req.Output != "gcode.3mf" && req.Output != "3mf" && !(req.SupportFins && req.Output == "stl") {
 		fail(w, 400, "output_must_gcode_gcode")
 		return nil
@@ -804,7 +810,7 @@ func (s *Server) startJob(w http.ResponseWriter, r *http.Request, j *Job, req Jo
 		writeJSON(w, 409, problem)
 		return false
 	}
-	if err := s.stageStressFiles(r.Context(), j, &req); err != nil {
+	if err := s.stageStressFiles(r.Context(), j, &req, presets); err != nil {
 		stressFailure(w, err)
 		return false
 	}
