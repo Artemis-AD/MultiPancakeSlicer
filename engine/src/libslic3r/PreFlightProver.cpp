@@ -36,7 +36,7 @@ constexpr double   Pi          = 3.14159265358979323846;
 constexpr double   Tiny        = 1e-9;
 constexpr double   SameHeight  = 0.035;
 constexpr double   SupportReach = 1.2;
-constexpr double   LeastPile    = 2.5;
+constexpr double   LeastPile    = 3.;
 constexpr size_t   ListedPerCode = 20;
 
 struct Point { double x{ 0. }, y{ 0. }; };
@@ -1096,7 +1096,7 @@ private:
         if (prints) {
             if (!m_in_bead)
                 off = std::max(off, this->off_bed(m_at[0], m_at[1]));
-            if (off > 0.05 && (!this->custom() || off > 60.))
+            if (off > 0.2 && (!this->custom() || off > 60.))
                 this->report(true, "off_bed", off, [&] { return number(off) + " mm outside the bed"; });
             if (!m_settings.blocked.empty() && !this->custom())
                 if (const double in = -outside(m_settings.blocked, x + m_shift.x, y + m_shift.y); in > 0.5)
@@ -1227,7 +1227,7 @@ private:
                 m_owed_wanted += this->wanted_section() * length / m_area;
             }
             const double section = push * m_area / length, limit = 4. * m_settings.nozzle * m_settings.nozzle;
-            if (section > limit && (m_settings.klipper || (m_owed <= 0. && !m_curving)) && push * m_area > limit * m_settings.nozzle && this->printing())
+            if (section > limit && (m_settings.klipper || (m_owed <= 0. && !m_curving && section > 1.5 * this->wanted_section())) && push * m_area > limit * m_settings.nozzle && this->printing())
                 this->report(true, "extruder_runaway", section / limit, [&] {
                     return "Lays " + number(section) + " mm³ per mm, a " + number(m_settings.nozzle) + " mm nozzle can place " + number(limit);
                 });
@@ -1360,18 +1360,27 @@ private:
         }
         if (!level && (m_slopes.empty() || m_slopes.back() != m_path))
             m_slopes.push_back(m_path);
-        if (!m_curved && !m_settings.vase && !m_settings.tilted && role != Role::Tower && level && layer.declared && !layer.planned && (m_height <= 0. || std::abs(m_height - layer.height) < 0.01) && !(m_settings.contoured && z1 < layer.z) && !(m_settings.raised && z1 > layer.z && z1 < layer.z + 0.6 * h))
-            this->check_level(x1, y1, z1, flat, h);
+        if (!m_curved && !m_settings.vase && !m_settings.tilted && role != Role::Tower && level && layer.declared)
+            this->check_level(x1, y1, z1, flat, h, role);
         const double width = role == Role::Bridge ? std::sqrt(4. * section / Pi) : section / h + h * (1. - Pi / 4.);
         layer.beads.push_back({ float(x0), float(y0), float(x1), float(y1), float(section), float(h), float(std::clamp(width, 0.1, 2.4 * m_settings.nozzle)),
                                 uint32_t(m_line), m_path, role, level && (!layer.declared || std::abs(z1 - layer.z) < SameHeight) });
     }
 
-    void check_level(double x, double y, double z, double flat, double h)
+    bool meant(const Layer &layer, double z, double h, Role role) const
+    {
+        const double off = z - layer.z;
+        if (m_height > 0. && std::abs(m_height - layer.height) > 0.01)
+            return true;
+        return (layer.planned && std::abs(off) < 0.6 * h) || (m_settings.contoured && off < 0.) || (m_settings.raised && off > 0. && off < 0.6 * h) ||
+               (role == Role::Sparse && off > 0. && off < h);
+    }
+
+    void check_level(double x, double y, double z, double flat, double h, Role role)
     {
         m_level_length += flat;
         const double wanted = m_layer->z;
-        if (std::abs(z - wanted) < SameHeight) {
+        if (std::abs(z - wanted) < SameHeight || this->meant(*m_layer, z, h, role)) {
             this->end_offset();
             return;
         }
@@ -1940,7 +1949,7 @@ private:
         if (length < (support ? 20. : 5.))
             return;
         m_findings.add(!support, "floating", length, layer.number, (x0 + x1) / 2., (y0 + y1) / 2., layer.z, start.line, [&] {
-            return number(length, "%.0f") + " mm of " + (support ? "support" : "lines") + " with nothing under them, " + number(x1 - x0, "%.1f") + " x " + number(y1 - y0, "%.1f") + " mm";
+            return number(length, "%.0f") + " mm of " + (support ? "support" : "lines") + " with nothing under them, " + number(x1 - x0, "%.1f") + " × " + number(y1 - y0, "%.1f") + " mm";
         });
     }
 
@@ -2073,7 +2082,7 @@ private:
             }
             if (extra < LeastPile)
                 continue;
-            m_findings.add(extra > 2.4 * LeastPile, "printed_twice", extra, layer.number, worst->x, worst->y, layer.z, worst->line, [&] {
+            m_findings.add(extra > 2. * LeastPile, "printed_twice", extra, layer.number, worst->x, worst->y, layer.z, worst->line, [&] {
                 return number(length, "%.0f") + " mm laid on top of earlier lines, " + number(extra, "%.1f") + " mm³ too much plastic";
             });
         }
@@ -2132,15 +2141,9 @@ private:
     std::vector<uint32_t> m_first, m_fill, m_index, m_stamp;
 };
 
-struct Bench
-{
-    explicit Bench(const Settings &settings) : footprint(settings) {}
-    Footprint footprint;
-};
+using Footprints = tbb::enumerable_thread_specific<std::unique_ptr<Footprint>>;
 
-using Benches = tbb::enumerable_thread_specific<std::unique_ptr<Bench>>;
-
-void stream(std::FILE *file, const Settings &settings, Machine &machine, Benches *benches, std::vector<PreFlightFinding> *found)
+void stream(std::FILE *file, const Settings &settings, Machine &machine, Footprints *footprints, std::vector<PreFlightFinding> *found)
 {
     seek(file, 0);
     const Reader reader(settings);
@@ -2198,13 +2201,13 @@ void stream(std::FILE *file, const Settings &settings, Machine &machine, Benches
                                                }) &
             tbb::make_filter<Batch *, void>(tbb::filter_mode::parallel, [&](Batch *raw) {
                 const std::unique_ptr<Batch> batch(raw);
-                if (!batch || !benches)
+                if (!batch || !footprints)
                     return;
-                std::unique_ptr<Bench> &bench = benches->local();
-                if (!bench)
-                    bench = std::make_unique<Bench>(settings);
+                std::unique_ptr<Footprint> &footprint = footprints->local();
+                if (!footprint)
+                    footprint = std::make_unique<Footprint>(settings);
                 Findings findings;
-                LayerProver(settings, bench->footprint, findings).run(*batch);
+                LayerProver(settings, *footprint, findings).run(*batch);
                 std::lock_guard<std::mutex> lock(guard);
                 findings.take(*found);
             }));
@@ -2221,12 +2224,12 @@ PreFlightReport prove_gcode(const std::string &path)
     std::setvbuf(file.get(), nullptr, _IONBF, 0);
     const Settings  settings = read_settings(file.get(), file_size(file.get()));
     PreFlightReport out;
-    Benches         benches;
+    Footprints      footprints;
     std::unique_ptr<Collider> collider;
     if (settings.by_object)
         collider = std::make_unique<Collider>(settings);
     Machine machine(settings, collider.get(), true);
-    stream(file.get(), settings, machine, &benches, &out.findings);
+    stream(file.get(), settings, machine, &footprints, &out.findings);
     out.passes = 1;
     machine.finish();
     machine.findings.take(out.findings);
@@ -2247,9 +2250,9 @@ PreFlightReport prove_gcode(const std::string &path)
     }
     if (!settings.tilted) {
         Footprint footprint(settings);
-        for (const std::unique_ptr<Bench> &bench : benches)
-            if (bench)
-                footprint.merge(bench->footprint);
+        for (const std::unique_ptr<Footprint> &part : footprints)
+            if (part)
+                footprint.merge(*part);
         Findings findings;
         footprint.check(findings);
         findings.take(out.findings);
