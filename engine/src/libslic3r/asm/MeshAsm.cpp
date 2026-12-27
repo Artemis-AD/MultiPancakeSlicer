@@ -99,7 +99,7 @@ struct Chain
 };
 
 constexpr int      RingBail = 4;
-constexpr size_t   RecordSize = 56, WeldFaces = 2048, WeldPad = 16, MaxDegree = 8192;
+constexpr size_t   RecordSize = 56, WeldFaces = 2048, WeldPad = 16, MaxSortedFan = 16384;
 constexpr uint32_t MaxFaces = 200000000;
 
 }
@@ -254,7 +254,7 @@ Buckets bucket_corners(const std::vector<Vec3i32> &indices, size_t vertex_count)
     return out;
 }
 
-template<class Body> bool each_ring(const Buckets &buckets, const Body &body)
+template<class Body> bool each_ring(const Buckets &buckets, size_t max_fan, const Body &body)
 {
     std::atomic<bool> good{true};
     each(buckets.count(), 1, [&](size_t begin, size_t end) {
@@ -273,7 +273,7 @@ template<class Body> bool each_ring(const Buckets &buckets, const Body &body)
                 work.ring      = buffer<uint32_t>(work.ring_size * 3 + 48);
             }
             const uint32_t widest = am_ring_build(buckets.corners.get() + buckets.start[b], int64_t(count), int64_t(first), work.start.data(), int64_t(last - first), work.ring.get());
-            if (widest > MaxDegree) {
+            if (widest > max_fan) {
                 good = false;
                 return;
             }
@@ -299,7 +299,7 @@ bool match_rings(const std::vector<Vec3i32> &indices, size_t vertex_count, std::
     if (neighbors)
         neighbors->resize(indices.size());
     std::atomic<size_t> unused{0};
-    const bool          good = each_ring(buckets, [&](Ring &ring, size_t b) {
+    const bool          good = each_ring(buckets, MaxFaces, [&](Ring &ring, size_t b) {
         if (unused_vertices) {
             const uint32_t *start = ring.start + buckets.first(b);
             size_t          empty = 0;
@@ -653,7 +653,7 @@ bool edge_ids(const indexed_triangle_set &its, const Transform3d &trafo, double 
     struct Part { int64_t count = 0; std::vector<char> coplanar; };
     std::vector<Part> parts(buckets.count());
     ids.resize(faces);
-    if (!each_ring(buckets, [&](Ring &ring, size_t b) {
+    if (!each_ring(buckets, MaxSortedFan, [&](Ring &ring, size_t b) {
             ring.edge_ids  = ids.data()->data();
             ring.vertices  = its.vertices.data()->data();
             ring.tolerance = tolerance;
