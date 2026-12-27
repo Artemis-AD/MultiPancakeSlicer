@@ -107,5 +107,5 @@ jobs:
     needs: [changes, web, server, desktop]
     if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.engine == 'true' || needs.changes.outputs.package == 'true') && needs.web.result != 'failure' && needs.web.result != 'cancelled' && needs.server.result != 'failure' && needs.server.result != 'cancelled' && needs.desktop.result != 'failure' && needs.desktop.result != 'cancelled' }}
     uses: ./.github/workflows/release.yml
-    permissions: {contents: write, packages: write}
+    permissions: {contents: write, packages: write, actions: read}
     with: {targets: linux-x64}

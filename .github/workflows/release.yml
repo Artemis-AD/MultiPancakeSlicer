@@ -38,7 +38,6 @@ jobs:
       publish: ${{ steps.select.outputs.publish }}
       single: ${{ steps.select.outputs.single }}
       engine-matrix: ${{ steps.select.outputs.engine-matrix }}
-      platform-matrix: ${{ steps.select.outputs.platform-matrix }}
     steps:
       - uses: actions/checkout@v7
         if: env.PUBLISH == 'true'
@@ -53,15 +52,13 @@ jobs:
             case " $all " in *" $t "*) chosen="$chosen$t " ;; *) echo "::error::unknown target $t"; exit 1 ;; esac
           done
           [ "$chosen" != " " ] || { echo "::error::no targets selected"; exit 1; }
-          platform_json=$(jq -c --arg c "$chosen" '[.[] | select(.target as $t | $c | contains(" " + $t + " "))]' <<<"$catalog")
-          engine_json=$(jq -c '[.[] | select(.target != "linux-x64")]' <<<"$platform_json")
+          engine_json=$(jq -c --arg c "$chosen" '[.[] | select(.target != "linux-x64") | select(.target as $t | $c | contains(" " + $t + " "))]' <<<"$catalog")
           {
             echo "targets=$chosen"
             echo "tag=$TAG"
             echo "publish=$PUBLISH"
             [ "$chosen" = " linux-x64 " ] && [ "$PUBLISH" != true ] && echo "single=true" || echo "single=false"
             echo "engine-matrix=$engine_json"
-            echo "platform-matrix=$platform_json"
           } >> "$GITHUB_OUTPUT"
           echo "Targets:$chosen"
       - name: Create draft release
@@ -108,7 +105,7 @@ jobs:
         env: {GH_TOKEN: '${{ github.token }}'}
         run: .github/scripts/build/attach.sh dist/*
 
-  web:
+  build-web:
     name: Web bundle
     needs: prepare
     runs-on: ubuntu-latest
@@ -129,7 +126,6 @@ jobs:
   engine-linux:
     name: Engine (linux-x64)
     needs: prepare
-    if: contains(needs.prepare.outputs.targets, ' linux-x64 ')
     uses: ./.github/workflows/release-engine.yml
     permissions: {contents: write}
     with: {target: linux-x64, os: linux, arch: x64, runner: ubuntu-24.04, deps_from_run: '${{ inputs.deps_from_run }}', deps_targets: '${{ inputs.deps_targets }}'}
@@ -148,22 +144,40 @@ jobs:
 
   reference:
     name: Engine reference
-    needs: [prepare, web, engine-linux]
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.web.result == 'success' && needs.prepare.outputs.single != 'true' && needs.engine-linux.result != 'failure' && needs.engine-linux.result != 'cancelled' }}
+    needs: [prepare, build-web, engine-linux]
+    if: needs.prepare.outputs.single != 'true'
     uses: ./.github/workflows/release-platform.yml
-    permissions: {contents: write, packages: write}
-    with: {target: linux-x64, os: linux, arch: x64, runner: ubuntu-24.04, engine-artifact: '${{ needs.engine-linux.outputs.prebuilt-artifact }}', web-artifact: '${{ needs.web.outputs.artifact-id }}', reference-only: true}
+    permissions: {contents: write, packages: write, actions: read}
+    with: {target: linux-x64, os: linux, arch: x64, runner: ubuntu-24.04, engine-artifact: '${{ needs.engine-linux.outputs.prebuilt-artifact }}', web-artifact: '${{ needs.build-web.outputs.artifact-id }}', reference-only: true}
+
+  platform-linux:
+    name: Platform (linux-x64)
+    needs: [prepare, build-web, engine-linux]
+    if: contains(needs.prepare.outputs.targets, ' linux-x64 ')
+    uses: ./.github/workflows/release-platform.yml
+    permissions: {contents: write, packages: write, actions: read}
+    secrets: inherit
+    with:
+      target: linux-x64
+      os: linux
+      arch: x64
+      runner: ubuntu-24.04
+      tag: '${{ needs.prepare.outputs.tag }}'
+      publish: ${{ needs.prepare.outputs.publish == 'true' }}
+      engine-artifact: ${{ needs.engine-linux.outputs.prebuilt-artifact }}
+      web-artifact: ${{ needs.build-web.outputs.artifact-id }}
+      build-reference: ${{ needs.prepare.outputs.single == 'true' }}
 
   platform:
     name: Platform (${{ matrix.target }})
-    needs: [prepare, web, engine-linux, engine, reference]
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.web.result == 'success' && needs.engine-linux.result != 'failure' && needs.engine-linux.result != 'cancelled' && needs.engine.result != 'failure' && needs.engine.result != 'cancelled' && (needs.reference.result == 'success' || needs.prepare.outputs.single == 'true') }}
+    needs: [prepare, build-web, engine-linux, engine]
+    if: needs.prepare.outputs.engine-matrix != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.prepare.outputs.platform-matrix) }}
+        include: ${{ fromJSON(needs.prepare.outputs.engine-matrix) }}
     uses: ./.github/workflows/release-platform.yml
-    permissions: {contents: write, packages: write}
+    permissions: {contents: write, packages: write, actions: read}
     secrets: inherit
     with:
       target: ${{ matrix.target }}
@@ -172,14 +186,11 @@ jobs:
       runner: ${{ matrix.runner }}
       tag: '${{ needs.prepare.outputs.tag }}'
       publish: ${{ needs.prepare.outputs.publish == 'true' }}
-      engine-artifact: ${{ matrix.target == 'linux-x64' && needs.engine-linux.outputs.prebuilt-artifact || '' }}
-      reference-artifact: ${{ needs.reference.outputs.prebuilt-artifact }}
-      web-artifact: ${{ needs.web.outputs.artifact-id }}
-      build-reference: ${{ needs.prepare.outputs.single == 'true' }}
+      web-artifact: ${{ needs.build-web.outputs.artifact-id }}
 
   gate:
     name: Gate and publish
-    needs: [prepare, cli, reference, engine-linux, engine, platform]
+    needs: [prepare, cli, reference, engine-linux, engine, platform-linux, platform]
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     permissions: {contents: write, packages: write}
@@ -189,9 +200,9 @@ jobs:
         run: |
           ok=true
           check() { local r; r=$(jq -r --arg j "$1" '.[$j].result' <<<"$RESULTS"); [ "$r" = success ] || { echo "::error::$1: $r"; ok=false; }; }
-          check cli; check reference; check platform
-          case "$TARGETS" in *" linux-x64 "*) check engine-linux ;; esac
-          if [ "$HAS_OTHER_ENGINES" = true ]; then check engine; fi
+          check cli; check engine-linux; check reference
+          case "$TARGETS" in *" linux-x64 "*) check platform-linux ;; esac
+          if [ "$HAS_OTHER_ENGINES" = true ]; then check engine; check platform; fi
           $ok
       - name: Check qualification evidence
         env: {GH_TOKEN: '${{ github.token }}', TARGETS: '${{ needs.prepare.outputs.targets }}'}
