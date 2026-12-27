@@ -946,6 +946,7 @@ private:
     void  mode_changed() { m_modes_checked = m_heat_checked = false; }
     void  fresh_all()
     {
+        m_in_bead = false;
         for (Tool &tool : m_tools)
             tool.fresh = true;
         m_pulled_moving = 0;
@@ -1232,7 +1233,8 @@ private:
                     return "Lays " + number(section) + " mm³ per mm, a " + number(m_settings.nozzle) + " mm nozzle can place " + number(limit);
                 });
         } else if (push < 0.) {
-            if (m_phase == 2 && this->e_absolute() && length <= Tiny && m_e < m_base_e && m_e - push > m_base_e) {
+            if (m_phase == 2 && m_settings.relative_known && !m_settings.relative_e && this->e_absolute() &&
+                length <= Tiny && m_e < m_base_e && m_e - push > m_base_e) {
                 const double retract = Settings::pick(m_settings.retract, m_tool, 0.);
                 if (retract > 0. && -push > retract + 0.05 && tool.pulled > tool.pushed)
                     this->report(false, "extruder_backward", -push, [&] { return "Pulls back another " + number(-push) + " mm across E0 after the print"; });
@@ -1289,12 +1291,15 @@ private:
                 const Hop   &first = m_travel.front(), &last = m_travel.back();
                 const double distance = std::hypot(last.x1 - first.x0, last.y1 - first.y0);
                 const double least = std::max(8., 2. * Settings::pick(m_settings.min_travel, m_tool, 2.));
-                if (m_layer->beads.empty() && m_layer->declared && distance >= least && std::abs(m_at[2] - m_layer->z) < SameHeight &&
+                if (!m_curved && !m_settings.tilted && !m_settings.vase && m_layer->beads.empty() && m_layer->declared &&
+                    distance >= least && std::abs(m_at[2] - m_layer->z) < SameHeight &&
                     std::any_of(m_travel.begin(), m_travel.end(), [&](const Hop &hop) { return hop.z > m_layer->z + SameHeight; }))
                     this->report(false, "missing_retract", distance, { first.x0, first.y0, first.z, first.line, m_layers },
                                  [&] { return "Travels " + number(distance, "%.0f") + " mm lifted to the next layer without pulling the filament back"; });
                 else if (distance > 0.001)
-                    m_layer->open_travel.insert(m_layer->open_travel.end(), m_travel.begin(), m_travel.end());
+                    for (const Hop &hop : m_travel)
+                        if (std::hypot(hop.x1 - hop.x0, hop.y1 - hop.y0) >= least)
+                            m_layer->open_travel.push_back(hop);
             }
         }
         m_travel.clear();
