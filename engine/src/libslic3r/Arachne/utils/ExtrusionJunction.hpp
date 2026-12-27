@@ -48,7 +48,7 @@ class LineJunctions
 {
 public:
     LineJunctions() = default;
-    LineJunctions(ExtrusionJunction *first, size_t count) : m_first(first), m_count(count) {}
+    LineJunctions(const ExtrusionJunction *first, size_t count) : m_first(first), m_count(count) {}
 
     const ExtrusionJunction* begin() const { return m_first; }
     const ExtrusionJunction* end() const { return m_first + m_count; }
@@ -58,8 +58,17 @@ public:
     const ExtrusionJunction& operator[](size_t i) const { return m_first[i]; }
 
 private:
-    ExtrusionJunction *m_first = nullptr;
-    size_t             m_count = 0;
+    const ExtrusionJunction *m_first = nullptr;
+    size_t                   m_count = 0;
+};
+
+struct StoredJunctions
+{
+    size_t count = 0;
+
+    static size_t      bytes(size_t capacity) { return sizeof(StoredJunctions) + sizeof(ExtrusionJunction) * capacity; }
+    ExtrusionJunction* items() { return reinterpret_cast<ExtrusionJunction*>(this + 1); }
+    LineJunctions      view() { return { this->items(), count }; }
 };
 
 }

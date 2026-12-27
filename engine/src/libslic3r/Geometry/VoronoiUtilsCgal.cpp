@@ -297,45 +297,62 @@ orientation_of_two_edges(const VD::edge_type &edge_a, const VD::edge_type &edge_
     return orientation;
 }
 
-class EdgeOrientations
+template<typename SegmentIterator> class EdgeFan
 {
 public:
-    void reset(size_t count)
+    EdgeFan(const SegmentIterator segment_begin, const SegmentIterator segment_end) : m_segment_begin(segment_begin), m_segment_end(segment_end) {}
+
+    void clear() { m_spokes.clear(); }
+    size_t size() const { return m_spokes.size(); }
+
+    void add(const VD::edge_type &edge) { m_spokes.push_back({ &edge, {} }); }
+
+    void find_tangents()
     {
-        m_count = count;
-        m_known.assign(count * count, false);
-        m_values.resize(count * count);
+        for (Spoke &spoke : m_spokes)
+            if (const VD::edge_type &edge = *spoke.edge; edge.is_curved())
+                spoke.tangent = parabola_tangent(get_parabolic_segment(edge, m_segment_begin, m_segment_end));
+            else {
+                const Vec2d along(edge.vertex1()->x() - edge.vertex0()->x(), edge.vertex1()->y() - edge.vertex0()->y());
+                spoke.tangent = { along, along.cwiseAbs() };
+            }
     }
 
-    template<typename Evaluate> CGAL::Orientation get(size_t a, size_t b, const Evaluate &evaluate)
+    bool are_ccw(size_t first, size_t second, size_t third) const
     {
-        const size_t index = a * m_count + b;
-        if (!m_known[index]) {
-            const size_t mirrored = b * m_count + a;
-            m_values[index]    = evaluate(a, b);
-            m_values[mirrored] = CGAL::opposite(m_values[index]);
-            m_known[index] = m_known[mirrored] = true;
+        using CGAL::Orientation;
+        const Orientation unknown = Orientation::COLLINEAR;
+        Orientation       a = this->estimate(first, second), b = this->estimate(first, third), c = this->estimate(second, third);
+        if (a == unknown) {
+            if (b == Orientation::RIGHT_TURN)
+                return true;
+            a = this->exact(first, second);
+            if (a == Orientation::COLLINEAR)
+                return (b == unknown ? this->exact(first, third) : b) == Orientation::RIGHT_TURN;
         }
-        return m_values[index];
+        if (a == Orientation::LEFT_TURN) {
+            if (b == Orientation::RIGHT_TURN || c == Orientation::LEFT_TURN)
+                return true;
+            return (b == unknown ? this->exact(first, third) : b) != Orientation::LEFT_TURN || (c == unknown ? this->exact(second, third) : c) != Orientation::RIGHT_TURN;
+        }
+        if (b == Orientation::RIGHT_TURN || c == Orientation::LEFT_TURN)
+            return true;
+        return (b == unknown ? this->exact(first, third) : b) == Orientation::RIGHT_TURN || (c == unknown ? this->exact(second, third) : c) == Orientation::LEFT_TURN;
     }
 
 private:
-    size_t                         m_count{0};
-    boost::container::small_vector<char, 36>              m_known;
-    boost::container::small_vector<CGAL::Orientation, 36> m_values;
-};
+    struct Spoke
+    {
+        const VD::edge_type *edge;
+        BoundedVector        tangent;
+    };
 
-template<typename OrientationOf>
-static bool check_if_three_edges_are_ccw(size_t first, size_t second, size_t third, const OrientationOf &orientation_of)
-{
-    const CGAL::Orientation orientation = orientation_of(first, second);
-    if (orientation == CGAL::Orientation::COLLINEAR)
-        return orientation_of(first, third) == CGAL::Orientation::RIGHT_TURN;
-    if (orientation == CGAL::Orientation::LEFT_TURN)
-        return orientation_of(first, third) != CGAL::Orientation::LEFT_TURN || orientation_of(second, third) != CGAL::Orientation::RIGHT_TURN;
-    assert(orientation == CGAL::Orientation::RIGHT_TURN);
-    return orientation_of(first, third) == CGAL::Orientation::RIGHT_TURN || orientation_of(second, third) == CGAL::Orientation::LEFT_TURN;
-}
+    CGAL::Orientation estimate(size_t a, size_t b) const { return known_turn(m_spokes[a].tangent, m_spokes[b].tangent); }
+    CGAL::Orientation exact(size_t a, size_t b) const { return orientation_of_two_edges(*m_spokes[a].edge, *m_spokes[b].edge, m_segment_begin, m_segment_end); }
+
+    const SegmentIterator                     m_segment_begin, m_segment_end;
+    boost::container::small_vector<Spoke, 8> m_spokes;
+};
 
 template<typename SegmentIterator>
 typename boost::polygon::enable_if<
@@ -346,30 +363,25 @@ VoronoiUtilsCgal::is_voronoi_diagram_planar_angle(const VD             &voronoi_
                                                   const SegmentIterator segment_begin,
                                                   const SegmentIterator segment_end)
 {
-    std::vector<const VD::edge_type *> edges;
-    EdgeOrientations                   orientations;
-    const auto                         evaluate = [&edges, segment_begin, segment_end](size_t a, size_t b) {
-        return orientation_of_two_edges(*edges[a], *edges[b], segment_begin, segment_end);
-    };
-    const auto                         orientation_of = [&orientations, &evaluate](size_t a, size_t b) { return orientations.get(a, b, evaluate); };
+    EdgeFan<SegmentIterator> fan(segment_begin, segment_end);
     for (const VD::vertex_type &vertex : voronoi_diagram.vertices()) {
-        edges.clear();
-        const VD::edge_type               *edge = vertex.incident_edge();
-
+        if (!VoronoiUtils::is_finite(vertex))
+            continue;
+        fan.clear();
+        const VD::edge_type *edge = vertex.incident_edge();
         do {
-            if (edge->is_finite() && edge->vertex0() != nullptr && edge->vertex1() != nullptr && VoronoiUtils::is_finite(*edge->vertex0()) && VoronoiUtils::is_finite(*edge->vertex1()))
-                edges.emplace_back(edge);
-
+            if (edge->is_finite() && VoronoiUtils::is_finite(*edge->vertex1()))
+                fan.add(*edge);
             edge = edge->rot_next();
         } while (edge != vertex.incident_edge());
 
-        if (edges.size() > 2) {
-            const size_t count = edges.size();
-            orientations.reset(count);
-            for (size_t i = 0; i < count; ++i)
-                if (!check_if_three_edges_are_ccw(i == 0 ? count - 1 : i - 1, i, i + 1 == count ? 0 : i + 1, orientation_of))
-                    return false;
-        }
+        const size_t count = fan.size();
+        if (count <= 2)
+            continue;
+        fan.find_tangents();
+        for (size_t i = 0; i < count; ++i)
+            if (!fan.are_ccw(i == 0 ? count - 1 : i - 1, i, i + 1 == count ? 0 : i + 1))
+                return false;
     }
 
     return true;

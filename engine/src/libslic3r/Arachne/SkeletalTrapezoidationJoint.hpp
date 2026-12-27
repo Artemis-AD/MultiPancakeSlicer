@@ -4,6 +4,7 @@
 #ifndef SKELETAL_TRAPEZOIDATION_JOINT_H
 #define SKELETAL_TRAPEZOIDATION_JOINT_H
 
+#include <cstdint>
 #include <utility>
 
 #include "libslic3r/libslic3r.h"
@@ -33,6 +34,7 @@ public:
     coord_t distance_to_boundary;
     coord_t bead_count;
     float transition_ratio;
+    uint32_t rank = 0;
     SkeletalTrapezoidationJoint()
     : distance_to_boundary(-1)
     , bead_count(-1)

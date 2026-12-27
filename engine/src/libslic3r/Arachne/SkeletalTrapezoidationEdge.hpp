@@ -6,6 +6,7 @@
 
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <list>
 #include <vector>
@@ -19,7 +20,7 @@ namespace Slic3r::Arachne
 class SkeletalTrapezoidationEdge
 {
 private:
-    enum class Central { UNKNOWN = -1, NO, YES };
+    enum class Central : int8_t { UNKNOWN = -1, NO, YES };
 
 public:
     struct TransitionMiddle
@@ -43,16 +44,15 @@ public:
         {}
     };
 
-    enum class EdgeType
+    enum class EdgeType : uint8_t
     {
         NORMAL = 0,
         EXTRA_VD = 1,
         TRANSITION_END = 2
     };
-    EdgeType type;
 
     SkeletalTrapezoidationEdge() : SkeletalTrapezoidationEdge(EdgeType::NORMAL) {}
-    SkeletalTrapezoidationEdge(const EdgeType &type) : type(type), is_central(Central::UNKNOWN) {}
+    SkeletalTrapezoidationEdge(const EdgeType &type) : transitions(nullptr), transition_ends(nullptr), type(type) {}
 
     bool isCentral() const
     {
@@ -94,29 +94,45 @@ public:
         return transition_ends;
     }
 
-    bool hasExtrusionJunctions(bool ignore_empty = false) const
+    void startConnecting()
     {
-        return extrusion_junctions != nullptr && (ignore_empty || ! extrusion_junctions->empty());
+        queued_at = NotQueued;
+        extrusion_junctions = nullptr;
+        passed_odd = false;
     }
-    void setExtrusionJunctions(LineJunctions &storage)
+
+    void setExtrusionJunctions(StoredJunctions *storage)
     {
-        extrusion_junctions = &storage;
+        extrusion_junctions = storage;
     }
-    LineJunctions *getExtrusionJunctions()
+    LineJunctions getExtrusionJunctions() const
     {
-        return extrusion_junctions;
+        return extrusion_junctions != nullptr ? extrusion_junctions->view() : LineJunctions();
     }
 
     static constexpr size_t NotQueued = std::numeric_limits<size_t>::max();
-    size_t queued_at = NotQueued;
-    bool passed_odd = false;
 
 private:
-    Central is_central;
+    union
+    {
+        std::list<TransitionMiddle> *transitions;
+        size_t queued_at;
+    };
+    union
+    {
+        std::list<TransitionEnd> *transition_ends;
+        StoredJunctions *extrusion_junctions;
+    };
+    Central is_central = Central::UNKNOWN;
 
-    std::list<TransitionMiddle> *transitions = nullptr;
-    std::list<TransitionEnd> *transition_ends = nullptr;
-    LineJunctions *extrusion_junctions = nullptr;
+public:
+    EdgeType type;
+    bool passed_odd = false;
+    bool collapsed = false;
+    uint32_t rank = 0;
+
+    size_t queuedAt() const { return queued_at; }
+    void setQueuedAt(size_t at) { queued_at = at; }
 };
 
 }
