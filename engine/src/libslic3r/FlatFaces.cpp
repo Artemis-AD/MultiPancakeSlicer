@@ -12,6 +12,8 @@
 #include <limits>
 #include <vector>
 
+#include <tbb/parallel_for.h>
+
 namespace Slic3r {
 
 void settle_flat_faces(PrintObject &object)
@@ -27,14 +29,24 @@ void settle_flat_faces(PrintObject &object)
             continue;
         const Transform3f trafo = (object.trafo_centered() * volume->get_matrix()).cast<float>();
         const indexed_triangle_set &its = volume->mesh().its;
-        for (const stl_triangle_vertex_indices &f : its.indices) {
-            const Vec3f a = trafo * its.vertices[f[0]], b = trafo * its.vertices[f[1]], c = trafo * its.vertices[f[2]];
-            const float lo = std::min({ a.z(), b.z(), c.z() }), hi = std::max({ a.z(), b.z(), c.z() });
+        const size_t count = its.indices.size();
+        struct Found { std::vector<Face> faces; float top = 0.f; };
+        std::vector<Found> pieces(std::clamp<size_t>(count / 16384, 1, 32));
+        tbb::parallel_for(size_t(0), pieces.size(), [&](size_t piece) {
+            for (size_t i = count * piece / pieces.size(); i < count * (piece + 1) / pieces.size(); ++i) {
+                const stl_triangle_vertex_indices &f = its.indices[i];
+                const Vec3f a = trafo * its.vertices[f[0]], b = trafo * its.vertices[f[1]], c = trafo * its.vertices[f[2]];
+                const float lo = std::min({ a.z(), b.z(), c.z() }), hi = std::max({ a.z(), b.z(), c.z() });
+                pieces[piece].top = std::max(pieces[piece].top, hi);
+                if (hi - lo < 2.f * Reach)
+                    if (const Vec3f n = (b - a).cross(c - a); std::abs(n.z()) > 0.9999f * n.norm())
+                        pieces[piece].faces.push_back({ lo, hi, 0.5f * n.norm(), n.z() > 0.f });
+            }
+        });
+        for (const Found &found : pieces) {
+            faces.insert(faces.end(), found.faces.begin(), found.faces.end());
             if (volume->is_model_part())
-                top = std::max(top, hi);
-            if (hi - lo < 2.f * Reach)
-                if (const Vec3f n = (b - a).cross(c - a); std::abs(n.z()) > 0.9999f * n.norm())
-                    faces.push_back({ lo, hi, 0.5f * n.norm(), n.z() > 0.f });
+                top = std::max(top, found.top);
         }
     }
     std::sort(faces.begin(), faces.end(), [](const Face &a, const Face &b) { return a.lo < b.lo; });
