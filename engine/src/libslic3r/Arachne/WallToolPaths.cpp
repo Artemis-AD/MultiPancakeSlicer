@@ -219,12 +219,105 @@ std::unique_ptr<LocToLineGrid>                                               cre
     return ret;
 }
 
+namespace {
+
+struct OutlineBlocks
+{
+    const double  *x, *y, *next_x, *next_y;
+    const int32_t *next;
+    const double  *boxes;
+    size_t         count;
+};
+
+bool outline_clear_plain(const OutlineBlocks &outline, double reach)
+{
+    constexpr size_t lanes = 8;
+    const double *low_x = outline.boxes, *low_y = low_x + outline.count, *high_x = low_y + outline.count, *high_y = high_x + outline.count;
+    for (size_t a = 0; a < outline.count; ++a)
+        for (size_t b = 0; b < outline.count; ++b) {
+            if (low_x[b] > high_x[a] + reach || low_y[b] > high_y[a] + reach || high_x[b] < low_x[a] - reach || high_y[b] < low_y[a] - reach)
+                continue;
+            for (size_t s = b * lanes; s < (b + 1) * lanes; ++s) {
+                const double dx = outline.next_x[s] - outline.x[s], dy = outline.next_y[s] - outline.y[s], length2 = dx * dx + dy * dy;
+                for (size_t p = a * lanes; p < (a + 1) * lanes; ++p) {
+                    if (p == s || int32_t(p) == outline.next[s])
+                        continue;
+                    const double px = outline.x[p] - outline.x[s], py = outline.y[p] - outline.y[s];
+                    const double t = length2 > 0. ? std::clamp((px * dx + py * dy) / length2, 0., 1.) : 0., rx = px - t * dx, ry = py - t * dy;
+                    if (rx * rx + ry * ry <= reach * reach)
+                        return false;
+                }
+            }
+        }
+    return true;
+}
+
+#ifdef PANCAKE_X86_ASM
+extern "C" int pancake_outline_clear(const OutlineBlocks *outline, double reach);
+const bool use_outline_clear = avx512_enabled("PANCAKE_DISABLE_OUTLINE_ASM");
+#endif
+
+bool keeps_clear_of_itself(const Polygons &polygons, const double reach)
+{
+    constexpr size_t lanes = 8;
+    const size_t     points = count_points(polygons), blocks = (points + lanes - 1) / lanes, padded = blocks * lanes;
+    if (points == 0)
+        return true;
+    const std::unique_ptr<double[]>  numbers(new double[4 * padded + 4 * blocks]);
+    const std::unique_ptr<int32_t[]> next(new int32_t[padded]);
+    double *const x = numbers.get(), *const y = x + padded, *const next_x = y + padded, *const next_y = next_x + padded, *const boxes = next_y + padded;
+    size_t        at = 0;
+    for (const Polygon &polygon : polygons) {
+        const size_t first = at;
+        for (const Point &point : polygon.points) {
+            x[at]    = double(point.x());
+            y[at]    = double(point.y());
+            next[at] = int32_t(at + 1);
+            ++at;
+        }
+        if (at == first)
+            continue;
+        std::copy(x + first + 1, x + at, next_x + first);
+        std::copy(y + first + 1, y + at, next_y + first);
+        next_x[at - 1] = x[first];
+        next_y[at - 1] = y[first];
+        next[at - 1]   = int32_t(first);
+    }
+    for (; at < padded; ++at) {
+        x[at] = y[at] = next_x[at] = next_y[at] = std::numeric_limits<double>::quiet_NaN();
+        next[at] = -1;
+    }
+    for (size_t block = 0; block < blocks; ++block) {
+        double low_x = std::numeric_limits<double>::max(), low_y = low_x, high_x = -low_x, high_y = -low_x;
+        for (size_t i = block * lanes; i < std::min(points, (block + 1) * lanes); ++i) {
+            low_x  = std::min(low_x, std::min(x[i], next_x[i]));
+            low_y  = std::min(low_y, std::min(y[i], next_y[i]));
+            high_x = std::max(high_x, std::max(x[i], next_x[i]));
+            high_y = std::max(high_y, std::max(y[i], next_y[i]));
+        }
+        boxes[block]              = low_x;
+        boxes[block + blocks]     = low_y;
+        boxes[block + 2 * blocks] = high_x;
+        boxes[block + 3 * blocks] = high_y;
+    }
+    const OutlineBlocks outline{ x, y, next_x, next_y, next.get(), boxes, blocks };
+#ifdef PANCAKE_X86_ASM
+    if (use_outline_clear)
+        return pancake_outline_clear(&outline, reach) != 0;
+#endif
+    return outline_clear_plain(outline, reach);
+}
+
+}
+
 void fixSelfIntersections(const coord_t epsilon, Polygons &thiss)
 {
     if (epsilon < 1)
         return;
 
     const int64_t half_epsilon = (epsilon + 1) / 2;
+    if (keeps_clear_of_itself(thiss, double(half_epsilon + 2)))
+        return;
 
     const coord_t grid_size  = scaled<coord_t>(2.);
     auto              query_grid = createLocToLineGrid(thiss, grid_size);

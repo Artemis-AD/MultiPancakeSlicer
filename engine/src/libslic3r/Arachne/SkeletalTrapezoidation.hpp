@@ -51,7 +51,6 @@ class SkeletalTrapezoidation
     using TransitionEnd = SkeletalTrapezoidationEdge::TransitionEnd;
 
     using NodeBeadings = std::deque<BeadingPropagation, GraphAllocator<BeadingPropagation>>;
-    using EdgeJunctions = std::deque<LineJunctions, GraphAllocator<LineJunctions>>;
 
     double  transitioning_angle;
     coord_t discretization_step_size;
@@ -173,11 +172,11 @@ protected:
 
     BeadingPropagation *getNearestBeading(node_t* node, coord_t max_dist);
 
-    void generateJunctions(NodeBeadings& node_beadings, EdgeJunctions& edge_junctions);
+    void generateJunctions(NodeBeadings& node_beadings, GraphMemory& memory);
 
     void addToolpathSegment(const ExtrusionJunction& from, const ExtrusionJunction& to, bool is_odd, bool force_new_path, bool from_is_3way, bool to_is_3way);
 
-    void connectJunctions(EdgeJunctions& edge_junctions);
+    void connectJunctions();
 
     void generateLocalMaximaSingleBeads();
 };

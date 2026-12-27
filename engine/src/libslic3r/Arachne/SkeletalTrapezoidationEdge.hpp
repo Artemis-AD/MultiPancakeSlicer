@@ -101,17 +101,13 @@ public:
         passed_odd = false;
     }
 
-    bool hasExtrusionJunctions(bool ignore_empty = false) const
+    void setExtrusionJunctions(StoredJunctions *storage)
     {
-        return extrusion_junctions != nullptr && (ignore_empty || ! extrusion_junctions->empty());
+        extrusion_junctions = storage;
     }
-    void setExtrusionJunctions(LineJunctions &storage)
+    LineJunctions getExtrusionJunctions() const
     {
-        extrusion_junctions = &storage;
-    }
-    LineJunctions *getExtrusionJunctions()
-    {
-        return extrusion_junctions;
+        return extrusion_junctions != nullptr ? extrusion_junctions->view() : LineJunctions();
     }
 
     static constexpr size_t NotQueued = std::numeric_limits<size_t>::max();
@@ -125,7 +121,7 @@ private:
     union
     {
         std::list<TransitionEnd> *transition_ends;
-        LineJunctions *extrusion_junctions;
+        StoredJunctions *extrusion_junctions;
     };
     Central is_central = Central::UNKNOWN;
 

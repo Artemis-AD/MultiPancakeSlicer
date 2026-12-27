@@ -111,7 +111,7 @@ SkeletalTrapezoidation::node_t &SkeletalTrapezoidation::makeNode(const VD::verte
     node_t *&he_node = vd_node_to_he_node[&vd_node - first_vd_node];
     if (he_node == nullptr)
     {
-        he_node = &graph.nodes.emplace_front(SkeletalTrapezoidationJoint(), p);
+        he_node = &graph.nodes.emplace_front(p);
     }
     return *he_node;
 }
@@ -129,7 +129,7 @@ void SkeletalTrapezoidation::transferEdge(const Point &from, const Point &to, co
                 continue;
             }
             assert(twin);
-            edge_t* edge = &graph.edges.emplace_front(SkeletalTrapezoidationEdge());
+            edge_t* edge = &graph.edges.emplace_front();
             edge->from = twin->to;
             edge->to = twin->from;
             edge->twin = twin;
@@ -185,14 +185,14 @@ void SkeletalTrapezoidation::transferEdge(const Point &from, const Point &to, co
             node_t* v1;
             if (p1_idx < point_count - 1)
             {
-                v1 = &graph.nodes.emplace_front(SkeletalTrapezoidationJoint(), discretized[p1_idx]);
+                v1 = &graph.nodes.emplace_front(discretized[p1_idx]);
             }
             else
             {
                 v1 = &makeNode(*vd_edge.vertex1(), to);
             }
 
-            edge_t* edge = &graph.edges.emplace_front(SkeletalTrapezoidationEdge());
+            edge_t* edge = &graph.edges.emplace_front();
             edge->from = v0;
             edge->to = v1;
             edge->from->incident_edge = edge;
@@ -1431,14 +1431,13 @@ void SkeletalTrapezoidation::generateSegments()
     export_graph_to_svg(debug_out_path("ST-generateSegments-downward-propagation-%d.svg", iRun), this->graph, this->outline);
 #endif
 
-    EdgeJunctions edge_junctions{ memory };
-    generateJunctions(node_beadings, edge_junctions);
+    generateJunctions(node_beadings, memory);
 
 #ifdef ARACHNE_DEBUG
-    export_graph_to_svg(debug_out_path("ST-generateSegments-junctions-%d.svg", iRun), this->graph, this->outline, { edge_junctions.begin(), edge_junctions.end() });
+    export_graph_to_svg(debug_out_path("ST-generateSegments-junctions-%d.svg", iRun), this->graph, this->outline);
 #endif
 
-    connectJunctions(edge_junctions);
+    connectJunctions();
 
     generateLocalMaximaSingleBeads();
 
@@ -1630,7 +1629,7 @@ SkeletalTrapezoidation::Beading SkeletalTrapezoidation::interpolate(const Beadin
     return ret;
 }
 
-void SkeletalTrapezoidation::generateJunctions(NodeBeadings& node_beadings, EdgeJunctions& edge_junctions)
+void SkeletalTrapezoidation::generateJunctions(NodeBeadings& node_beadings, GraphMemory& memory)
 {
     unprocessed_quad_starts.clear();
     unprocessed_quad_starts.reserve(graph.edges.size() / 2);
@@ -1658,9 +1657,6 @@ void SkeletalTrapezoidation::generateJunctions(NodeBeadings& node_beadings, Edge
         }
 
         Beading* beading = &getOrCreateBeading(edge->to, node_beadings)->beading;
-        LineJunctions& edge_line = edge_junctions.emplace_back();
-        edge_.data.setExtrusionJunctions(edge_line);
-
         assert(beading->total_thickness >= edge->to->data.distance_to_boundary * 2);
         if(beading->total_thickness < edge->to->data.distance_to_boundary * 2)
         {
@@ -1692,7 +1688,8 @@ void SkeletalTrapezoidation::generateJunctions(NodeBeadings& node_beadings, Edge
 
         if (junction_idx >= num_junctions)
             continue;
-        ExtrusionJunction *const junctions = static_cast<ExtrusionJunction*>(edge_junctions.get_allocator().memory->take((junction_idx + 1) * sizeof(ExtrusionJunction), alignof(ExtrusionJunction)));
+        StoredJunctions *const stored = new (memory.take(StoredJunctions::bytes(junction_idx + 1), alignof(StoredJunctions))) StoredJunctions();
+        ExtrusionJunction *const junctions = stored->items();
         size_t junction_count = 0;
         for (; junction_idx < num_junctions; junction_idx--)
         {
@@ -1709,7 +1706,8 @@ void SkeletalTrapezoidation::generateJunctions(NodeBeadings& node_beadings, Edge
             }
             new (junctions + junction_count++) ExtrusionJunction(junction, beading->bead_widths[junction_idx], junction_idx);
         }
-        edge_line = LineJunctions(junctions, junction_count);
+        stored->count = junction_count;
+        edge->data.setExtrusionJunctions(stored);
     }
 }
 
@@ -1841,7 +1839,7 @@ void SkeletalTrapezoidation::addToolpathSegment(const ExtrusionJunction& from, c
     }
 };
 
-void SkeletalTrapezoidation::connectJunctions(EdgeJunctions& edge_junctions)
+void SkeletalTrapezoidation::connectJunctions()
 {
     while (!unprocessed_quad_starts.empty())
     {
@@ -1867,16 +1865,8 @@ void SkeletalTrapezoidation::connectJunctions(EdgeJunctions& edge_junctions)
                 quad_start->data.setQueuedAt(SkeletalTrapezoidationEdge::NotQueued);
             }
 
-            if (! edge_to_peak->data.hasExtrusionJunctions())
-            {
-                edge_to_peak->data.setExtrusionJunctions(edge_junctions.emplace_back());
-            }
-            LineJunctions from_junctions = *edge_to_peak->data.getExtrusionJunctions();
-            if (! edge_from_peak->twin->data.hasExtrusionJunctions())
-            {
-                edge_from_peak->twin->data.setExtrusionJunctions(edge_junctions.emplace_back());
-            }
-            LineJunctions to_junctions = *edge_from_peak->twin->data.getExtrusionJunctions();
+            LineJunctions from_junctions = edge_to_peak->data.getExtrusionJunctions();
+            LineJunctions to_junctions = edge_from_peak->twin->data.getExtrusionJunctions();
             using MergedJunctions = boost::container::small_vector<ExtrusionJunction, 10>;
             const auto merge = [](const LineJunctions &outer, const LineJunctions &inner, MergedJunctions &merged)
             {
@@ -1891,7 +1881,7 @@ void SkeletalTrapezoidation::connectJunctions(EdgeJunctions& edge_junctions)
             MergedJunctions from_merged, to_merged;
             if (edge_to_peak->prev)
             {
-                from_junctions = merge(from_junctions, *edge_to_peak->prev->data.getExtrusionJunctions(), from_merged);
+                from_junctions = merge(from_junctions, edge_to_peak->prev->data.getExtrusionJunctions(), from_merged);
                 assert(!edge_to_peak->prev->prev);
                 if(edge_to_peak->prev->prev)
                 {
@@ -1900,7 +1890,7 @@ void SkeletalTrapezoidation::connectJunctions(EdgeJunctions& edge_junctions)
             }
             if (edge_from_peak->next)
             {
-                to_junctions = merge(to_junctions, *edge_from_peak->next->twin->data.getExtrusionJunctions(), to_merged);
+                to_junctions = merge(to_junctions, edge_from_peak->next->twin->data.getExtrusionJunctions(), to_merged);
                 assert(!edge_from_peak->next->next);
                 if(edge_from_peak->next->next)
                 {

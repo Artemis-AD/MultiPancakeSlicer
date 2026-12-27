@@ -23,8 +23,6 @@
 namespace Slic3r::Arachne
 {
 
-STHalfEdge::STHalfEdge(SkeletalTrapezoidationEdge data) : HalfEdge(data) {}
-
 bool STHalfEdge::canGoUp(bool strict) const
 {
     if (to->data.distance_to_boundary > from->data.distance_to_boundary)
@@ -127,8 +125,6 @@ STHalfEdge* STHalfEdge::getNextUnconnected()
     }
     return result->twin;
 }
-
-STHalfEdgeNode::STHalfEdgeNode(SkeletalTrapezoidationJoint data, Point p) : HalfEdgeNode(data, p) {}
 
 bool STHalfEdgeNode::isMultiIntersection()
 {
@@ -282,11 +278,11 @@ void SkeletalTrapezoidationGraph::makeRib(edge_t *&prev_edge, const Point &start
     prev_edge->to->data.distance_to_boundary = dist;
     assert(dist >= 0);
 
-    node_t* node = &nodes.emplace_front(SkeletalTrapezoidationJoint(), p);
+    node_t* node = &nodes.emplace_front(p);
     node->data.distance_to_boundary = 0;
     
-    edge_t* forth_edge = &edges.emplace_front(SkeletalTrapezoidationEdge(SkeletalTrapezoidationEdge::EdgeType::EXTRA_VD));
-    edge_t* back_edge = &edges.emplace_front(SkeletalTrapezoidationEdge(SkeletalTrapezoidationEdge::EdgeType::EXTRA_VD));
+    edge_t* forth_edge = &edges.emplace_front(SkeletalTrapezoidationEdge::EdgeType::EXTRA_VD);
+    edge_t* back_edge = &edges.emplace_front(SkeletalTrapezoidationEdge::EdgeType::EXTRA_VD);
     
     prev_edge->next = forth_edge;
     forth_edge->prev = prev_edge;
@@ -318,13 +314,13 @@ std::pair<SkeletalTrapezoidationGraph::edge_t*, SkeletalTrapezoidationGraph::edg
     mid_node->data.distance_to_boundary = dist;
     mid_node->data.transition_ratio = 0;
 
-    node_t* source_node = &nodes.emplace_back(SkeletalTrapezoidationJoint(), px);
+    node_t* source_node = &nodes.emplace_back(px);
     source_node->data.distance_to_boundary = 0;
 
     edge_t* first = &edge;
-    edge_t* second = &edges.emplace_back(SkeletalTrapezoidationEdge());
-    edge_t* outward_edge = &edges.emplace_back(SkeletalTrapezoidationEdge(SkeletalTrapezoidationEdge::EdgeType::TRANSITION_END));
-    edge_t* inward_edge = &edges.emplace_back(SkeletalTrapezoidationEdge(SkeletalTrapezoidationEdge::EdgeType::TRANSITION_END));
+    edge_t* second = &edges.emplace_back();
+    edge_t* outward_edge = &edges.emplace_back(SkeletalTrapezoidationEdge::EdgeType::TRANSITION_END);
+    edge_t* inward_edge = &edges.emplace_back(SkeletalTrapezoidationEdge::EdgeType::TRANSITION_END);
 
     if (edge_before)
     {
@@ -382,7 +378,7 @@ SkeletalTrapezoidationGraph::edge_t* SkeletalTrapezoidationGraph::insertNode(edg
 {
     edge_t* last_edge_replacing_input = edge;
 
-    node_t* mid_node = &nodes.emplace_back(SkeletalTrapezoidationJoint(), mid);
+    node_t* mid_node = &nodes.emplace_back(mid);
 
     edge_t* twin = last_edge_replacing_input->twin;
     last_edge_replacing_input->twin = nullptr;

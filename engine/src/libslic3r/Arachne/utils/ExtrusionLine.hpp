@@ -109,7 +109,7 @@ struct ExtrusionLine
 
     void simplify(int64_t smallest_line_segment_squared, int64_t allowed_error_distance_squared, int64_t maximum_extrusion_area_deviation);
 
-    static int64_t calculateExtrusionAreaDeviationError(ExtrusionJunction A, ExtrusionJunction B, ExtrusionJunction C);
+    static int64_t calculateExtrusionAreaDeviationError(const ExtrusionJunction &A, const ExtrusionJunction &B, const ExtrusionJunction &C);
 
     bool is_contour() const;
 
