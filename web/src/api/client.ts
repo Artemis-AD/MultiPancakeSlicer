@@ -48,13 +48,13 @@ const realApi: Api = {
   mock: false,
   async submit(req, signal, onUpload) {
     if (DEMO) throw new Error(NO_ENGINE);
-    const { files, library, project, preview_budget, plan_tops, ...settings } = req;
+    const { files, library, project, preview_budget, plan_tops, stress_preview, ...settings } = req;
     if (!library.printer) throw refusal('slice_refused', 'Pick a printer first to get started.');
     if (!library.print) throw refusal('slice_refused', 'Pick a print profile first.');
     const fd: SliceInput = { ...settings, library: { ...library, project }, budget: preview_budget };
     await attachFiles(fd, files, signal, onUpload, req.priority === 'speculative');
-    const quiet = req.preview_budget !== undefined || !!req.plan_tops || req.priority === 'speculative';
-    const url = req.plan_tops ? appUrl('/api/top-surfaces/plan') : req.preview_budget !== undefined ? appUrl('/api/patch-preview') : appUrl('/api/jobs');
+    const quiet = req.preview_budget !== undefined || !!req.plan_tops || !!stress_preview || req.priority === 'speculative';
+    const url = stress_preview ? appUrl('/api/stress/preview') : req.plan_tops ? appUrl('/api/top-surfaces/plan') : req.preview_budget !== undefined ? appUrl('/api/patch-preview') : appUrl('/api/jobs');
     const j = await json<{ id: string }>(await postJob(fd, url, { headers: submissionHeaders(req), retry: !quiet, signal, quiet }));
     return j.id;
   },

@@ -22,7 +22,7 @@ import { validateProfileSubmission } from './profiles/submission';
 import { shortTime } from './preview/format';
 import { exportKind } from './export-format';
 import { calibProject, firstLayer, hasPrintableObjects, jobFields, outputKind, plateSignature } from './slice-input';
-import { followsStress } from './stress';
+import { readsStressFile } from './stress';
 import { arrange, bakeStl, bedBounds, fillWith, freeSpots, instanceBox, loadMesh, loadProject, nearestFreeSpot, nextFreeSpot, parsePoints, partMatrix, plateJson, outsideBed } from './plater/geometry';
 import { copiesIn, plainName } from './plater/object-names';
 import { arrangeSettings } from './plater/arrangeSettings';
@@ -446,12 +446,12 @@ export async function jobRequest(s = getState(), saving = false): Promise<JobReq
   }
   if (saving && (s.projectPlates.length > 1 || s.projectPlates.some((p) => Object.keys(p.settings).length || p.name || p.locked))) {
     const plates = currentPlates(s);
-    const { plate, files } = await plateJson(plates.flatMap((p) => p.objects), firstLayer(s), followsStress(s));
+    const { plate, files } = await plateJson(plates.flatMap((p) => p.objects), firstLayer(s), readsStressFile(s));
     plates.flatMap((p) => p.objects.map(() => p.index)).forEach((index, k) => { plate.objects[k].plate = index; });
     plate.plates = plates.map((p) => ({ index: p.index, name: p.name, settings: Object.fromEntries(Object.entries(p.settings).map(([k, v]) => [k, String(v)])), ...(p.locked ? { locked: true } : {}) }));
     return { ...fields, plate, files };
   }
-  const { plate, files } = await plateJson(s.objects, firstLayer(s), followsStress(s));
+  const { plate, files } = await plateJson(s.objects, firstLayer(s), readsStressFile(s));
   return { ...fields, plate, files };
 }
 

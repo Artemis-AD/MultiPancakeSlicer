@@ -166,7 +166,10 @@
 "nonplanar_stress_file",
 "nonplanar_stress_threshold",
 "nonplanar_stress_tension_ratio",
-"nonplanar_stress_align_infill"
+"nonplanar_stress_align_infill",
+"adaptive_stress_source",
+"adaptive_stress_max_density",
+"adaptive_stress_loads"
 ],
 "region": [
 "print_extruder_id",
@@ -203,6 +206,7 @@
 "z_rivet_span",
 "sparse_infill_rotate_template",
 "sparse_infill_density",
+"adaptive_stress_infill",
 "sparse_infill_pattern",
 "sparse_infill_smooth_factor",
 "lateral_lattice_angle_1",

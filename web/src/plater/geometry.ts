@@ -11,6 +11,7 @@ import type { MeshData, MeshIn, MeshOut } from './mesh.worker';
 import type { DisplayMesh } from './display-lod';
 import type { ProjectItem, ProjectMaterials } from './threemf';
 import { paintJson } from './paint';
+import { LOADS, readLoads, sameSize, writeLoads, type P3, type StressLoads } from './stressLoads';
 
 
 const DEG = Math.PI / 180;
@@ -271,6 +272,46 @@ export function topSlopes(o: PlateObject): { min: number; max: number } | null {
   return min <= max ? { min, max } : null;
 }
 
+export function partBox(o: PlateObject, m = new T3.Matrix4()): THREE.Box3 {
+  const box = transformedBox(o.geometry, m, `part:${m.elements.join()}`).clone();
+  for (const v of o.volumes ?? []) {
+    if (v.type !== 'part') continue;
+    const at = m.clone().multiply(new T3.Matrix4().fromArray(v.matrix));
+    box.union(transformedBox(v.geometry, at, `part:${at.elements.join()}`));
+  }
+  return box;
+}
+
+const partSize = (o: PlateObject) => partBox(o).getSize(new T3.Vector3()).toArray() as P3;
+
+function moveLoads(l: StressLoads, from: THREE.Vector3, m: THREE.Matrix4, to: THREE.Vector3): StressLoads {
+  const r3 = (v: THREE.Vector3) => v.toArray().map((x) => +x.toFixed(3)) as P3, scale = m.getMaxScaleOnAxis();
+  const move = (r: StressLoads['anchors'][number]) => {
+    const force = r.force && new T3.Vector3(...r.force), size = force?.length() ?? 0;
+    return { points: r.points.map((p) => r3(new T3.Vector3(...p).add(from).applyMatrix4(m).sub(to))), radius: +(r.radius * scale).toFixed(3),
+      ...(force ? { force: r3(force.transformDirection(m).multiplyScalar(size)) } : {}) };
+  };
+  return { anchors: l.anchors.map(move), loads: l.loads.map(move) };
+}
+
+export function objectLoads(o: PlateObject): StressLoads | null {
+  const loads = readLoads(o.settings[LOADS]);
+  return loads && (!loads.size || sameSize(loads.size, partSize(o))) ? loads : null;
+}
+
+export const storedLoads = (o: PlateObject, l: StressLoads) => writeLoads({ anchors: l.anchors, loads: l.loads, size: partSize(o).map((v) => +v.toFixed(3)) as P3 });
+
+export function engineSettings(o: PlateObject, m: THREE.Matrix4): PlateObject['settings'] {
+  if (o.settings[LOADS] === undefined) return o.settings;
+  const loads = objectLoads(o);
+  return { ...o.settings, [LOADS]: loads ? writeLoads(moveLoads(loads, partBox(o).min, m, partBox(o, m).min)) : '' };
+}
+
+export function importedLoads(o: PlateObject, value: ConfigValue, m: THREE.Matrix4): string {
+  const loads = readLoads(value);
+  return loads ? storedLoads(o, moveLoads(loads, partBox(o, m).min, m.clone().invert(), partBox(o).min)) : '';
+}
+
 export const earsJson = (o: PlateObject) => o.brimEars?.map(({ p, r }) => {
   const q = new T3.Vector3(...p).applyMatrix4(objectMatrix(o));
   return { x: +q.x.toFixed(4), y: +q.y.toFixed(4), z: +q.z.toFixed(4), radius: r };
@@ -368,8 +409,9 @@ function bake(g: THREE.BufferGeometry, matrix: THREE.Matrix4): Promise<Blob> {
 
 type NativePlate = (o: PlateObject, settings: (c: PlateObject['settings']) => Record<string, string>, profile: () => number[] | undefined, prefix: string) =>
   { entry: PlateJson['objects'][number]; files: { name: string; blob: () => Blob | Promise<Blob> }[] } | null;
-let nativePlate: NativePlate | null = null;
-export const setNativePlate = (f: NativePlate) => { nativePlate = f; };
+let nativePlate: NativePlate | null = null, nativeFrame: ((o: PlateObject) => THREE.Matrix4 | null) | null = null;
+export const setNativePlate = (f: NativePlate, frame: (o: PlateObject) => THREE.Matrix4 | null) => { nativePlate = f; nativeFrame = frame; };
+export const engineFrame = (o: PlateObject) => o.native && nativeFrame?.(o) || objectMatrix(o);
 const nativeFiles = new WeakMap<PlateJson['objects'][number], { name: string; blob: () => Blob | Promise<Blob> }[]>();
 
 const tilted = (o: PlateObject) => o.rotX !== 0 || o.rotY !== 0 || o.scale.some((v) => v !== 1);
@@ -399,7 +441,7 @@ export function plateDescription(objects: PlateObject[], firstLayer = 0.2, unbak
       name: o.name.replace(/\.(stl|obj)$/i, ''),
       extruder: o.extruder,
       instances: o.instances.map((i) => { const p = place(i); return { x: round(p.x), y: round(p.y), rot: round(i.rotZ), z: round(p.z), printable: i.printable !== false }; }),
-      ...(Object.keys(o.settings).length ? { settings: settings(o.settings) } : {}),
+      ...(Object.keys(o.settings).length ? { settings: settings(engineSettings(o, objectMatrix(o))) } : {}),
       ...(paint && !raw ? { paint } : {}),
       ...(o.brimEars?.length ? { brim_ears: earsJson(o) } : {}),
       ...(o.ranges?.length ? { ranges: o.ranges.map((r) => ({ z: [round(r.z[0]), round(r.z[1])], layer_height: r.layer_height, settings: settings(r.settings) })) } : {}),

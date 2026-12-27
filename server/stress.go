@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,6 +24,11 @@ const (
 	stressFileKey       = "nonplanar_stress_file"
 	stressInspectLimit  = 30 * time.Second
 	stressConfigEntries = 32 << 20
+	stressLoadsKey      = "adaptive_stress_loads"
+	stressLoadsBytes    = 512 << 10
+	stressLoadRegions   = 64
+	stressRegionPoints  = 256
+	stressLoadReach     = 1e4
 )
 
 var (
@@ -31,6 +37,8 @@ var (
 	stressMetadata  = regexp.MustCompile(`<[A-Za-z_][^<>]*["']` + stressFileKey + `["'][^<>]*>`)
 	stressAttribute = regexp.MustCompile(`(\svalue\s*=\s*)("[^"]*"|'[^']*')`)
 	stressOption    = regexp.MustCompile(`(<option\s[^<>]*["']` + stressFileKey + `["'][^<>]*>)([^<]*)(</option>)`)
+	adaptiveOn      = regexp.MustCompile(`adaptive_stress_infill["'\s:=>\[]*(?:value\s*=\s*["'])?(?:1|true)\b`)
+	adaptiveFromFrd = regexp.MustCompile(`adaptive_stress_source["'\s:=>\[]*(?:value\s*=\s*["'])?file\b`)
 	stressLine      = regexp.MustCompile(`(?m)^([;\s]*` + stressFileKey + `[ \t]*=)([^\r\n]*)`)
 )
 
@@ -117,11 +125,106 @@ func (s *Server) inspectStress(w http.ResponseWriter, r *http.Request) {
 	w.Write(stdout.Bytes())
 }
 
+type stressRegion struct {
+	Points [][3]float64 `json:"points"`
+	Radius float64      `json:"radius"`
+	Force  *[3]float64  `json:"force,omitempty"`
+}
+
+type stressLoads struct {
+	Anchors []stressRegion `json:"anchors"`
+	Loads   []stressRegion `json:"loads"`
+}
+
+type stressLoadsError struct{ reason string }
+
+func (e *stressLoadsError) Error() string { return e.reason }
+
+var (
+	configEscapes   = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	configUnescapes = strings.NewReplacer(`\\`, `\`, `\"`, `"`, `\n`, "\n", `\r`, "\r")
+)
+
+func (r stressRegion) check(load bool) error {
+	near := func(values ...float64) bool {
+		for _, v := range values {
+			if math.IsNaN(v) || math.Abs(v) > stressLoadReach {
+				return false
+			}
+		}
+		return true
+	}
+	switch {
+	case len(r.Points) == 0 || len(r.Points) > stressRegionPoints:
+		return &stressLoadsError{fmt.Sprintf("a region takes 1 to %d points", stressRegionPoints)}
+	case !(r.Radius > 0) || !near(r.Radius):
+		return &stressLoadsError{"radius must be above 0 mm"}
+	case load && (r.Force == nil || !near(r.Force[:]...) || *r.Force == [3]float64{}):
+		return &stressLoadsError{"a load needs a force [x, y, z] in newtons"}
+	}
+	for _, p := range r.Points {
+		if !near(p[:]...) {
+			return &stressLoadsError{"a point is too far from the part"}
+		}
+	}
+	return nil
+}
+
+func canonicalLoads(value string) (string, error) {
+	text := strings.TrimSpace(value)
+	if text == "" {
+		return "", nil
+	}
+	if len(text) > stressLoadsBytes {
+		return "", &stressLoadsError{"too many points"}
+	}
+	if strings.Contains(text, `\"`) {
+		text = configUnescapes.Replace(text)
+	}
+	loads := stressLoads{Anchors: []stressRegion{}, Loads: []stressRegion{}}
+	if err := json.Unmarshal([]byte(text), &loads); err != nil {
+		return "", &stressLoadsError{`expected {"anchors": [...], "loads": [...]}`}
+	}
+	if len(loads.Anchors)+len(loads.Loads) > stressLoadRegions {
+		return "", &stressLoadsError{fmt.Sprintf("at most %d regions", stressLoadRegions)}
+	}
+	for i := range loads.Anchors {
+		loads.Anchors[i].Force = nil
+		if err := loads.Anchors[i].check(false); err != nil {
+			return "", err
+		}
+	}
+	for _, region := range loads.Loads {
+		if err := region.check(true); err != nil {
+			return "", err
+		}
+	}
+	if len(loads.Anchors)+len(loads.Loads) == 0 {
+		return "", nil
+	}
+	raw, err := json.Marshal(loads)
+	return configEscapes.Replace(string(raw)), err
+}
+
 type stressStage struct {
-	blobs  *blobStore
-	dir    string
-	export bool
-	used   bool
+	blobs    *blobStore
+	dir      string
+	export   bool
+	used     bool
+	adaptive bool
+	fromFrd  bool
+}
+
+func (t *stressStage) look(data []byte) {
+	t.used = t.used || stressSelected.Match(data)
+	t.adaptive = t.adaptive || adaptiveOn.Match(data)
+	t.fromFrd = t.fromFrd || adaptiveFromFrd.Match(data)
+}
+
+func (t *stressStage) lookAt(key, value string) {
+	t.used = t.used || key == "nonplanar_mode" && value == "stress"
+	t.adaptive = t.adaptive || key == "adaptive_stress_infill" && (value == "1" || value == "true")
+	t.fromFrd = t.fromFrd || key == "adaptive_stress_source" && value == "file"
 }
 
 func (t *stressStage) resolve(value string) (string, error) {
@@ -177,6 +280,24 @@ func walkStress(node any, resolve func(string) (string, error)) (bool, error) {
 		}
 	case map[string]any:
 		for key, child := range v {
+			if key == stressLoadsKey {
+				text, ok := child.(string)
+				if !ok {
+					raw, err := json.Marshal(child)
+					if err != nil {
+						return false, err
+					}
+					text = string(raw)
+				}
+				loads, err := canonicalLoads(text)
+				if err != nil {
+					return false, err
+				}
+				if !ok || loads != text {
+					v[key], changed = loads, true
+				}
+				continue
+			}
 			if key != stressFileKey {
 				did, err := walkStress(child, resolve)
 				if err != nil {
@@ -349,11 +470,16 @@ func readProjectConfigs(ctx context.Context, path string) (map[string][]byte, er
 	return out, nil
 }
 
-func (s *Server) stageStressFiles(ctx context.Context, j *Job, req *JobRequest) error {
+func (s *Server) stageStressFiles(ctx context.Context, j *Job, req *JobRequest, presets *jobPresets) error {
 	t := &stressStage{blobs: s.blobs, dir: filepath.Join(j.Dir, "input"), export: req.Output == "3mf"}
+	if presets != nil && presets.process != nil {
+		for _, key := range []string{"adaptive_stress_infill", "adaptive_stress_source"} {
+			t.lookAt(key, stringValue(presets.process.Config[key]))
+		}
+	}
 	for _, pairs := range [][][2]string{req.Overrides, req.ProjectSettings} {
 		for _, pair := range pairs {
-			t.used = t.used || pair[0] == "nonplanar_mode" && pair[1] == "stress"
+			t.lookAt(pair[0], pair[1])
 		}
 	}
 	documents := map[string][]byte{}
@@ -366,7 +492,7 @@ func (s *Server) stageStressFiles(ctx context.Context, j *Job, req *JobRequest) 
 			return err
 		}
 		documents[name] = data
-		t.used = t.used || stressSelected.Match(data)
+		t.look(data)
 	}
 	projects := map[string]map[string][]byte{}
 	for _, name := range req.Files {
@@ -379,16 +505,22 @@ func (s *Server) stageStressFiles(ctx context.Context, j *Job, req *JobRequest) 
 		}
 		projects[name] = configs
 		for _, data := range configs {
-			t.used = t.used || stressSelected.Match(data)
+			t.look(data)
 		}
 	}
+	t.used = t.used || t.adaptive && t.fromFrd
 	for _, pairs := range []*[][2]string{&req.Overrides, &req.ProjectSettings} {
 		next := append([][2]string(nil), *pairs...)
 		for i, pair := range next {
-			if pair[0] != stressFileKey {
+			resolve := t.resolve
+			switch pair[0] {
+			case stressFileKey:
+			case stressLoadsKey:
+				resolve = canonicalLoads
+			default:
 				continue
 			}
-			resolved, err := t.resolve(pair[1])
+			resolved, err := resolve(pair[1])
 			if err != nil {
 				return err
 			}
@@ -426,7 +558,10 @@ func (s *Server) stageStressFiles(ctx context.Context, j *Job, req *JobRequest) 
 }
 
 func stressFailure(w http.ResponseWriter, err error) {
+	var loads *stressLoadsError
 	switch {
+	case errors.As(err, &loads):
+		fail(w, 400, "stress_loads_invalid", loads.reason)
 	case errors.Is(err, errStressReference):
 		fail(w, 400, "stress_file_reference")
 	case errors.Is(err, errStressMissing):

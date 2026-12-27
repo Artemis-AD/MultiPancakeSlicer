@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { useSyncExternalStore } from 'react';
 import type { PlateObject, State } from '../state/store';
 import { effectiveConfig, getState, subscribeStore } from '../state/store';
-import { followsStress, inspectStress, stressAnswer, stressQuery, subscribeAnswers, type StressField, type StressQuery } from '../stress';
+import { canPreviewStress, followsStress, inspectStress, readsStressFile, stressAnswer, stressQuery, subscribeAnswers, type StressField, type StressQuery } from '../stress';
 
 const TENSION = new THREE.Color('#d9534f'), COMPRESSION = new THREE.Color('#2a9d8f'), UNLOADED = new THREE.Color('#8a8f98');
 const LOADED_LENGTH = 0.9, UNLOADED_LENGTH = 0.4;
@@ -56,7 +56,7 @@ export function stressObject(s: State): PlateObject | null {
 function wanted(s: State): typeof target {
   if (!shown || s.tab !== 'prepare' || !['none', 'move', 'rotate', 'scale'].includes(s.gizmo)) return null;
   const o = stressObject(s);
-  if (!o || o.project?.placeholder || !followsStress(s)(o)) return null;
+  if (!o || o.project?.placeholder || !(followsStress(s)(o) || !canPreviewStress() && readsStressFile(s)(o))) return null;
   const query = stressQuery({ ...effectiveConfig(s, 'process'), ...o.settings });
   return query && { id: o.id, query };
 }
