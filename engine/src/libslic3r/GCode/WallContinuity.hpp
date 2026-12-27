@@ -78,46 +78,46 @@ private:
     std::vector<int32_t> touching(const LayerWalls &other) const
     {
         static constexpr float    reach = 0.6f;
-        static constexpr uint64_t empty = uint64_t(1) << 63;
+        std::vector<int32_t> out(points.size(), -1);
+        if (points.empty() || other.points.empty())
+            return out;
 
         size_t size = 16;
-        while (size < 2 * other.points.size())
+        while (size < 4 * other.points.size())
             size *= 2;
-        std::vector<uint64_t> keys(size, empty);
-        std::vector<uint32_t> found(size);
         const auto cell = [](float v) { return int(std::floor(v / reach)); };
-        const auto slot = [&keys, size](int x, int y) {
-            const uint64_t key = (uint64_t(uint32_t(x)) << 32) | uint32_t(y);
-            size_t         i   = size_t((key * 0x9E3779B97F4A7C15ull) >> 32) & (size - 1);
-            while (keys[i] != empty && keys[i] != key)
-                i = (i + 1) & (size - 1);
-            return std::make_pair(i, key);
+        const auto slot = [size](int x, int y) { return (size_t(x) * 0x9e3779b9u + size_t(y)) & (size - 1); };
+        struct Entry {
+            int x, y;
+            int32_t wall, next;
         };
-        std::vector<int32_t> next(other.points.size(), -1);
-        for (size_t p = 0; p < other.points.size(); ++p) {
-            const auto [i, key] = slot(cell(other.points[p].x()), cell(other.points[p].y()));
-            if (keys[i] == key)
-                next[p] = int32_t(found[i]);
-            keys[i]  = key;
-            found[i] = uint32_t(p);
+        std::vector<int32_t> heads(size, -1);
+        std::vector<Entry> entries;
+        entries.reserve(other.points.size());
+        for (size_t p = 0, wall = 0; p < other.points.size(); ++p) {
+            while (wall + 1 < other.starts.size() && other.starts[wall + 1] <= p)
+                ++wall;
+            const int x = cell(other.points[p].x()), y = cell(other.points[p].y());
+            int32_t &head = heads[slot(x, y)];
+            entries.push_back({x, y, int32_t(wall), head});
+            head = int32_t(p);
         }
 
-        std::vector<int32_t> out(points.size(), -1);
         for (size_t p = 0; p < points.size(); ++p) {
             const Vec2f &point   = points[p];
             const int    x       = cell(point.x()), y = cell(point.y());
             float        nearest = reach * reach;
-            int32_t      hit     = -1;
             for (int dx = -1; dx <= 1; ++dx)
                 for (int dy = -1; dy <= 1; ++dy)
-                    if (const size_t i = slot(x + dx, y + dy).first; keys[i] != empty)
-                        for (int32_t q = int32_t(found[i]); q >= 0; q = next[q])
-                            if (const float d = (other.points[q] - point).squaredNorm(); d < nearest) {
-                                nearest = d;
-                                hit     = q;
-                            }
-            if (hit >= 0)
-                out[p] = int32_t(std::upper_bound(other.starts.begin(), other.starts.end(), size_t(hit)) - other.starts.begin()) - 1;
+                    for (int32_t q = heads[slot(x + dx, y + dy)]; q >= 0; q = entries[q].next) {
+                        const Entry &entry = entries[q];
+                        if (entry.x != x + dx || entry.y != y + dy)
+                            continue;
+                        if (const float d = (other.points[q] - point).squaredNorm(); d < nearest) {
+                            nearest = d;
+                            out[p] = entry.wall;
+                        }
+                    }
         }
         return out;
     }
