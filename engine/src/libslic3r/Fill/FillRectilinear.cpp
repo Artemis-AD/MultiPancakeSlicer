@@ -2298,6 +2298,29 @@ static void polylines_from_paths(const std::vector<MonotonicRegionLink> &path, c
     }
 }
 
+static double length_inside(const Polygons &polygons, coord_t x)
+{
+    double length = 0.;
+    for (const Polygon &polygon : polygons)
+        for (size_t i = 0; i < polygon.size(); ++ i) {
+            const Point &a = polygon.points[i];
+            const Point &b = polygon.points[i + 1 == polygon.size() ? 0 : i + 1];
+            if ((a.x() <= x) != (b.x() <= x)) {
+                const double y = a.y() + double(x - a.x()) * double(b.y() - a.y()) / double(b.x() - a.x());
+                length += b.x() > a.x() ? -y : y;
+            }
+        }
+    return length;
+}
+
+static coord_t first_long_line(const Polygons &polygons, coord_t x, coord_t step)
+{
+    constexpr int steps = 8;
+    for (int i = 0; i < steps && length_inside(polygons, x) < 0.5 * length_inside(polygons, x + steps * step); ++ i)
+        x += step;
+    return x;
+}
+
 bool FillRectilinear::fill_surface_by_lines(const Surface *surface, const FillParams &params, float angleBase, float pattern_shift, Polylines &polylines_out)
 {
     size_t n_polylines_out_initial = polylines_out.size();
@@ -2333,11 +2356,17 @@ bool FillRectilinear::fill_surface_by_lines(const Surface *surface, const FillPa
     if (params.full_infill() && !params.dont_adjust) {
         line_spacing = this->_adjust_solid_spacing(bounding_box_src.size().x(), line_spacing);
         this->spacing = unscale<double>(line_spacing);
-    } else if (const coord_t between = bounding_box_src.size().x() - line_spacing - 2 * SCALED_EPSILON;
-               params.full_infill() && params.extrusion_role == erBridgeInfill && !this->has_consistent_pattern() && between > line_spacing / 2) {
-        const coord_t pitch = between / ((between + line_spacing / 2) / line_spacing);
-        bounding_box.min.x() += (line_spacing - pitch + coord_t(SCALED_EPSILON)) / 2;
-        line_spacing = pitch;
+    } else if (params.full_infill() && is_bridge(params.extrusion_role) && !this->has_consistent_pattern()) {
+        const BoundingBox inner = poly_with_offset.bounding_box_inner();
+        coord_t           first = first_long_line(poly_with_offset.polygons_inner, inner.min.x() + coord_t(SCALED_EPSILON), line_spacing / 16);
+        coord_t           last  = first_long_line(poly_with_offset.polygons_inner, inner.max.x() - coord_t(SCALED_EPSILON), - line_spacing / 16);
+        const coord_t     gaps  = std::max<coord_t>(0, (last - first + line_spacing / 2) / line_spacing);
+        if (gaps == 0)
+            first = last = (first + last) / 2;
+        else
+            line_spacing = (last - first) / gaps;
+        bounding_box.min.x() = first - (line_spacing + coord_t(SCALED_EPSILON)) / 2;
+        bounding_box.max.x() = bounding_box.min.x() + gaps * line_spacing + 1;
     } else {
         Point refpt = rotate_vector.second.rotated(- rotate_vector.first);
         coord_t pattern_shift_scaled = coord_t(scale_(pattern_shift)) % line_spacing;
