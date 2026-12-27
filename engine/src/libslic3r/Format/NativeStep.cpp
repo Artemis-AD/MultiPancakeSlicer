@@ -17,10 +17,12 @@
 #include <ShapeAnalysis_FreeBounds.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
-#include <gp_Pln.hxx>
-#include <tbb/parallel_for.h>
-#include <tbb/enumerable_thread_specific.h>
 #include <gp_Circ.hxx>
+#include <gp_Pln.hxx>
+#include <tbb/enumerable_thread_specific.h>
+#include <tbb/parallel_for.h>
+#include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -138,7 +140,7 @@ struct NativeStep::Data
     bool guide = false;
     double height = 0.;
     tbb::enumerable_thread_specific<std::unique_ptr<IntCurvesFace_ShapeIntersector>> rays;
-    std::atomic<size_t> normals{0}, wall_arcs{0}, wall_lines{0};
+    std::atomic<size_t> normals{0};
 };
 
 NativeStep::NativeStep(Model &model, const std::string &path, bool mesh_guide, double linear, double angular)
@@ -171,7 +173,7 @@ NativeStep::NativeStep(Model &model, const std::string &path, bool mesh_guide, d
         }
         model.add_default_instances();
     } catch (const Standard_Failure &failure) {
-        throw SlicingError(std::string("STEP import failed: ") + failure.GetMessageString());
+        throw SlicingError(std::string("STEP import failed: ") + failure.what());
     }
 }
 
@@ -191,8 +193,9 @@ void NativeStep::bind(Print &print)
     translation.SetTranslation(gp_Vec(shift.x(), shift.y(), shift.z()));
     data->solid = BRepBuilderAPI_Transform(data->solid, translation, false).Shape();
     std::lock_guard<std::mutex> lock(bindings_mutex);
+    if (!bindings.emplace(object, this).second)
+        throw SlicingError("STEP solid is already bound to this print.");
     data->object = object;
-    bindings.emplace(object, this);
     active = true;
 }
 
@@ -220,7 +223,7 @@ std::vector<ExPolygons> NativeStep::slice(const std::vector<float> &zs, const st
         try {
             layers[i] = section(data->solid, zs[i]);
         } catch (const Standard_Failure &failure) {
-            throw SlicingError(std::string("STEP section failed: ") + failure.GetMessageString());
+            throw SlicingError(std::string("STEP section failed: ") + failure.what());
         }
     });
     std::vector<ExPolygons> result(zs.size());
@@ -242,7 +245,7 @@ std::string NativeStep::summary() const
     }
     std::ostringstream out;
     out << "native_step layers " << data->sections.size() << " lines " << lines << " arcs " << arcs << " sampled " << sampled
-        << " wall_lines " << data->wall_lines << " wall_arcs " << data->wall_arcs << " normals " << data->normals << " mesh_guide " << data->guide;
+        << " normals " << data->normals << " mesh_guide " << data->guide;
     return out.str();
 }
 
@@ -268,7 +271,7 @@ bool NativeStep::top_at(double x, double y, double &z, Vec3d &normal)
         ++data->normals;
         return true;
     } catch (const Standard_Failure &failure) {
-        throw SlicingError(std::string("STEP surface query failed: ") + failure.GetMessageString());
+        throw SlicingError(std::string("STEP surface query failed: ") + failure.what());
     }
 }
 
@@ -285,5 +288,179 @@ Nonplanar::HeightField NativeStep::top_surface(const Nonplanar::HeightField &gri
         }
     });
     return top;
+}
+namespace {
+double cross2(const Vec2d &a, const Vec2d &b)
+{
+    return a.x() * b.y() - a.y() * b.x();
+}
+
+double length_mm(const Edge &e)
+{
+    return e.sweep == 0. ? (e.b - e.a).norm() : std::abs(e.sweep) * (e.a - e.center).norm();
+}
+
+Vec2d along(const Edge &e, double t)
+{
+    if (e.sweep == 0.)
+        return e.a + t * (e.b - e.a);
+    return e.center + Eigen::Rotation2Dd(t * e.sweep) * (e.a - e.center);
+}
+
+double closest(const Edge &e, const Vec2d &p)
+{
+    if (e.sweep == 0.) {
+        const Vec2d d = e.b - e.a;
+        return std::clamp((p - e.a).dot(d) / d.squaredNorm(), 0., 1.);
+    }
+    const Vec2d a = e.a - e.center, b = p - e.center;
+    double angle = std::atan2(cross2(a, b), a.dot(b));
+    if (angle * e.sweep < 0.)
+        angle += std::copysign(2. * PI, e.sweep);
+    if (std::abs(angle) <= std::abs(e.sweep))
+        return angle / e.sweep;
+    return (p - e.a).squaredNorm() < (p - e.b).squaredNorm() ? 0. : 1.;
+}
+
+bool inset_wire(std::vector<Edge> &edges, double left)
+{
+    for (Edge &e : edges) {
+        if (length_mm(e) < 1e-6)
+            return false;
+        if (e.sweep != 0.) {
+            const double delta = e.sweep > 0. ? left : -left;
+            if ((e.a - e.center).norm() <= delta + 0.01)
+                return false;
+            e.a -= delta * (e.a - e.center).normalized();
+            e.b -= delta * (e.b - e.center).normalized();
+        } else {
+            const Vec2d d = (e.b - e.a).normalized();
+            const Vec2d shift = left * Vec2d(-d.y(), d.x());
+            e.a += shift;
+            e.b += shift;
+        }
+    }
+    for (size_t i = 0; i < edges.size(); ++i) {
+        Edge &prev = edges[i], &next = edges[(i + 1) % edges.size()];
+        if ((prev.b - next.a).norm() < 1e-5)
+            continue;
+        if (prev.sweep != 0. || next.sweep != 0.)
+            return false;
+        const Vec2d u = prev.b - prev.a, v = next.b - next.a;
+        if (std::abs(cross2(u, v)) < 1e-10)
+            return false;
+        const Vec2d joint = prev.a + u * (cross2(next.a - prev.a, v) / cross2(u, v));
+        if ((joint - prev.a).dot(u) <= 0. || (next.b - joint).dot(v) <= 0.)
+            return false;
+        prev.b = next.a = joint;
+    }
+    return true;
+}
+
+bool match_wall(const std::vector<Edge> &edges, const Points3 &points, double gap, size_t &start, double &t)
+{
+    constexpr double tolerance = 0.015;
+    double best = tolerance, length = -gap;
+    const Vec2d seam = unscale(points.front().to_point());
+    for (size_t i = 0; i < edges.size(); ++i) {
+        length += length_mm(edges[i]);
+        const double at = closest(edges[i], seam);
+        const double error = (seam - along(edges[i], at)).norm();
+        if (error < best) {
+            best = error;
+            start = i;
+            t = at;
+        }
+    }
+    if (best == tolerance || length <= 0.)
+        return false;
+    double distance = t * length_mm(edges[start]), walked = 0.;
+    size_t edge = start;
+    for (size_t i = 1; i < points.size(); ++i) {
+        const Vec2d p = unscale(points[i].to_point());
+        const double ds = (p - unscale(points[i - 1].to_point())).norm();
+        distance += ds;
+        walked += ds;
+        if (walked > length + 2. * tolerance)
+            return false;
+        while (distance > length_mm(edges[edge])) {
+            distance -= length_mm(edges[edge]);
+            edge = (edge + 1) % edges.size();
+        }
+        if ((along(edges[edge], distance / length_mm(edges[edge])) - p).norm() > 2. * tolerance)
+            return false;
+    }
+    return std::abs(walked - length) < 2. * tolerance;
+}
+
+Polyline3 wall_path(const std::vector<Edge> &edges, size_t start, double t, double gap)
+{
+    Polyline3 path;
+    double remaining = -gap;
+    for (const Edge &e : edges)
+        remaining += length_mm(e);
+    path.points.emplace_back(Point::new_scale(along(edges[start], t)));
+    for (size_t i = 0; i <= edges.size() && remaining > 1e-6; ++i) {
+        const Edge &e = edges[(start + i) % edges.size()];
+        const double len = length_mm(e);
+        const double end = edges.size() == 1 ? t + remaining / len : std::min(1., t + remaining / len);
+        const double sweep = (end - t) * e.sweep;
+        const int pieces = std::max(1, int(std::ceil(std::abs(sweep) / PI)));
+        for (int j = 0; j < pieces; ++j) {
+            const size_t first = path.points.size() - 1;
+            const double from = t + (end - t) * j / pieces, to = t + (end - t) * (j + 1) / pieces;
+            if ((to - from) * len < 0.001)
+                continue;
+            const double step = e.sweep == 0. ? len : std::min(0.2, std::sqrt(8. * deflection * (e.a - e.center).norm()));
+            const int n = std::max(1, int(std::ceil((to - from) * len / step)));
+            for (int k = 1; k <= n; ++k)
+                path.points.emplace_back(Point::new_scale(along(e, from + (to - from) * k / n)));
+            PathFittingData move{first, path.points.size() - 1, EMovePathType::Linear_move, ArcSegment()};
+            if (e.sweep != 0. && (to - from) * len >= 0.01) {
+                move.path_type = e.sweep > 0. ? EMovePathType::Arc_move_ccw : EMovePathType::Arc_move_cw;
+                move.arc_data = ArcSegment(Point::new_scale(e.center), scale_((e.a - e.center).norm()),
+                                           path.points[first].to_point(), path.points.back().to_point(),
+                                           e.sweep > 0. ? ArcDirection::Arc_Dir_CCW : ArcDirection::Arc_Dir_CW);
+                if (!move.arc_data.is_valid() || std::abs(move.arc_data.angle_radians) > PI + 1e-4)
+                    return {};
+            }
+            path.fitting_result.push_back(move);
+        }
+        remaining -= (end - t) * len;
+        t = 0.;
+    }
+    return path;
+}
+}
+
+void NativeStep::restore_wall(ExtrusionPath &path, double z, bool hole, double gap)
+{
+    const auto layer = data->sections.find(float(z));
+    const Points3 &points = path.polyline.points;
+    if (layer == data->sections.end() || points.size() < 3 || path.z_contoured || path.nonplanar_source ||
+        path.is_force_no_extrusion() || path.role() != erExternalPerimeter || path.width <= 0.)
+        return;
+    const bool ccw = Polygon(path.polyline.to_polyline().points).is_counter_clockwise();
+    for (const Wire &wire : layer->second.wires) {
+        std::vector<Edge> edges = wire.edges;
+        if (!inset_wire(edges, (wire.ccw != hole ? 0.5 : -0.5) * path.width))
+            continue;
+        if (wire.ccw != ccw) {
+            std::reverse(edges.begin(), edges.end());
+            for (auto &e : edges) {
+                std::swap(e.a, e.b);
+                e.sweep = -e.sweep;
+            }
+        }
+        size_t start = 0;
+        double t = 0.;
+        if (!match_wall(edges, points, gap, start, t))
+            continue;
+        Polyline3 wall = wall_path(edges, start, t, gap);
+        if (wall.fitting_result.empty())
+            continue;
+        path.polyline = std::move(wall);
+        return;
+    }
 }
 }

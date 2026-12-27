@@ -1295,6 +1295,11 @@ void LayerRegion::simplify_loop(ExtrusionLoop* loop)
     const bool enable_arc_fitting = print_config.enable_arc_fitting;
     const auto scaled_resolution = scaled<double>(print_config.resolution.value);
 
+    if (loop->role() == erExternalPerimeter && NativeStep::find(this->layer()->object())) {
+        for (ExtrusionPath &path : loop->paths)
+            path.simplify(std::min(scaled_resolution, scale_(0.0005)));
+        return;
+    }
     for (size_t i = 0; i < loop->paths.size(); ++i) {
         if (enable_arc_fitting &&
             !spiral_mode) {
