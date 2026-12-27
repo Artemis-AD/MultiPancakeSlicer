@@ -7,6 +7,13 @@
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAdaptor_Curve2d.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRep_Tool.hxx>
+#include <Geom_Surface.hxx>
+#include <gp_Cone.hxx>
+#include <gp_Elips.hxx>
+#include <gp_Sphere.hxx>
 #include <BRepAlgoAPI_Section.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
@@ -35,7 +42,7 @@ std::mutex bindings_mutex;
 std::map<const PrintObject *, NativeStep *> bindings;
 std::atomic<bool> active{false};
 
-constexpr double deflection = 0.0005;
+constexpr double deflection = 0.005;
 
 struct Edge
 {
@@ -52,6 +59,7 @@ struct Wire
 
 struct Section
 {
+    size_t fallbacks = 0;
     ExPolygons polygons;
     std::vector<Wire> wires;
     size_t lines = 0, arcs = 0, sampled = 0;
@@ -123,19 +131,143 @@ std::vector<size_t> plan_sections(const std::vector<Face> &faces, const std::vec
     return indices;
 }
 
-Section section(const TopoDS_Shape &shape, double z)
+using Shapes = NCollection_HSequence<TopoDS_Shape>;
+
+bool plane_edges(const Face &face, double z, Shapes &edges)
+{
+    std::vector<gp_Pnt> points;
+    for (TopExp_Explorer it(face.shape, TopAbs_EDGE); it.More(); it.Next()) {
+        BRepAdaptor_Curve curve(TopoDS::Edge(it.Current()));
+        if (curve.GetType() != GeomAbs_Line)
+            return false;
+        const gp_Pnt a = curve.Value(curve.FirstParameter()), b = curve.Value(curve.LastParameter());
+        if (std::abs(a.Z() - z) <= z_tolerance || std::abs(b.Z() - z) <= z_tolerance)
+            return false;
+        if ((a.Z() < z) != (b.Z() < z))
+            points.emplace_back(a.XYZ() + (b.XYZ() - a.XYZ()) * ((z - a.Z()) / (b.Z() - a.Z())));
+    }
+    if (points.empty() || points.size() % 2)
+        return false;
+    const gp_Dir direction = BRepAdaptor_Surface(face.shape).Plane().Axis().Direction().Crossed(gp::DZ());
+    std::sort(points.begin(), points.end(), [&](const gp_Pnt &a, const gp_Pnt &b) {
+        return a.XYZ().Dot(direction.XYZ()) < b.XYZ().Dot(direction.XYZ());
+    });
+    for (size_t i = 0; i < points.size(); i += 2)
+        if (points[i].Distance(points[i + 1]) < z_tolerance)
+            return false;
+    for (size_t i = 0; i < points.size(); i += 2)
+        edges.Append(BRepBuilderAPI_MakeEdge(points[i], points[i + 1]).Edge());
+    return true;
+}
+
+bool rectangular_trim(const BRepAdaptor_Surface &surface)
+{
+    const auto &face = surface.Face();
+    const double u0 = surface.FirstUParameter(), u1 = surface.LastUParameter();
+    const double v0 = surface.FirstVParameter(), v1 = surface.LastVParameter();
+    for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+        const auto &edge = TopoDS::Edge(it.Current());
+        if (BRep_Tool::Degenerated(edge))
+            continue;
+        BRepAdaptor_Curve2d uv(edge, face);
+        if (uv.GetType() == GeomAbs_Line) {
+            const gp_Pnt2d a = uv.Value(uv.FirstParameter()), b = uv.Value(uv.LastParameter());
+            auto on_limit = [](double x, double y, double lo, double hi) {
+                return std::abs(x - y) < 1e-9 && std::min(std::abs(x - lo), std::abs(x - hi)) < 1e-9;
+            };
+            if (on_limit(a.X(), b.X(), u0, u1) || on_limit(a.Y(), b.Y(), v0, v1))
+                continue;
+        }
+        BRepAdaptor_Curve curve(edge);
+        if (surface.GetType() == GeomAbs_Sphere && curve.GetType() == GeomAbs_Circle &&
+            curve.Circle().Axis().Direction().IsParallel(gp::DZ(), 1e-12)) {
+            const double z = curve.Circle().Location().Z();
+            if (std::min(std::abs(surface.Value(u0, v0).Z() - z), std::abs(surface.Value(u0, v1).Z() - z)) < z_tolerance)
+                continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+bool analytic_edges(const Face &face, double z, Shapes &edges)
+{
+    const BRepAdaptor_Surface surface(face.shape);
+    const double u = surface.FirstUParameter();
+    double v;
+    switch (surface.GetType()) {
+    case GeomAbs_Plane:
+        return plane_edges(face, z, edges);
+    case GeomAbs_Cylinder:
+        if (!face.constant)
+            return false;
+        v = (z - surface.Cylinder().Location().Z()) / surface.Cylinder().Axis().Direction().Z();
+        break;
+    case GeomAbs_Cone: {
+        const gp_Cone cone = surface.Cone();
+        if (!cone.Axis().Direction().IsParallel(gp::DZ(), 1e-12))
+            return false;
+        v = (z - cone.Location().Z()) / (cone.Axis().Direction().Z() * std::cos(cone.SemiAngle()));
+        break;
+    }
+    case GeomAbs_Sphere: {
+        const gp_Sphere sphere = surface.Sphere();
+        if (!sphere.Position().Direction().IsParallel(gp::DZ(), 1e-12))
+            return false;
+        v = std::asin((z - sphere.Location().Z()) / (sphere.Position().Direction().Z() * sphere.Radius()));
+        break;
+    }
+    case GeomAbs_SurfaceOfExtrusion: {
+        if (!face.constant)
+            return false;
+        const auto base = surface.BasisCurve();
+        if (base->GetType() != GeomAbs_Ellipse || !base->Ellipse().Axis().Direction().IsParallel(gp::DZ(), 1e-12))
+            return false;
+        v = (z - surface.Value(u, 0.).Z()) / surface.Direction().Z();
+        break;
+    }
+    default:
+        return false;
+    }
+    if (!(v > surface.FirstVParameter() && v < surface.LastVParameter()) || !rectangular_trim(surface))
+        return false;
+    auto curve = BRep_Tool::Surface(face.shape)->VIso(v);
+    BRepBuilderAPI_MakeEdge edge(curve, u, surface.LastUParameter());
+    if (!edge.IsDone())
+        return false;
+    edges.Append(edge.Edge());
+    return true;
+}
+
+void occt_edges(const TopoDS_Shape &shape, double z, Shapes &edges)
 {
     BRepAlgoAPI_Section cut(shape, gp_Pln(gp_Pnt(0, 0, z), gp::DZ()), false);
     cut.SetNonDestructive(true);
     cut.Build();
     if (!cut.IsDone())
         throw SlicingError("STEP plane intersection failed at Z " + std::to_string(z));
-
-    using Shapes = NCollection_HSequence<TopoDS_Shape>;
-    Handle(Shapes) edges = new Shapes;
     for (TopExp_Explorer it(cut.Shape(), TopAbs_EDGE); it.More(); it.Next())
-        edges->Append(it.Current());
+        edges.Append(it.Current());
+}
+
+Section section(const TopoDS_Shape &shape, const std::vector<Face> &faces, double z)
+{
+    Handle(Shapes) edges = new Shapes;
     Section out;
+    for (const Face &face : faces) {
+        if (z < face.low - z_tolerance || z > face.high + z_tolerance)
+            continue;
+        if (z <= face.low + z_tolerance || z >= face.high - z_tolerance) {
+            edges->Clear();
+            occt_edges(shape, z, *edges);
+            out.fallbacks = 1;
+            break;
+        }
+        if (!analytic_edges(face, z, *edges)) {
+            occt_edges(face.shape, z, *edges);
+            ++out.fallbacks;
+        }
+    }
     if (edges->IsEmpty())
         return out;
     const auto wires = ShapeAnalysis_FreeBounds::ConnectEdgesToWires(edges, 1e-6, false);
@@ -210,7 +342,7 @@ struct NativeStep::Data
     TopoDS_Shape solid;
     std::vector<Face> faces;
     std::map<float, std::shared_ptr<const Section>> sections;
-    size_t cuts = 0;
+    size_t cuts = 0, fallbacks = 0;
     bool guide = false;
     double height = 0.;
     tbb::enumerable_thread_specific<std::unique_ptr<IntCurvesFace_ShapeIntersector>> rays;
@@ -298,7 +430,7 @@ std::vector<ExPolygons> NativeStep::slice(const std::vector<float> &zs, const st
     tbb::parallel_for(size_t(0), cuts.size(), [&](size_t i) {
         cancel();
         try {
-            layers[i] = std::make_shared<Section>(section(data->solid, cuts[i]));
+            layers[i] = std::make_shared<Section>(section(data->solid, data->faces, cuts[i]));
         } catch (const Standard_Failure &failure) {
             throw SlicingError(std::string("STEP section failed: ") + failure.what());
         }
@@ -306,6 +438,9 @@ std::vector<ExPolygons> NativeStep::slice(const std::vector<float> &zs, const st
     if (keep_curves) {
         data->sections.clear();
         data->cuts = cuts.size();
+        data->fallbacks = 0;
+        for (const auto &layer : layers)
+            data->fallbacks += layer->fallbacks;
     }
     std::vector<ExPolygons> result(zs.size());
     for (size_t i = 0; i < zs.size(); ++i) {
@@ -329,7 +464,7 @@ std::string NativeStep::summary() const
     }
     std::ostringstream out;
     out << "native_step layers " << data->sections.size() << " lines " << lines << " arcs " << arcs << " sampled " << sampled
-        << " cuts " << data->cuts << " normals " << data->normals << " mesh_guide " << data->guide;
+        << " cuts " << data->cuts << " fallbacks " << data->fallbacks << " normals " << data->normals << " mesh_guide " << data->guide;
     return out.str();
 }
 
@@ -503,7 +638,7 @@ Polyline3 wall_path(const std::vector<Edge> &edges, size_t start, double t, doub
             const double from = t + (end - t) * j / pieces, to = t + (end - t) * (j + 1) / pieces;
             if ((to - from) * len < 0.001)
                 continue;
-            const double step = e.sweep == 0. ? len : std::min(0.2, std::sqrt(8. * deflection * (e.a - e.center).norm()));
+            const double step = e.sweep == 0. ? len : std::sqrt(8. * deflection * (e.a - e.center).norm());
             const int n = std::max(1, int(std::ceil((to - from) * len / step)));
             for (int k = 1; k <= n; ++k)
                 path.points.emplace_back(Point::new_scale(along(e, from + (to - from) * k / n)));
