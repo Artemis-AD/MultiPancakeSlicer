@@ -38,6 +38,9 @@
 #include "utils/PolylineStitcher.hpp"
 #include "SVG.hpp"
 #include "Utils.hpp"
+#ifdef PANCAKE_X86_ASM
+#include "libslic3r/asm/Dispatch.hpp"
+#endif
 
 #include <boost/log/trivial.hpp>
 #include <utility>
@@ -816,77 +819,145 @@ bool WallToolPaths::removeEmptyToolPaths(std::vector<VariableWidthLines> &toolpa
     return toolpaths.empty();
 }
 
+namespace {
+
+struct PackedWalls
+{
+    const double  *x, *y;
+    const int32_t *w;
+    const double  *boxes;
+    size_t         box_stride;
+};
+
+struct BlockRange { size_t first, count; };
+
+constexpr size_t block_size         = 8;
+constexpr float  diagonal_extension = 1.9f;
+
+coord_t reach(coord_t a, coord_t b) { return coord_t((a + b) / 2 * diagonal_extension); }
+
+coord_t pack_line_plain(const ExtrusionJunction *junctions, size_t count, double *x, double *y, int32_t *w, double *boxes, size_t box_stride)
+{
+    coord_t max_w = 0;
+    for (size_t first = 0; first < count; first += block_size, ++boxes) {
+        double *low_x = boxes, *low_y = boxes + box_stride, *high_x = low_y + box_stride, *high_y = high_x + box_stride;
+        *low_x = *low_y   = std::numeric_limits<double>::max();
+        *high_x = *high_y = std::numeric_limits<double>::lowest();
+        for (size_t i = first; i < first + block_size; ++i) {
+            const ExtrusionJunction &junction = junctions[std::min(i, count - 1)];
+            x[i]    = double(junction.p.x());
+            y[i]    = double(junction.p.y());
+            w[i]    = int32_t(junction.w);
+            max_w   = std::max(max_w, junction.w);
+            *low_x  = std::min(*low_x, x[i]);
+            *low_y  = std::min(*low_y, y[i]);
+            *high_x = std::max(*high_x, x[i]);
+            *high_y = std::max(*high_y, y[i]);
+        }
+    }
+    return max_w;
+}
+
+int lines_near_plain(const BlockRange &a, const BlockRange &b, const PackedWalls &walls, double max_reach)
+{
+    const double *low_x = walls.boxes, *low_y = low_x + walls.box_stride, *high_x = low_y + walls.box_stride, *high_y = high_x + walls.box_stride;
+    for (size_t i = a.first; i < a.first + a.count; ++i)
+        for (size_t j = b.first; j < b.first + b.count; ++j) {
+            if (low_x[j] > high_x[i] + max_reach || low_y[j] > high_y[i] + max_reach || high_x[j] < low_x[i] - max_reach || high_y[j] < low_y[i] - max_reach)
+                continue;
+            for (size_t p = i * block_size; p < (i + 1) * block_size; ++p)
+                for (size_t q = j * block_size; q < (j + 1) * block_size; ++q) {
+                    const double dx = walls.x[p] - walls.x[q], dy = walls.y[p] - walls.y[q], limit = double(reach(walls.w[p], walls.w[q]));
+                    if (dx * dx + dy * dy <= limit * limit)
+                        return 1;
+                }
+        }
+    return 0;
+}
+
+#ifdef PANCAKE_X86_ASM
+static_assert(sizeof(ExtrusionJunction) == 32 && offsetof(ExtrusionJunction, p) == 0 && offsetof(ExtrusionJunction, w) == 16);
+extern "C" coord_t pancake_pack_line(const ExtrusionJunction *junctions, size_t count, double *x, double *y, int32_t *w, double *boxes, size_t box_stride_bytes);
+extern "C" int     pancake_lines_near(const BlockRange *a, const BlockRange *b, const PackedWalls *walls, double max_reach);
+const bool use_wall_order = avx512_enabled("PANCAKE_DISABLE_ORDER_ASM");
+#endif
+
+}
+
 WallToolPaths::ExtrusionLineSet WallToolPaths::getRegionOrder(const std::vector<ExtrusionLine *> &input, const bool outer_to_inner)
 {
     ExtrusionLineSet order_requirements;
 
-    coord_t max_line_w      = 0u;
-    size_t  junctions_count = 0;
-    size_t  min_inset = std::numeric_limits<size_t>::max(), max_inset = 0;
+    size_t blocks_count = 0;
+    size_t min_inset = std::numeric_limits<size_t>::max(), max_inset = 0;
     for (const ExtrusionLine *line : input) {
         if (line->empty())
             continue;
-        junctions_count += line->size();
+        blocks_count += (line->size() + block_size - 1) / block_size;
         min_inset = std::min(min_inset, line->inset_idx);
         max_inset = std::max(max_inset, line->inset_idx);
-        for (const ExtrusionJunction &junction : *line)
-            max_line_w = std::max(max_line_w, junction.w);
     }
-    if (max_line_w == 0u || min_inset == max_inset)
+    if (blocks_count == 0 || min_inset == max_inset)
         return order_requirements;
 
-    struct Item
+    const std::unique_ptr<double[]>  coordinates(new double[blocks_count * (2 * block_size + 4)]);
+    const std::unique_ptr<int32_t[]> widths(new int32_t[blocks_count * block_size]);
+    double *const                    xs = coordinates.get(), *const ys = xs + blocks_count * block_size, *const boxes = ys + blocks_count * block_size;
+
+    struct Wall
     {
-        uint64_t             cell;
-        Point                p;
-        coord_t              w;
-        size_t               inset_idx;
         const ExtrusionLine *line;
+        size_t               inset;
+        double               low_x, low_y, high_x, high_y;
+        coord_t              max_w;
+        BlockRange           blocks;
     };
-    constexpr float  diagonal_extension = 1.9f;
-    const auto       searching_radius   = coord_t(max_line_w * diagonal_extension);
-    const SquareGrid grid(searching_radius);
-    const auto       cell_key = [](const SquareGrid::GridPoint &cell) { return uint64_t(uint32_t(cell.y())) << 32 | uint32_t(cell.x()); };
-
-    std::vector<Item> items;
-    items.reserve(junctions_count);
-    for (const ExtrusionLine *line : input)
-        for (const ExtrusionJunction &junction : *line)
-            items.push_back({ cell_key(grid.toGridPoint(junction.p.cast<int64_t>())), junction.p, junction.w, line->inset_idx, line });
-    std::sort(items.begin(), items.end(), [](const Item &l, const Item &r) { return l.cell < r.cell; });
-
-    ankerl::unordered_dense::map<uint64_t, std::pair<size_t, size_t>> cells;
-    for (size_t begin = 0, end = 0; begin < items.size(); begin = end) {
-        while (end < items.size() && items[end].cell == items[begin].cell)
-            ++end;
-        cells.emplace(items[begin].cell, std::make_pair(begin, end));
-    }
-
-    std::vector<const Item *>                                              neighbors;
-    std::optional<std::pair<SquareGrid::GridPoint, SquareGrid::GridPoint>> neighbor_cells;
-    std::pair<const ExtrusionLine *, const ExtrusionLine *>                last_requirement{ nullptr, nullptr };
-    for (const Item &here : items) {
-        if (here.inset_idx == max_inset)
+    std::vector<Wall> walls;
+    walls.reserve(input.size());
+    size_t block = 0;
+    for (const ExtrusionLine *line : input) {
+        if (line->empty())
             continue;
-        if (const auto nearby = grid.nearbyCells(here.p, searching_radius); !neighbor_cells || *neighbor_cells != nearby) {
-            neighbor_cells = nearby;
-            neighbors.clear();
-            grid.processNearby(here.p, searching_radius, [&](const SquareGrid::GridPoint &cell) {
-                if (const auto it = cells.find(cell_key(cell)); it != cells.end())
-                    for (size_t i = it->second.first; i < it->second.second; ++i)
-                        if (items[i].inset_idx != min_inset)
-                            neighbors.push_back(&items[i]);
-                return true;
-            });
-        }
-        for (const Item *neighbor : neighbors) {
-            if (neighbor->inset_idx != here.inset_idx + 1 || !shorter_then(here.p - neighbor->p, (here.w + neighbor->w) / 2 * diagonal_extension))
+        const BlockRange range{ block, (line->size() + block_size - 1) / block_size };
+        double *const    x = xs + block * block_size, *const y = ys + block * block_size;
+        int32_t *const   w = widths.get() + block * block_size;
+#ifdef PANCAKE_X86_ASM
+        const coord_t max_w = use_wall_order ? pancake_pack_line(line->junctions.data(), line->size(), x, y, w, boxes + block, blocks_count * sizeof(double)) :
+                                               pack_line_plain(line->junctions.data(), line->size(), x, y, w, boxes + block, blocks_count);
+#else
+        const coord_t max_w = pack_line_plain(line->junctions.data(), line->size(), x, y, w, boxes + block, blocks_count);
+#endif
+        const auto low  = [&](size_t side) { return *std::min_element(boxes + side * blocks_count + block, boxes + side * blocks_count + block + range.count); };
+        const auto high = [&](size_t side) { return *std::max_element(boxes + side * blocks_count + block, boxes + side * blocks_count + block + range.count); };
+        walls.push_back({ line, line->inset_idx, low(0), low(1), high(2), high(3), max_w, range });
+        block += range.count;
+    }
+    std::sort(walls.begin(), walls.end(), [](const Wall &l, const Wall &r) { return l.inset != r.inset ? l.inset < r.inset : l.low_x < r.low_x; });
+
+    const PackedWalls packed{ xs, ys, widths.get(), boxes, blocks_count };
+    coord_t           max_w = 0;
+    for (const Wall &wall : walls)
+        max_w = std::max(max_w, wall.max_w);
+    const double max_reach = double(reach(max_w, max_w));
+    for (size_t outer = 0, inner_begin = 0; outer < walls.size(); ++outer) {
+        const Wall &a = walls[outer];
+        while (inner_begin < walls.size() && walls[inner_begin].inset <= a.inset)
+            ++inner_begin;
+        for (size_t inner = inner_begin; inner < walls.size(); ++inner) {
+            const Wall &b = walls[inner];
+            if (b.inset != a.inset + 1 || b.low_x > a.high_x + max_reach)
+                break;
+            const double pair_reach = double(reach(a.max_w, b.max_w));
+            if (b.low_x > a.high_x + pair_reach || b.high_x < a.low_x - pair_reach || b.low_y > a.high_y + pair_reach || b.high_y < a.low_y - pair_reach)
                 continue;
-            const auto requirement = outer_to_inner ? std::make_pair(here.line, neighbor->line) : std::make_pair(neighbor->line, here.line);
-            if (requirement != last_requirement) {
-                order_requirements.emplace(requirement);
-                last_requirement = requirement;
-            }
+#ifdef PANCAKE_X86_ASM
+            const int near = use_wall_order ? pancake_lines_near(&a.blocks, &b.blocks, &packed, pair_reach) :
+                                              lines_near_plain(a.blocks, b.blocks, packed, pair_reach);
+#else
+            const int near = lines_near_plain(a.blocks, b.blocks, packed, pair_reach);
+#endif
+            if (near)
+                order_requirements.emplace(outer_to_inner ? std::make_pair(a.line, b.line) : std::make_pair(b.line, a.line));
         }
     }
     return order_requirements;
