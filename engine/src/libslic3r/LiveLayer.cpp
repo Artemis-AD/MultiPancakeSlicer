@@ -255,6 +255,8 @@ void Print::prepare_rerun()
                  return layer->print_z <= skirt_top && !layer->support_fills.empty() && layer->full_support_fills.empty();
              })))
             object->invalidate_step(posSupportMaterial);
+        if (object->has_support_material() && !object->is_step_done_unguarded(posSupportMaterial) && object->is_step_done_unguarded(posSimplifyPath))
+            object->invalidate_step(posPerimeters);
     }
     this->invalidate_step(psGCodeExport);
 }

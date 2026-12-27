@@ -24,6 +24,7 @@ public:
         std::vector<std::string> args;
         std::optional<double>    focus;
         nlohmann::json           files;
+        bool                     canceled = false;
     };
 
     class Active
@@ -288,8 +289,8 @@ void LiveSession::read_requests()
                 if (m_active != nullptr)
                     m_active->cancel();
             } else
-                m_requests.erase(std::remove_if(m_requests.begin(), m_requests.end(), [&cancel](const Request &request) { return request.id == cancel; }),
-                                 m_requests.end());
+                for (Request &request : m_requests)
+                    request.canceled |= request.id == cancel;
             continue;
         }
         Request request;
@@ -332,6 +333,11 @@ int LiveSession::serve(const char *program)
             request = std::move(m_requests.front());
             m_requests.pop_front();
             m_running = request.id;
+        }
+        if (request.canceled) {
+            std::cerr << "live_done " << request.id << std::endl;
+            std::cout << "live_done " << request.id << " 1" << std::endl;
+            continue;
         }
         std::vector<char *> argv{ const_cast<char *>(program) };
         for (std::string &arg : request.args)
