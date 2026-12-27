@@ -6,6 +6,7 @@
 #include "Polygon.hpp"
 #include "Tesselate.hpp"
 #include "Triangulation.hpp"
+#include "MeshEdges.hpp"
 #include "TriangleMesh.hpp"
 #include "TriangleMeshSlicer.hpp"
 #include "Utils.hpp"
@@ -24,12 +25,14 @@
 #include <map>
 #include <unordered_map>
 #include <mutex>
+#include <numeric>
 #include <tuple>
 #include <utility>
 
 #include <boost/log/trivial.hpp>
 
 #include <tbb/parallel_for.h>
+#include <tbb/task_arena.h>
 #include <vector>
 
 #ifndef NDEBUG
@@ -134,70 +137,53 @@ public:
 
 using IntersectionLines = std::vector<IntersectionLine>;
 
-using CoplanarEdges = std::vector<bool>;
+using CoplanarEdges = std::vector<char>;
 
-static CoplanarEdges coplanar_edges(const indexed_triangle_set &mesh, const std::vector<Vec3i32> &face_edge_ids,
-                                    const Transform3d &trafo)
+static CoplanarEdges coplanar_edges(const indexed_triangle_set &mesh, const std::vector<Vec2i32> &edge_corners, const Transform3d &trafo)
 {
-    struct FacePlane {
-        Vec3d origin { Vec3d::Zero() };
-        Vec3d normal { Vec3d::Zero() };
-        bool  valid { false };
-    };
-
-    int num_edges = 0;
-    for (const Vec3i32 &edge_ids : face_edge_ids)
-        num_edges = std::max(num_edges, edge_ids.maxCoeff() + 1);
-
-    CoplanarEdges coplanar(num_edges, false);
-    std::vector<int> first_face(num_edges, -1);
-    std::vector<int> first_face_edge(num_edges, -1);
-    std::vector<FacePlane> face_planes(face_edge_ids.size());
-    std::vector<bool> face_plane_computed(face_edge_ids.size(), false);
-    auto transformed_vertex = [&mesh, &trafo](int vertex_idx) {
-        return trafo * mesh.vertices[vertex_idx].cast<double>();
-    };
-    auto face_plane = [&mesh, &face_planes, &face_plane_computed, &transformed_vertex](int face_idx) -> const FacePlane& {
-        if (! face_plane_computed[face_idx]) {
-            const Vec3i32 &face = mesh.indices[face_idx];
-            const Vec3d a = transformed_vertex(face(0));
-            const Vec3d b = transformed_vertex(face(1));
-            const Vec3d c = transformed_vertex(face(2));
-            FacePlane &plane = face_planes[face_idx];
-            plane.origin = a;
-            plane.normal = (b - a).cross(c - a);
-            const double normal_length = plane.normal.norm();
-            if (normal_length > 0.) {
-                plane.normal /= normal_length;
-                plane.valid = true;
-            }
-            face_plane_computed[face_idx] = true;
-        }
-        return face_planes[face_idx];
-    };
+    CoplanarEdges coplanar(edge_corners.size(), false);
     const double plane_distance_tolerance = SCALING_FACTOR;
-    for (int face_idx = 0; face_idx < int(face_edge_ids.size()); ++ face_idx) {
-        for (int edge_idx = 0; edge_idx < 3; ++ edge_idx) {
-            const int edge_id = face_edge_ids[face_idx](edge_idx);
-            if (edge_id < 0)
-                continue;
-            if (first_face[edge_id] == -1) {
-                first_face[edge_id] = face_idx;
-                first_face_edge[edge_id] = edge_idx;
-            } else {
-                const int first_face_idx = first_face[edge_id];
-                const FacePlane &first_plane = face_plane(first_face_idx);
-                const FacePlane &second_plane = face_plane(face_idx);
-                const int first_opposite_idx = mesh.indices[first_face_idx]((first_face_edge[edge_id] + 2) % 3);
-                const int second_opposite_idx = mesh.indices[face_idx]((edge_idx + 2) % 3);
-                const Vec3d first_opposite = transformed_vertex(first_opposite_idx);
-                const Vec3d second_opposite = transformed_vertex(second_opposite_idx);
-                coplanar[edge_id] = first_plane.valid && second_plane.valid && first_plane.normal.dot(second_plane.normal) > 0. &&
-                    std::abs(first_plane.normal.dot(second_opposite - first_plane.origin)) <= plane_distance_tolerance &&
-                    std::abs(second_plane.normal.dot(first_opposite - second_plane.origin)) <= plane_distance_tolerance;
+    auto compare_planes = [&](auto &&vertex, auto &&normal) {
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, edge_corners.size(), 4096), [&](const tbb::blocked_range<size_t> &range) {
+            for (size_t edge_id = range.begin(); edge_id < range.end(); ++ edge_id) {
+                const int first = edge_corners[edge_id](0), second = edge_corners[edge_id](1);
+                if (second < 0)
+                    continue;
+                const Vec3d first_normal = normal(first / 3), second_normal = normal(second / 3);
+                if (! (first_normal.dot(second_normal) > 0.))
+                    continue;
+                const stl_triangle_vertex_indices &first_face = mesh.indices[first / 3], &second_face = mesh.indices[second / 3];
+                const Vec3d first_opposite = vertex(first_face((first % 3 + 2) % 3)), second_opposite = vertex(second_face((second % 3 + 2) % 3));
+                coplanar[edge_id] = std::abs(first_normal.dot(second_opposite - vertex(first_face(0)))) <= plane_distance_tolerance &&
+                                    std::abs(second_normal.dot(first_opposite - vertex(second_face(0)))) <= plane_distance_tolerance;
             }
-        }
+        });
+    };
+    auto face_normal = [&mesh](int face_idx, auto &&vertex) -> Vec3d {
+        const stl_triangle_vertex_indices &face = mesh.indices[face_idx];
+        const Vec3d  a      = vertex(face(0));
+        const Vec3d  b      = vertex(face(1));
+        const Vec3d  c      = vertex(face(2));
+        const Vec3d  normal = (b - a).cross(c - a);
+        const double length = normal.norm();
+        return length > 0. ? Vec3d(normal / length) : Vec3d(Vec3d::Zero());
+    };
+    auto transformed = [&mesh, &trafo](int vertex_idx) -> Vec3d { return trafo * mesh.vertices[vertex_idx].cast<double>(); };
+    if (2 * edge_corners.size() < mesh.indices.size()) {
+        compare_planes(transformed, [&](int face_idx) { return face_normal(face_idx, transformed); });
+        return coplanar;
     }
+    std::vector<Vec3d> vertices(mesh.vertices.size()), normals(mesh.indices.size());
+    auto vertex = [&vertices](int vertex_idx) -> const Vec3d& { return vertices[vertex_idx]; };
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, vertices.size(), 4096), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t i = range.begin(); i < range.end(); ++ i)
+            vertices[i] = transformed(int(i));
+    });
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, normals.size(), 4096), [&](const tbb::blocked_range<size_t> &range) {
+        for (size_t i = range.begin(); i < range.end(); ++ i)
+            normals[i] = face_normal(int(i), vertex);
+    });
+    compare_planes(vertex, [&normals](int face_idx) -> const Vec3d& { return normals[face_idx]; });
     return coplanar;
 }
 
@@ -469,35 +455,27 @@ static FacetSliceType slice_facet_for_cut_mesh(
     return FacetSliceType::NoSlice;
 }
 
-template<typename TransformVertex>
-void slice_facet_at_zs(
-    const std::vector<Vec3f>                         &mesh_vertices,
-    const TransformVertex                            &transform_vertex_fn,
-    const stl_triangle_vertex_indices                &indices,
-    const Vec3i32                                      &edge_ids,
-    const std::vector<float>                         &zs,
-    std::vector<IntersectionLines>                   &lines,
-    std::array<std::mutex, 64>                       &lines_mutex)
+struct FacetAtZs
 {
-    stl_vertex vertices[3] { transform_vertex_fn(mesh_vertices[indices(0)]), transform_vertex_fn(mesh_vertices[indices(1)]), transform_vertex_fn(mesh_vertices[indices(2)]) };
-
-    const float min_z = fminf(vertices[0].z(), fminf(vertices[1].z(), vertices[2].z()));
-    const float max_z = fmaxf(vertices[0].z(), fmaxf(vertices[1].z(), vertices[2].z()));
-
-    auto min_layer = std::lower_bound(zs.begin(), zs.end(), min_z);
-    auto max_layer = std::upper_bound(min_layer, zs.end(), max_z);
-    int  idx_vertex_lowest = (vertices[1].z() == min_z) ? 1 : ((vertices[2].z() == min_z) ? 2 : 0);
-
-    for (auto it = min_layer; it != max_layer; ++ it) {
-        IntersectionLine il;
-        if (min_z != max_z && slice_facet(*it, vertices, indices, edge_ids, idx_vertex_lowest, false, il) == FacetSliceType::Slicing) {
-            assert(il.edge_type != IntersectionLine::FacetEdgeType::Horizontal);
-            size_t slice_id = it - zs.begin();
-            boost::lock_guard<std::mutex> l(lines_mutex[slice_id % lines_mutex.size()]);
-            lines[slice_id].emplace_back(il);
+    template<typename TransformVertex>
+    FacetAtZs(const std::vector<Vec3f> &mesh_vertices, const TransformVertex &transform_vertex_fn, const stl_triangle_vertex_indices &indices, const std::vector<float> &zs) :
+        vertices{ transform_vertex_fn(mesh_vertices[indices(0)]), transform_vertex_fn(mesh_vertices[indices(1)]), transform_vertex_fn(mesh_vertices[indices(2)]) }
+    {
+        const float min_z = fminf(vertices[0].z(), fminf(vertices[1].z(), vertices[2].z()));
+        const float max_z = fmaxf(vertices[0].z(), fmaxf(vertices[1].z(), vertices[2].z()));
+        idx_vertex_lowest = (vertices[1].z() == min_z) ? 1 : ((vertices[2].z() == min_z) ? 2 : 0);
+        if (min_z != max_z) {
+            const auto min_layer = std::lower_bound(zs.begin(), zs.end(), min_z);
+            first_slice = min_layer - zs.begin();
+            last_slice  = std::upper_bound(min_layer, zs.end(), max_z) - zs.begin();
         }
     }
-}
+
+    stl_vertex vertices[3];
+    int        idx_vertex_lowest;
+    size_t     first_slice { 0 };
+    size_t     last_slice { 0 };
+};
 
 template<typename TransformVertex, typename ThrowOnCancel>
 static inline std::vector<IntersectionLines> slice_make_lines(
@@ -508,18 +486,70 @@ static inline std::vector<IntersectionLines> slice_make_lines(
     const std::vector<float>                        &zs,
     const ThrowOnCancel                              throw_on_cancel_fn)
 {
-    std::vector<IntersectionLines>  lines(zs.size(), IntersectionLines());
-    std::array<std::mutex, 64>      lines_mutex;
-    tbb::parallel_for(
-        tbb::blocked_range<int>(0, int(indices.size())),
-        [&vertices, &transform_vertex_fn, &indices, &face_edge_ids, &zs, &lines, &lines_mutex, throw_on_cancel_fn](const tbb::blocked_range<int> &range) {
-            for (int face_idx = range.begin(); face_idx < range.end(); ++ face_idx) {
-                if ((face_idx & 0x0ffff) == 0)
-                    throw_on_cancel_fn();
-                slice_facet_at_zs(vertices, transform_vertex_fn, indices[face_idx], face_edge_ids[face_idx], zs, lines, lines_mutex);
+    struct Piece {
+        size_t              first_slice { 0 };
+        std::vector<size_t> begins;
+        std::vector<size_t> ends;
+    };
+    std::vector<IntersectionLines> lines(zs.size(), IntersectionLines());
+    std::vector<Piece>             pieces(std::clamp<size_t>(indices.size() / 1024, 1, 4 * size_t(tbb::this_task_arena::max_concurrency())));
+    auto for_each_facet = [&](size_t piece_idx, auto &&fn) {
+        for (size_t face_idx = indices.size() * piece_idx / pieces.size(); face_idx < indices.size() * (piece_idx + 1) / pieces.size(); ++ face_idx)
+            fn(face_idx, FacetAtZs(vertices, transform_vertex_fn, indices[face_idx], zs));
+    };
+    tbb::parallel_for(size_t(0), pieces.size(), [&](size_t piece_idx) {
+        throw_on_cancel_fn();
+        std::vector<size_t> starting(zs.size() + 1, 0), ending(zs.size() + 1, 0);
+        size_t              first = zs.size(), last = 0;
+        for_each_facet(piece_idx, [&](size_t, const FacetAtZs &facet) {
+            if (facet.first_slice < facet.last_slice) {
+                ++ starting[facet.first_slice];
+                ++ ending[facet.last_slice];
+                first = std::min(first, facet.first_slice);
+                last  = std::max(last, facet.last_slice);
             }
+        });
+        Piece &piece = pieces[piece_idx];
+        piece.first_slice = first;
+        for (size_t i = first, open = 0; i < last; ++ i) {
+            open += starting[i] - ending[i];
+            piece.begins.emplace_back(open);
         }
-    );
+    });
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, lines.size()), [&lines, &pieces](const tbb::blocked_range<size_t> &range) {
+        for (size_t i = range.begin(); i < range.end(); ++ i) {
+            size_t count = 0;
+            for (Piece &piece : pieces)
+                if (i >= piece.first_slice && i < piece.first_slice + piece.begins.size())
+                    count += std::exchange(piece.begins[i - piece.first_slice], count);
+            lines[i].resize(count);
+        }
+    });
+    tbb::parallel_for(size_t(0), pieces.size(), [&](size_t piece_idx) {
+        throw_on_cancel_fn();
+        Piece &piece = pieces[piece_idx];
+        piece.ends   = piece.begins;
+        for_each_facet(piece_idx, [&](size_t face_idx, const FacetAtZs &facet) {
+            for (size_t i = facet.first_slice; i < facet.last_slice; ++ i) {
+                IntersectionLine il;
+                if (slice_facet(zs[i], facet.vertices, indices[face_idx], face_edge_ids[face_idx], facet.idx_vertex_lowest, false, il) == FacetSliceType::Slicing) {
+                    assert(il.edge_type != IntersectionLine::FacetEdgeType::Horizontal);
+                    lines[i][piece.ends[i - piece.first_slice] ++] = il;
+                }
+            }
+        });
+    });
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, lines.size()), [&lines, &pieces](const tbb::blocked_range<size_t> &range) {
+        for (size_t i = range.begin(); i < range.end(); ++ i) {
+            auto end = lines[i].begin();
+            for (const Piece &piece : pieces)
+                if (i >= piece.first_slice && i < piece.first_slice + piece.begins.size()) {
+                    const auto from = lines[i].begin() + piece.begins[i - piece.first_slice], to = lines[i].begin() + piece.ends[i - piece.first_slice];
+                    end = from == end ? to : std::move(from, to, end);
+                }
+            lines[i].erase(end, lines[i].end());
+        }
+    });
     tbb::parallel_for(tbb::blocked_range<size_t>(0, lines.size()),
         [&lines](const tbb::blocked_range<size_t> &range) {
             for (size_t i = range.begin(); i < range.end(); ++ i)
@@ -1629,8 +1659,9 @@ std::vector<Polygons> slice_mesh(
     CoplanarEdges                  coplanar;
 
     {
-        std::vector<Vec3i32> face_edge_ids = its_face_edge_ids(mesh);
-        coplanar = coplanar_edges(mesh, face_edge_ids, params.trafo);
+        std::vector<Vec2i32> edge_corners;
+        std::vector<Vec3i32> face_edge_ids = its_face_edge_ids(mesh, nullptr, edge_corners);
+        coplanar = coplanar_edges(mesh, edge_corners, params.trafo);
         if (zs.size() <= 1) {
             if (is_identity(params.trafo)) {
                 lines = slice_make_lines(
@@ -1723,8 +1754,9 @@ Polygons slice_mesh(
             }
         }
 
-        std::vector<Vec3i32> face_edge_ids = its_face_edge_ids(mesh, face_mask);
-        coplanar = coplanar_edges(mesh, face_edge_ids, params.trafo);
+        std::vector<Vec2i32> edge_corners;
+        std::vector<Vec3i32> face_edge_ids = its_face_edge_ids(mesh, &face_mask, edge_corners);
+        coplanar = coplanar_edges(mesh, edge_corners, params.trafo);
 
         if (trafo_identity) {
             lines.emplace_back(slice_make_lines(

@@ -219,6 +219,7 @@ set(core_sources
     MarchingSquares.hpp
     MaterialType.cpp
     MaterialType.hpp
+    MeshEdges.hpp
     MeshSplitImpl.hpp
     MinAreaBoundingBox.cpp
     MinAreaBoundingBox.hpp
