@@ -5054,8 +5054,8 @@ static void unpack_layers(const Print &print, const std::pair<coordf_t, std::vec
 class PrintedLayers
 {
 public:
-    PrintedLayers(bool release, size_t layers, SeamPlacer &seams, const ExtrusionQualityEstimator &estimator)
-        : m_release(release), m_trim_every(std::max<size_t>(8, layers / 16)), m_seams(seams), m_estimator(estimator)
+    PrintedLayers(bool release, bool low_memory, size_t layers, SeamPlacer &seams, const ExtrusionQualityEstimator &estimator)
+        : m_release(release), m_trim_every(low_memory ? std::max<size_t>(8, layers / 16) : layers), m_seams(seams), m_estimator(estimator)
     {}
     void written(const std::vector<GCode::LayerToPrint> &layers)
     {
@@ -5415,7 +5415,7 @@ void GCode::process_layers(
         m_writer.set_force_normal_lift(true);
     size_t layer_to_print_idx = 0;
     RecycledBuffers recycled;
-    PrintedLayers printed_layers(m_release_printed, layers_to_print.size(), m_seam_placer, m_extrusion_quality_estimator);
+    PrintedLayers printed_layers(m_release_printed, print.memory_use() == Print::MemoryUse::Low, layers_to_print.size(), m_seam_placer, m_extrusion_quality_estimator);
     m_short_speed_lines = !m_spiral_vase && !m_pressure_equalizer;
     AheadWriters ahead_writers(*this, print, &print_object_instances_ordering, size_t(-1), recycled);
     for (size_t i = 0; i < layers_to_print.size(); ++i)
