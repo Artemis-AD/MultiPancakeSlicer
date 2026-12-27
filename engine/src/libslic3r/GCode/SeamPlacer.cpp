@@ -22,6 +22,7 @@
 #include "tbb/task_arena.h"
 #include <ankerl/unordered_dense.h>
 #include <atomic>
+#include <boost/container/small_vector.hpp>
 #include <boost/log/trivial.hpp>
 #include <boost/format.hpp>
 #include <boost/uuid/detail/sha1.hpp>
@@ -64,7 +65,6 @@
 #include "PreciseSeam.hpp"
 #include "ThreadSeams.hpp"
 #include "SeamOutline.hpp"
-#include <boost/container/small_vector.hpp>
 
 #if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__) && !defined(_WIN32)
 #include <immintrin.h>
@@ -1609,9 +1609,7 @@ static SeamPosition seam_order(const PrintObject &object) {
 
 static bool faces_wall_across_gap(const SeamPlacerImpl::SeamOutline &outline, const Vec2d &point, double half_width, double inset) {
   boost::container::small_vector<Vec2d, 4> own, opposite;
-  bool gap = false;
-  const double radius = 0.7 + half_width + inset;
-  outline.scan<false>(point, radius * radius, [&](const Linef &line, double squared) {
+  return outline.any_nearby(point, 0.7 + half_width + inset, [&](const Linef &line, double squared) {
     const Vec2d along = (line.b - line.a).normalized();
     const double front = cross2(point - line.a, along);
     const bool on_wall = front <= 0. && std::sqrt(squared) <= 1.5 * half_width + inset;
@@ -1619,14 +1617,11 @@ static bool faces_wall_across_gap(const SeamPlacerImpl::SeamOutline &outline, co
       return false;
     const auto &others = on_wall ? opposite : own;
     for (const Vec2d &other : others)
-      if (along.dot(other) < -0.85) {
-        gap = true;
+      if (along.dot(other) < -0.85)
         return true;
-      }
     (on_wall ? own : opposite).push_back(along);
     return false;
   });
-  return gap;
 }
 
 static bool split_beside_gaps(Polygon &polygon, const SeamPlacerImpl::SeamOutline &outline, double half_width, double inset, bool corners_only) {
@@ -1723,7 +1718,21 @@ void SeamPlacer::calculate_candidates_visibility(const PrintObject *po,
 
 void SeamPlacer::calculate_overhangs_and_layer_embedding(const PrintObject *po) {
   using namespace SeamPlacerImpl;
-  using PerimeterDistancer = SeamDistancer;
+  struct PerimeterDistancer {
+    OutlineDistancer<Linef> outline;
+    std::optional<SeamDistancer> bands;
+
+    PerimeterDistancer(Linesf &&lines, bool strong) {
+      if (use_seam_bands && !strong)
+        bands.emplace(std::move(lines));
+      else
+        outline = OutlineDistancer<Linef>(std::move(lines));
+    }
+
+    double distance(const Vec2d &point, size_t &hint) const {
+      return bands ? bands->distance(point) : outline.distance<true>(point, hint);
+    }
+  };
 
   std::vector<PrintObjectSeamData::LayerSeams> &layers = m_seam_per_object.at(po).layers;
   const bool strong = po->config().seam_position.value == spStrongest;
@@ -1732,7 +1741,7 @@ void SeamPlacer::calculate_overhangs_and_layer_embedding(const PrintObject *po) 
                       std::unique_ptr<PerimeterDistancer> prev_layer_distancer;
                       if (r.begin() > 0) {
                         const LoadedLayer loaded(*po->layers()[r.begin() - 1], Layer::Slices);
-                        prev_layer_distancer = std::make_unique<PerimeterDistancer>(to_unscaled_linesf(po->layers()[r.begin() - 1]->lslices));
+                        prev_layer_distancer = std::make_unique<PerimeterDistancer>(to_unscaled_linesf(po->layers()[r.begin() - 1]->lslices), strong);
                       }
 
                       for (size_t layer_idx = r.begin(); layer_idx < r.end(); ++layer_idx) {
@@ -1745,14 +1754,15 @@ void SeamPlacer::calculate_overhangs_and_layer_embedding(const PrintObject *po) 
                         };
                         bool should_compute_layer_embedding = regions_with_perimeter > 1;
                         std::unique_ptr<PerimeterDistancer> current_layer_distancer;
-                        if (should_compute_layer_embedding || layer_idx + 1 < r.end())
-                          current_layer_distancer = std::make_unique<PerimeterDistancer>(to_unscaled_linesf(po->layers()[layer_idx]->lslices));
+                        if (strong || should_compute_layer_embedding || layer_idx + 1 < r.end())
+                          current_layer_distancer = std::make_unique<PerimeterDistancer>(to_unscaled_linesf(po->layers()[layer_idx]->lslices), strong);
 
                         auto& layer_seams = layers[layer_idx];
+                        size_t nearest_below = size_t(-1), nearest = size_t(-1);
                         for (SeamCandidate &perimeter_point : layer_seams.points) {
                           Vec2f point = Vec2f { perimeter_point.position.head<2>() };
                           if (prev_layer_distancer.get() != nullptr) {
-                            const auto _dist = prev_layer_distancer->distance(point.cast<double>());
+                            const auto _dist = prev_layer_distancer->distance(point.cast<double>(), nearest_below);
                             perimeter_point.overhang = _dist
                                                        + 0.65f * perimeter_point.perimeter.flow_width
                                                        - tan(SeamPlacer::overhang_angle_threshold)
@@ -1763,13 +1773,13 @@ void SeamPlacer::calculate_overhangs_and_layer_embedding(const PrintObject *po) 
                           }
 
                           if (should_compute_layer_embedding) {
-                            perimeter_point.embedded_distance = current_layer_distancer->distance(point.cast<double>())
+                            perimeter_point.embedded_distance = current_layer_distancer->distance(point.cast<double>(), nearest)
                                                                 + 0.65f * perimeter_point.perimeter.flow_width;
                           }
                         }
 
                         if (strong)
-                          add_load_penalty(layer_seams, OutlineDistancer<Linef>(to_unscaled_linesf(po->layers()[layer_idx]->lslices)));
+                          add_load_penalty(layer_seams, current_layer_distancer->outline);
 
                         prev_layer_distancer.swap(current_layer_distancer);
                       }

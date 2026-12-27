@@ -44,11 +44,12 @@ public:
         tree.build(std::move(blocks));
     }
 
+private:
     template<bool nearest, class Visit>
-    void scan(const Vec2d &point, double limit, Visit visit) const
+    bool scan(const Vec2d &point, double &limit, Visit visit) const
     {
         if (tree.empty())
-            return;
+            return false;
         struct Entry { size_t index; double gap; };
         Entry stack[sizeof(size_t) * 8];
         size_t top = 0;
@@ -73,22 +74,28 @@ public:
                 const Linef &line = lines[i];
                 const double d = line_alg::distance_to_squared(line, point);
                 if (d < limit) {
-                    if (nearest)
+                    if constexpr (nearest)
                         limit = d;
-                    if (visit(line, d))
-                        return;
+                    else if (visit(line, d))
+                        return true;
                 }
             }
         }
+        return false;
+    }
+
+public:
+    template<class Visit>
+    bool any_nearby(const Vec2d &point, double radius, Visit visit) const
+    {
+        double limit = radius * radius;
+        return scan<false>(point, limit, visit);
     }
 
     double nearest(const Vec2d &point) const
     {
         double best = std::numeric_limits<double>::infinity();
-        scan<true>(point, best, [&](const Linef &, double squared) {
-            best = squared;
-            return false;
-        });
+        scan<true>(point, best, nullptr);
         return std::sqrt(best);
     }
 
@@ -107,7 +114,7 @@ struct alignas(64) SegmentBlock {
 static_assert(offsetof(SegmentBlock, min_x) == 256 && offsetof(SegmentBlock, max_x) == 264);
 static_assert(offsetof(SegmentBlock, first_y) == 272 && offsetof(SegmentBlock, last_y) == 280);
 extern "C" double pancake_thread_distance(const SegmentBlock *const *, size_t, double, double);
-inline const bool use_thread_distance = avx512_enabled("PANCAKE_DISABLE_SEAMS_ASM");
+inline const bool use_seam_bands = avx512_enabled("PANCAKE_DISABLE_SEAMS_ASM");
 
 class SeamBands {
     std::vector<SegmentBlock> blocks;
@@ -122,7 +129,7 @@ class SeamBands {
 public:
     void build(const std::vector<Linef> &lines)
     {
-        if (!use_thread_distance || lines.empty())
+        if (!use_seam_bands || lines.empty())
             return;
         bottom = lines.front().a.y();
         double top = bottom;
@@ -178,6 +185,8 @@ public:
         return row.empty() ? 1. : pancake_thread_distance(row.data(), row.size(), point.x(), point.y());
     }
 };
+#else
+inline constexpr bool use_seam_bands = false;
 #endif
 
 class SeamDistancer {
