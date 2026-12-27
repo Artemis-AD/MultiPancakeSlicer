@@ -8093,6 +8093,5 @@ fn asmclip_offset
     jmp finish_ok
 endfn asmclip_offset
 
-#endif
-
 .section .note.GNU-stack,"",@progbits
+#endif
