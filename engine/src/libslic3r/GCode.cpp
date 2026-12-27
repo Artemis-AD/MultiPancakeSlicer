@@ -4312,9 +4312,9 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
 
             if (!thumbnails.empty()) {
                 std::vector<std::string> drawn;
-                const auto draw = [&]() {
+                const auto draw = [&, &sizes = thumbnails]() {
                     GCodeThumbnails::export_thumbnails_to_file(
-                        thumbnail_cb, print.get_plate_index(), thumbnails, [&drawn](const char* sz) { drawn.emplace_back(sz); }, [&print]() { print.throw_if_canceled(); });
+                        thumbnail_cb, print.get_plate_index(), sizes, [&drawn](const char* sz) { drawn.emplace_back(sz); }, [&print]() { print.throw_if_canceled(); });
                 };
                 if (print.memory_use() == Print::MemoryUse::Low)
                     draw();
