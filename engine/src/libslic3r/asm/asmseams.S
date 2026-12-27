@@ -531,6 +531,10 @@ function pancake_seam_rays
     bzhi r12d,r12d,r13d
     test r12d,r12d
     jz .Lray_pop
+    bsr r13d,r12d
+    btr r12d,r13d
+    test r12d,r12d
+    jz .Lray_direct
     kmovw k2,r12d
     cmp r11d,504
     ja .Lscalar_ray
@@ -538,11 +542,15 @@ function pancake_seam_rays
     vpcompressd [rsp+r11*4]{k2},ymm10
     popcnt r12d,r12d
     add r11d,r12d
+.Lray_direct:
+    mov eax,[rax+r13*4+192]
+    jmp .Lray_child
 .Lray_pop:
     test r11d,r11d
     jz .Lgroup
     dec r11d
     mov eax,[rsp+r11*4]
+.Lray_child:
     test eax,eax
     js .Ltriangle
     imul rax,rax,228
