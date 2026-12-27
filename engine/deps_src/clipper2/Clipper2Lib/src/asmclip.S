@@ -6451,18 +6451,48 @@ fn ring_fast
     mov ecx, [r15+rax+ONEXT]
     mov rdi, [r15+H_OUTPEND]
     mov r11, rdi
-    mov edx, ecx
     lea r8, [r15+IDS]
+    lea r9, [r15+FLATX+8*MAXN]
+    lea r10, [r15+FLATY+8*MAXN]
+    cmp eax, ecx
+    je .Lrf_gone
 .p2align 5
 1:
-    vmovdqu xmm0, [r15+rdx]
-    mov [r8], edx
-    add r8, 4
-    mov edx, [r15+rdx+ONEXT]
+    vmovdqu xmm0, [r15+rcx]
     vmovdqu [rdi], xmm0
+    mov [r8], ecx
     add rdi, 16
-    cmp edx, ecx
+    add r8, 4
+    cmp ecx, eax
+    je 2f
+    vmovdqu xmm1, [r15+rax]
+    mov edx, [r15+rcx+ONEXT]
+    sub r9, 16
+    sub r10, 4
+    vmovdqu [r9], xmm1
+    mov [r10], eax
+    mov esi, eax
+    mov eax, [r15+rax+OPREV]
+    mov ecx, edx
+    cmp edx, esi
     jne 1b
+2:
+    lea rdx, [r15+FLATX+8*MAXN]
+    sub rdx, r9
+    jz 4f
+    xor eax, eax
+3:
+    vmovdqu xmm0, [r9+rax]
+    vmovdqu [rdi+rax], xmm0
+    mov ecx, [r10]
+    mov [r8], ecx
+    add r10, 4
+    add r8, 4
+    add rax, 16
+    cmp rax, rdx
+    jb 3b
+    add rdi, rdx
+4:
     mov rsi, rdi
     sub rsi, r11
     cmp rsi, 48
