@@ -45,7 +45,6 @@
 #include "Interface_Static.hxx"
 #include "XCAFDoc_DocumentTool.hxx"
 #include "XCAFDoc_ShapeTool.hxx"
-#include "XCAFApp_Application.hxx"
 #include "NCollection_Sequence.hxx"
 #include "TDF_Label.hxx"
 #include "TopoDS_Solid.hxx"
@@ -259,6 +258,7 @@ Step::Step(fs::path path, ImportStepProgressFn stepFn, StepIsUtf8Fn isUtf8Fn):
 {
     m_path = path.string();
     m_app->NewDocument(TCollection_ExtendedString("BinXCAF"), m_doc);
+    XCAFDoc_DocumentTool::Set(m_doc->Main());
 }
 
 Step::Step(std::string path, ImportStepProgressFn stepFn, StepIsUtf8Fn isUtf8Fn) :
@@ -267,6 +267,7 @@ Step::Step(std::string path, ImportStepProgressFn stepFn, StepIsUtf8Fn isUtf8Fn)
     m_utf8Fn(isUtf8Fn)
 {
     m_app->NewDocument(TCollection_ExtendedString("BinXCAF"), m_doc);
+    XCAFDoc_DocumentTool::Set(m_doc->Main());
 }
 
 Step::~Step()

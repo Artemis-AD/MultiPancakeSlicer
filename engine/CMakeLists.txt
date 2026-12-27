@@ -246,7 +246,7 @@ endif ()
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_compile_options(-ffunction-sections -fdata-sections)
-    add_link_options(-Wl,--gc-sections)
+    add_link_options(-Wl,--gc-sections -Wl,--as-needed)
 endif ()
 
 if ("${DEP_BUILD_DIR}" STREQUAL "")
