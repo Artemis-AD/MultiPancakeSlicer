@@ -830,7 +830,7 @@ DynamicPrintConfig resolve(const Args &a, Preset::Type type, const std::string &
         apply_record_values(config, printer.at("base"));
         apply_record_values(config, variant.at("values"));
     } else {
-        const auto            loaded  = catalog_product(a.catalog, type == Preset::TYPE_PRINT ? "prints" : "filaments", name);
+        const auto            loaded  = catalog_product(a.catalog, type == Preset::TYPE_PRINT ? "prints" : "filaments", name, a.printer);
         const nlohmann::json &product = loaded.get();
         apply_record_values(config, product.at("base"));
         for (const nlohmann::json &tuning : product.at("tunings")) {
@@ -1089,15 +1089,16 @@ indexed_triangle_set plate_mesh(const Model &model)
     return out;
 }
 
-nlohmann::json catalog_printer(const Args &args)
+const nlohmann::json &catalog_printer(const Args &args)
 {
+    static const nlohmann::json empty = nlohmann::json::object();
     if (fs::path(args.printer).extension() == ".json" && fs::is_regular_file(args.printer))
-        return nlohmann::json::object();
+        return empty;
     return catalog_variant(args.catalog, args.printer).get().first;
 }
 std::string printer_model_value(const Args &args, const std::string &key)
 {
-    const nlohmann::json printer = catalog_printer(args);
+    const auto &printer = catalog_printer(args);
     if (!printer.contains("model") || !printer["model"].contains(key) || !printer["model"][key].is_string())
         return {};
     return printer["model"][key].get<std::string>();
@@ -1225,13 +1226,26 @@ void write_gcode_3mf(const Args &args, Model &model, Print &print, DynamicPrintC
         throw std::runtime_error("cannot write " + args.gcode_3mf);
 }
 
+void apply_preset(DynamicPrintConfig &config, const DynamicPrintConfig &preset)
+{
+    auto dst = config.cbegin();
+    for (auto src = preset.cbegin(); src != preset.cend(); ++src) {
+        while (dst != config.cend() && dst->first < src->first)
+            ++dst;
+        if (dst != config.cend() && dst->first == src->first)
+            dst->second->set(src->second.get());
+        else
+            config.set_key_value(src->first, src->second->clone());
+    }
+}
+
 void apply_filaments(const Args &a, DynamicPrintConfig &config)
 {
     const size_t n = a.filaments.size();
     std::vector<DynamicPrintConfig> slots;
     for (const std::string &name : a.filaments)
         slots.emplace_back(resolve(a, Preset::TYPE_FILAMENT, name));
-    config.apply(slots.front());
+    apply_preset(config, slots.front());
     if (n == 1 && a.colours.empty())
         return;
     for (const std::string &key : slots.front().keys())
@@ -3758,10 +3772,10 @@ int main(int argc, char **argv)
             if (!is_preset_file(args.printer))
                 catalog_variant(args.catalog, args.printer);
             if (!is_preset_file(args.process))
-                catalog_product(args.catalog, "prints", args.process);
+                catalog_product(args.catalog, "prints", args.process, args.printer);
             for (const std::string &filament : args.filaments)
                 if (!is_preset_file(filament))
-                    catalog_product(args.catalog, "filaments", filament);
+                    catalog_product(args.catalog, "filaments", filament, args.printer);
         } else
             heads.get();
         if (!args.detect_regions.empty()) {
@@ -3857,16 +3871,16 @@ int main(int argc, char **argv)
 
         if (!args.flatten_catalog.empty()) { flatten_catalog(args); return 0; }
         DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
-        config.apply(resolve(args, Preset::TYPE_PRINTER, args.printer));
+        apply_preset(config, resolve(args, Preset::TYPE_PRINTER, args.printer));
         const std::string default_bed = !config.opt_string("default_bed_type").empty() ? config.opt_string("default_bed_type") :
             printer_model_value(args, "default_bed_type");
         if (catalog_printer(args).value("vendor", "") == "BBL" || config.opt_bool("support_multi_bed_types") || !default_bed.empty()) {
             Preset printer(Preset::TYPE_PRINTER, args.printer);
-            printer.config = config;
+            printer.config.apply_only(config, {"printer_model"});
             printer.config.set_key_value("default_bed_type", new ConfigOptionString(default_bed));
             config.set_key_value("curr_bed_type", new ConfigOptionEnum<BedType>(printer.get_default_bed_type(nullptr)));
         }
-        config.apply(resolve(args, Preset::TYPE_PRINT, args.process));
+        apply_preset(config, resolve(args, Preset::TYPE_PRINT, args.process));
         apply_filaments(args, config);
         Model model;
         const bool project_input = boost::algorithm::iequals(fs::path(args.model).extension().string(), ".3mf");

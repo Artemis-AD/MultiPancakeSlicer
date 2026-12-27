@@ -9,6 +9,11 @@
 #include <boost/filesystem/path.hpp>
 #include <boost/nowide/fstream.hpp>
 #include <nlohmann/json.hpp>
+#if __has_include(<cereal/external/rapidjson/document.h>)
+#include <cereal/external/rapidjson/document.h>
+#include <cereal/external/rapidjson/writer.h>
+#include <cereal/external/rapidjson/stringbuffer.h>
+#endif
 #include <algorithm>
 #include <memory>
 #include <cstdio>
@@ -98,7 +103,7 @@ template<class Json> void apply_record_values(DynamicPrintConfig &config, const 
 {
     for (const auto &[key, value] : values.items()) {
         ConfigOption *option = config.optptr(key, true);
-        if (option == nullptr || !option->deserialize(value.template get<std::string>()))
+        if (option == nullptr || !option->deserialize(value.template get_ref<const std::string &>()))
             throw std::runtime_error("catalog value of " + key + " is invalid");
     }
 }
@@ -169,7 +174,39 @@ private:
     size_t                               m_at{ 0 };
 };
 
-nlohmann::json read_catalog_product(const std::string &catalog, const std::string &kind, const std::string &id)
+nlohmann::json parse_catalog_product(std::string_view line, const std::string &printer)
+{
+#if __has_include(<cereal/external/rapidjson/document.h>)
+    namespace json = CEREAL_RAPIDJSON_NAMESPACE;
+    json::Document product;
+    product.Parse<json::kParseValidateEncodingFlag>(line.data(), line.size());
+    if (!product.HasParseError() && product.IsObject() && product.HasMember("base") &&
+        product.HasMember("tunings") && product["tunings"].IsArray()) {
+        json::StringBuffer buffer;
+        json::Writer<json::StringBuffer> writer(buffer);
+        writer.StartObject();
+        writer.Key("base");
+        product["base"].Accept(writer);
+        writer.Key("tunings");
+        writer.StartArray();
+        for (const auto &tuning : product["tunings"].GetArray()) {
+            if (!tuning.IsObject() || !tuning.HasMember("fits") || !tuning["fits"].IsArray())
+                return nlohmann::json::parse(line);
+            const auto &fits = tuning["fits"];
+            if (std::any_of(fits.Begin(), fits.End(), [&](const auto &fit) {
+                    return fit.IsString() && std::string_view(fit.GetString(), fit.GetStringLength()) == printer;
+                }))
+                tuning.Accept(writer);
+        }
+        writer.EndArray();
+        writer.EndObject();
+        return nlohmann::json::parse(buffer.GetString(), buffer.GetString() + buffer.GetSize());
+    }
+#endif
+    return nlohmann::json::parse(line);
+}
+
+nlohmann::json read_catalog_product(const std::string &catalog, const std::string &kind, const std::string &id, const std::string &printer)
 {
     const fs::path   file = catalog_file(catalog, kind);
     CatalogLines     lines(file);
@@ -179,7 +216,7 @@ nlohmann::json read_catalog_product(const std::string &catalog, const std::strin
     const std::string prefix = "{\"id\":" + nlohmann::json(id).dump() + ",";
     while (lines.next(line))
         if (line.compare(0, prefix.size(), prefix) == 0)
-            return nlohmann::json::parse(line);
+            return parse_catalog_product(line, printer);
     throw std::runtime_error(kind + " \"" + id + "\" is not in the catalog");
 }
 
@@ -201,12 +238,12 @@ CatalogVariant read_catalog_variant(const std::string &catalog, const std::strin
     throw std::runtime_error("printer variant \"" + variant + "\" is not in the catalog");
 }
 
-std::shared_future<nlohmann::json> catalog_product(const std::string &catalog, const std::string &kind, const std::string &id)
+std::shared_future<nlohmann::json> catalog_product(const std::string &catalog, const std::string &kind, const std::string &id, const std::string &printer)
 {
-    static std::map<std::tuple<std::string, std::string, std::string>, std::shared_future<nlohmann::json>> loaded;
-    auto &product = loaded[{catalog, kind, id}];
+    static std::map<std::tuple<std::string, std::string, std::string, std::string>, std::shared_future<nlohmann::json>> loaded;
+    auto &product = loaded[{catalog, kind, id, printer}];
     if (!product.valid())
-        product = std::async(std::launch::async, read_catalog_product, catalog, kind, id).share();
+        product = std::async(std::launch::async, read_catalog_product, catalog, kind, id, printer).share();
     return product;
 }
 
