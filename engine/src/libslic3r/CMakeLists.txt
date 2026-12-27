@@ -629,7 +629,7 @@ if (SLIC3R_UNITY_BUILD)
         Support/SupportMaterial.cpp Support/TreeModelVolumes.cpp Support/TreeSupport.cpp Support/TreeSupport3D.cpp
         Nonplanar/FieldOrder.cpp Nonplanar/LayerFieldOpt.cpp Nonplanar/NpField.cpp Nonplanar/AutoMode.cpp
         Nonplanar/Calibration.cpp Nonplanar/ConformalBottom.cpp Nonplanar/ConformalVolume.cpp
-        Nonplanar/RotarySkin.cpp Nonplanar/StrengthRoads.cpp
+        Nonplanar/RotarySkin.cpp Nonplanar/StrengthRoads.cpp Nonplanar/WaveVase.cpp
         Nonplanar/ConformalLayers.cpp Nonplanar/ConformalShells.cpp Nonplanar/CurvedOverhang.cpp
         Nonplanar/CurvedTopsSchedule.cpp Nonplanar/DeformSlice.cpp Nonplanar/LayerSources.cpp
         Nonplanar/Multiplanar.cpp Nonplanar/MultiplanarConfirm.cpp Nonplanar/NativePrint.cpp
