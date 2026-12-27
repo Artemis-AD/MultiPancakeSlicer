@@ -910,8 +910,9 @@ public:
     void                center_geometry_after_creation(bool update_source_offset = true);
 
     void                calculate_convex_hull();
+    void                defer_convex_hull();
     const TriangleMesh& get_convex_hull() const;
-    const std::shared_ptr<const TriangleMesh>& get_convex_hull_shared_ptr() const { return m_convex_hull; }
+    const std::shared_ptr<const TriangleMesh>& get_convex_hull_shared_ptr() const;
     const Polygon& get_convex_hull_2d(const Transform3d &trafo_instance) const;
     void invalidate_convex_hull_2d()
     {
@@ -999,7 +1000,9 @@ private:
     std::shared_ptr<const TriangleMesh> m_mesh;
     ModelVolumeType                 	m_type;
     t_model_material_id             	m_material_id;
-    std::shared_ptr<const TriangleMesh> m_convex_hull;
+    struct ConvexHull;
+    std::shared_ptr<ConvexHull> m_convex_hull;
+    void set_convex_hull(std::shared_ptr<const TriangleMesh> hull);
     mutable Polygon                     m_convex_hull_2d;
     mutable Transform3d                 m_cached_trans_matrix;
     mutable Polygon                     m_cached_2d_polygon;
@@ -1024,7 +1027,7 @@ private:
         assert(this->id() != this->mmu_segmentation_facets.id());
         assert(this->id() != this->fuzzy_skin_facets.id());
         if (mesh.facets_count() > 1)
-            calculate_convex_hull();
+            defer_convex_hull();
     }
     ModelVolume(ModelObject *object, const std::shared_ptr<const TriangleMesh> &mesh, ModelVolumeType type = ModelVolumeType::MODEL_PART) : m_mesh(mesh), m_type(type), object(object)
     {
@@ -1042,7 +1045,8 @@ private:
         assert(this->id() != this->fuzzy_skin_facets.id());
     }
     ModelVolume(ModelObject *object, TriangleMesh &&mesh, TriangleMesh &&convex_hull, ModelVolumeType type = ModelVolumeType::MODEL_PART) :
-		m_mesh(new TriangleMesh(std::move(mesh))), m_convex_hull(new TriangleMesh(std::move(convex_hull))), m_type(type), object(object) {
+		m_mesh(new TriangleMesh(std::move(mesh))), m_type(type), object(object) {
+        set_convex_hull(std::make_shared<TriangleMesh>(std::move(convex_hull)));
 		assert(this->id().valid());
         assert(this->config.id().valid());
         assert(this->supported_facets.id().valid());
@@ -1174,7 +1178,9 @@ private:
         cereal::load(ar, emboss_shape);
 		assert(m_mesh);
 		if (has_convex_hull) {
-			cereal::load_optional(ar, m_convex_hull);
+			std::shared_ptr<const TriangleMesh> hull;
+			cereal::load_optional(ar, hull);
+			set_convex_hull(std::move(hull));
 			if (! m_convex_hull && ! m_mesh->empty())
 				this->calculate_convex_hull();
 		} else
@@ -1197,7 +1203,7 @@ private:
         cereal::save(ar, text_configuration);
         cereal::save(ar, emboss_shape);
 		if (has_convex_hull)
-			cereal::save_optional(ar, m_convex_hull);
+			cereal::save_optional(ar, get_convex_hull_shared_ptr());
 	}
 };
 

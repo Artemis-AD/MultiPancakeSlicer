@@ -2084,7 +2084,10 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
 
         const auto calculate_convex_hulls = [this]() {
             const std::vector<ModelVolume*> volumes = std::exchange(m_volumes_without_hull, {});
-            tbb::parallel_for(size_t(0), volumes.size(), [&volumes](size_t i) { volumes[i]->calculate_convex_hull(); });
+            if (volumes.size() == 1)
+                volumes.front()->defer_convex_hull();
+            else
+                tbb::parallel_for(size_t(0), volumes.size(), [&volumes](size_t i) { volumes[i]->calculate_convex_hull(); });
         };
         m_volumes_without_hull.clear();
         ScopeGuard hull_guard(calculate_convex_hulls);
