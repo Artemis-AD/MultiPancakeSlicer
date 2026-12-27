@@ -14,6 +14,7 @@ import { confirmDialog } from './Ask';
 import { Dropdown } from './Dropdown';
 import { Modal, ModalBody, ModalFooter, ModalTitle } from './Modal';
 import { download, exportFilename, outputKind } from '../actions';
+import { activePreviewFile } from '../preview/jump';
 import { printerSend, usePrinterSend } from '../flow/transfer';
 import { filamentColor } from '../plater/filamentColor';
 import { effectiveConfig, getState, toast, useStore } from '../state/store';
@@ -85,13 +86,16 @@ export default function SendDialog({ close: dismiss }: { close: () => void }) {
 function SendView({ close, printer, head, edit }: { close: () => void; printer: string; head: ReactNode; edit(): void }) {
   const connection = useStore((s) => connectionOf(s.printerConnections, printer))!;
   const status = useStore((s) => s.printerConnections.status[printer]);
-  const jobId = useStore((s) => s.job.id);
-  const jobReady = useStore((s) => s.job.state === 'done' && !s.job.stale);
+  const [preview] = useState(() => activePreviewFile(getState()));
+  const sourceChanged = useStore((s) => activePreviewFile(s) !== preview);
+  const jobId = useStore((s) => preview?.id ?? s.job.id);
+  const importedName = preview?.file.name.replace(/\.(gco|g)$/i, '.gcode').replace(/(?<!\.gcode)\.3mf$/i, '.gcode.3mf');
+  const jobReady = useStore((s) => preview?.ready ?? (s.job.state === 'done' && !s.job.stale));
   const plateIndex = useStore((s) => s.plateIndex);
-  const output = useStore(outputKind);
-  const kind = connection.kind, bambu = kind === 'bambu-lan';
-  const fits = connectionOutput(kind) === output;
-  const farm = useStore((s) => fits && kind !== 'bambu-connect' && s.printer === printer && canSendCopies(s));
+  const output = useStore((s) => importedName ? /\.3mf$/i.test(importedName) ? 'gcode.3mf' : 'gcode' : outputKind(s));
+  const kind = connection.kind, bambu = !preview && kind === 'bambu-lan';
+  const fits = preview ? kind === 'bambu-lan' || kind !== 'bambu-connect' && output === 'gcode' : connectionOutput(kind) === output;
+  const farm = useStore((s) => !preview && fits && kind !== 'bambu-connect' && s.printer === printer && canSendCopies(s));
   const sequenceKey = useStore((s) => farm && s.printer === printer ? JSON.stringify(sendSequence(s)) : '[]');
   const sequence = useMemo(() => JSON.parse(sequenceKey) as ReturnType<typeof sendSequence>, [sequenceKey]);
   const [allPlates, setAllPlates] = useState(false);
@@ -106,8 +110,8 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
   const record = useStore((s) => setupOf(s, printer));
   const model = useStore((s) => printerModel(s, printer)) || connection.model || '';
   const capabilities = printerCapabilities(model);
-  const elegoo = kind === 'elegoolink';
-  const flashforge = kind === 'flashforge' && !!connection.serial && connection.has_secret;
+  const elegoo = !preview && kind === 'elegoolink';
+  const flashforge = !preview && kind === 'flashforge' && !!connection.serial && connection.has_secret;
   const ad5x = flashforge && /ad5x|adventurer\s*5x/i.test(`${model} ${connection.model ?? ''}`);
   const [useIFS, setUseIFS] = useState(true);
   const [ifsSlots, setIFSSlots] = useState<Record<number, number>>({});
@@ -177,7 +181,12 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
   const warnings = bambu && record ? [...preprintWarnings(record, machineConfig, status, filaments, shown, trays ?? []), ...materials.filter((row) => !row.blocked).map((row) => row.message), ...materialNotes] : [];
   const materialBlocks = materials.filter((row) => row.blocked);
   const send = async (start: boolean) => {
-    if (!jobId || farmBlocked) return;
+    if (!jobId || farmBlocked || sourceChanged) return;
+    if (preview) {
+      if (!preview.ready || !importedName || !fits || activePreviewFile(getState()) !== preview || start && kind === 'bambu-lan') return;
+      await printerSend.submitFile(printer, preview.id, preview.file, importedName, start);
+      return;
+    }
     const chain = wantsChain ? { jobs: allPlates ? sequence.map((p) => p.job) : [jobId], repeats: count, tested_unload: true } : undefined;
     if (chain && !await confirmDialog('Confirm Auto unload', `Continue with ${plateCount * count} prints only after testing Auto unload on ${connection.name}. The printer’s time and material estimates cover one plate.`, ['Auto unload tested', 'Cancel'])) return;
     if (start && warnings.length && !await confirmDialog('Check printer setup', warnings.join('\n'), ['Print anyway', 'Cancel'])) return;
@@ -186,7 +195,7 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
     const options = flashforge ? { bed_leveling: leveling, ...(ad5x ? { flashforge_ifs: useIFS, ifs_slots: useIFS ? ifsSlots : {} } : {}) } : elegoo ? { bed_leveling: leveling, timelapse } : !bambu ? {} : { bed_leveling: leveling, flow_cali: flowCali, vibration_cali: vibration, timelapse: capabilities.timelapse && timelapse,
       ...(start && mismatched.length ? { override: mismatched.map((row) => row.slot) } : {}) };
     const current = getState();
-    if (current.job.id !== jobId || current.job.stale || chain && (current.printer !== printer || !canSendCopies(current) ||
+    if (activePreviewFile(current) || current.job.id !== jobId || current.job.stale || chain && (current.printer !== printer || !canSendCopies(current) ||
       allPlates && JSON.stringify(sendSequence(current)) !== sequenceKey)) {
       toast('senddialog_failed', { detail: 'The slices changed. Check the current plates and try again.' });
       return;
@@ -201,11 +210,13 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
     catch (e) { toast('senddialog_failed', { detail: errorText(e) }); } finally { setWorking(''); }
   };
 
-  const mine = transfer && transfer.printer === printer && transfer.job === jobId ? transfer : null;
+  const mine = transfer && transfer.printer === printer && sendState.context.jobId === jobId ? transfer : null;
   const shownTransfer = useStore((s) => (mine && s.printerConnections.transfers.find((t) => t.id === mine.id)) || mine);
   const outcome = shownTransfer ? sendOutcome(shownTransfer) : busy ? { tone: 'progress' as const, title: `Sending to ${connection.name}`, detail: 'Connecting to the printer…' } : null;
   const running = status?.online && (status.state === 'printing' || status.state === 'paused' || status.state === 'busy');
-  const blocked = !jobId || !jobReady ? 'Slice your plate first before sending it to the printer.' : !fits ? `${KIND_LABEL[kind]} takes .${connectionOutput(kind)} files; this printer profile exports .${output}.` : '';
+  const blocked = sourceChanged ? 'The preview changed. Reopen Send to use the current file.'
+    : preview && !fits ? `${KIND_LABEL[kind]} cannot receive this file directly.`
+    : !jobId || !jobReady ? 'Slice your plate first before sending it to the printer.' : !fits ? `${KIND_LABEL[kind]} takes .${connectionOutput(kind)} files; this printer profile exports .${output}.` : '';
   const nozzleMap = sliced?.mapping?.filament_map;
   const unmappedNozzle = nozzleMap && [...usedSlots].filter((n) => !(nozzleMap[n - 1] > 0));
   const nozzleNote = !bambu || !multiNozzle || !jobReady ? null : !sliced ? { error: false, text: 'Checking nozzle settings from slice…' }
@@ -214,8 +225,8 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
     : unmappedNozzle?.length ? { error: true, text: `Filament ${unmappedNozzle.join(', ')} ${unmappedNozzle.length > 1 ? "aren't" : "isn't"} assigned to a nozzle in this slice. Slice again.` } : null;
   const needsNozzleMap = !!nozzleNote;
   const needsMap = needsNozzleMap || bambu && (!plan || unmapped.length > 0);
-  const filename = shownTransfer?.filename ?? exportFilename();
-  const file = <p className="send-file" title={filename}><span>{filename}</span><span>{shownTransfer?.prints ? `${shownTransfer.prints} prints` : allPlates && sequence.length ? `Plates ${sequence.map((p) => p.index).join(', ')}` : `Plate ${plateIndex}`}</span></p>;
+  const filename = shownTransfer?.filename ?? importedName ?? exportFilename();
+  const file = <p className="send-file" title={filename}><span>{filename}</span><span>{preview ? 'Opened file' : shownTransfer?.prints ? `${shownTransfer.prints} prints` : allPlates && sequence.length ? `Plates ${sequence.map((p) => p.index).join(', ')}` : `Plate ${plateIndex}`}</span></p>;
 
   if (outcome && (busy || sendState.value === 'sent' || mine?.state === 'failed' || mine?.state === 'cancelled')) {
     const t = shownTransfer, settled = !busy, failedSend = outcome.tone === 'error';
@@ -257,6 +268,7 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
       {head}
       {file}
       {nozzleNote && <div className={nozzleNote.error ? 'warning-text' : 'send-meta'} role={nozzleNote.error ? 'alert' : 'status'}>{nozzleNote.text}</div>}
+      {preview && fits && <p className="send-note">{kind === 'bambu-lan' ? 'Imported files can only be uploaded to this printer.' : 'Check that this G-code was sliced for the selected printer, nozzle and material.'}</p>}
       {blocked && <div className="warning-text">{blocked}</div>}
       {farm && <section className="send-section" aria-label="Auto unload">
         {sequence.length > 0 && <label className="modal-check"><Check checked={allPlates} disabled={busy} onCheckedChange={(checked) => {
@@ -312,12 +324,12 @@ function SendView({ close, printer, head, edit }: { close: () => void; printer: 
       {error && <div role="alert" className="warning-text">{sentence(error)}</div>}
     </ModalBody>
     <ModalFooter>
-      {sendState.value === 'failed' && <button type="button" className="btn" onClick={() => void printerSend.retry()}>Reconnect</button>}
+      {!preview && sendState.value === 'failed' && <button type="button" className="btn" onClick={() => void printerSend.retry()}>Reconnect</button>}
       {kind === 'bambu-connect' ? (window.orcaDesktop?.bambuConnect
         ? <button type="button" className="btn-primary" disabled={!!blocked || !!working} onClick={() => void handOff()}>Open in Bambu Connect</button>
         : <button type="button" className="btn-primary" disabled={!!blocked} onClick={() => void download()}>Download .gcode.3mf</button>) : <>
         <button type="button" className="btn" disabled={busy || !!blocked || farmBlocked} onClick={() => void send(false)}>Upload only</button>
-        <button type="button" className="btn-primary" disabled={busy || !!blocked || farmBlocked || needsMap || running || !!materialBlocks.length} onClick={() => void send(true)}>Print</button>
+        <button type="button" className="btn-primary" disabled={busy || !!blocked || farmBlocked || (preview && kind === 'bambu-lan') || needsMap || running || !!materialBlocks.length} onClick={() => void send(true)}>Print</button>
       </>}
     </ModalFooter>
   </>;
