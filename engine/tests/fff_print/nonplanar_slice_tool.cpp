@@ -44,6 +44,7 @@
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCode/MoveArchive.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
+#include "libslic3r/GCode/Thumbnails.hpp"
 #include "libslic3r/GCode/ToolKinematics.hpp"
 #include "libslic3r/GCode/WipeTower.hpp"
 #include "libslic3r/GCode/WipeTowerEstimate.hpp"
@@ -134,6 +135,7 @@
 #include <tbb/parallel_for.h>
 #include <tbb/parallel_pipeline.h>
 #include <tbb/scalable_allocator.h>
+#include <tbb/task_group.h>
 #ifdef _WIN32
 #include <boost/nowide/convert.hpp>
 #include <io.h>
@@ -4162,6 +4164,13 @@ int main(int argc, char **argv)
             write_plan_tops(args, model, config, print);
             return 0;
         }
+        if (!thread_limit && print.objects().size() == 1 && print.objects().front()->instances().size() == 1) {
+            const PrintObject &object = *print.objects().front();
+            const double layers = unscale_(object.size().z()) / object.config().layer_height.value;
+            const size_t threads = 8 + object.model_object()->facets_count() / 1024 + size_t(layers / 64);
+            if (threads < tbb::global_control::active_value(tbb::global_control::max_allowed_parallelism))
+                thread_limit.emplace(tbb::global_control::max_allowed_parallelism, threads);
+        }
         const auto   t_process = std::chrono::steady_clock::now();
         const double c_process = process_cpu_seconds();
         progress("load", 100);
@@ -4171,6 +4180,24 @@ int main(int argc, char **argv)
             const int percent = std::clamp(status.percent, 0, 100);
             if (percent > last_percent) { last_percent = percent; progress("slice", percent); }
         });
+        std::optional<indexed_triangle_set> mesh;
+        const auto render = [&](const Vec2d &size) {
+            if (!mesh)
+                mesh = plate_mesh(model);
+            return render_thumbnail(*mesh, unsigned(size.x()), unsigned(size.y()), false,
+                                    config.option<ConfigOptionStrings>("filament_colour")->get_at(0));
+        };
+        ThumbnailsList thumbnails;
+        tbb::task_group thumbnail_tasks;
+        if (!args.low_memory && (!print.is_BBL_printer() || print.config().gcode_skip_config_block)) {
+            auto [definitions, errors] = GCodeThumbnails::make_and_check_thumbnail_list(print.full_print_config());
+            if (errors == ThumbnailErrors() && !definitions.empty() && definitions.size() <= 4)
+                thumbnail_tasks.run([&render, &mesh, &thumbnails, sizes = std::move(definitions)] {
+                    for (const auto &definition : sizes)
+                        thumbnails.push_back(render(definition.second));
+                    mesh.reset();
+                });
+        }
         try {
             print.process();
         } catch (const SlicingErrors &errors) {
@@ -4178,6 +4205,7 @@ int main(int argc, char **argv)
             throw SlicingError(print.slicing_errors_message(errors), first.code().empty() ? std::string("slicing_failed") : first.code(),
                                first.object(), first.params());
         }
+        thumbnail_tasks.wait();
         if (args.progress) print.set_status_callback([&](const PrintBase::SlicingStatus &status) {
             std::lock_guard<std::mutex> lock(progress_mutex);
             const int percent = std::min(99, (status.percent - 80) * 5);
@@ -4188,17 +4216,19 @@ int main(int argc, char **argv)
         const auto   t_export = std::chrono::steady_clock::now();
         const double c_export = process_cpu_seconds();
         GCodeProcessorResult result;
-        std::optional<indexed_triangle_set> mesh;
+        size_t thumbnail_index = 0;
         std::vector<std::array<double, 7>> planned;
         if (!args.planned_out.empty())
             GCodeWriter::planned_moves = &planned;
-        print.export_gcode(args.output, &result, [&args, &model, &mesh, &config](const ThumbnailsParams &params) {
+        print.export_gcode(args.output, &result, [&](const ThumbnailsParams &params) {
             ThumbnailsList list;
-            if (!mesh && !params.sizes.empty())
-                mesh = plate_mesh(model);
-            for (const Vec2d &size : params.sizes)
-                list.push_back(render_thumbnail(*mesh, unsigned(size.x()), unsigned(size.y()), false,
-                    config.option<ConfigOptionStrings>("filament_colour")->get_at(0)));
+            for (const Vec2d &size : params.sizes) {
+                if (thumbnail_index < thumbnails.size() && thumbnails[thumbnail_index].width == unsigned(size.x()) &&
+                    thumbnails[thumbnail_index].height == unsigned(size.y()))
+                    list.push_back(std::move(thumbnails[thumbnail_index++]));
+                else
+                    list.push_back(render(size));
+            }
             if (args.low_memory)
                 mesh.reset();
             return list;
