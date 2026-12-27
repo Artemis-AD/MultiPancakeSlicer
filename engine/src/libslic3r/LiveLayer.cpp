@@ -243,7 +243,7 @@ void Print::prepare_rerun()
     std::scoped_lock<std::mutex> lock(this->state_mutex());
     for (PrintObject *object : m_objects) {
         const auto half_done = [object](PrintObjectStep step) { return object->is_step_started_unguarded(step); };
-        if (half_done(posSimplifyPath))
+        if (half_done(posSimplifyPath) || (object->need_z_contouring() && !object->is_step_done_unguarded(posContouring)))
             object->invalidate_step(posPerimeters);
         if (half_done(posIroning) || half_done(posSimplifyInfill))
             object->invalidate_step(posInfill);
@@ -298,6 +298,8 @@ std::string live_draft(Print &print, double z, const std::set<std::string> &chan
         return {};
     for (size_t i = 0; i < print.objects().size(); ++i) {
         PrintObject &object = *print.get_object(i);
+        if (object.is_step_done(posInfill))
+            continue;
         if (const Layer *layer = layer_at(object, z)) {
             const auto   layers = object.layers();
             const size_t index  = size_t(std::find(layers.begin(), layers.end(), layer) - layers.begin());
@@ -320,47 +322,53 @@ std::string live_layer(const Print &print, double z) { return layer_frame(print,
 bool live_setting(const std::string &key)
 {
     static const std::set<std::string> settings = {
-        "bottom_shell_layers",
-        "bottom_surface_pattern",
-        "brim_type",
-        "brim_width",
-        "detect_thin_wall",
-        "enable_support",
-        "infill_direction",
-        "infill_wall_overlap",
-        "initial_layer_print_height",
-        "inner_wall_line_width",
-        "inner_wall_speed",
-        "internal_solid_infill_pattern",
-        "ironing_flow",
-        "ironing_type",
-        "layer_height",
-        "only_one_wall_top",
-        "outer_wall_line_width",
-        "outer_wall_speed",
-        "seam_gap",
-        "seam_position",
-        "seam_slope_type",
-        "skirt_distance",
-        "skirt_loops",
-        "sparse_infill_density",
-        "sparse_infill_line_width",
-        "sparse_infill_pattern",
-        "sparse_infill_speed",
-        "support_base_pattern_spacing",
-        "support_interface_top_layers",
-        "support_on_build_plate_only",
-        "support_style",
-        "support_threshold_angle",
-        "support_top_z_distance",
-        "support_type",
-        "top_shell_layers",
-        "top_surface_pattern",
-        "top_surface_speed",
-        "travel_speed",
-        "wall_generator",
-        "wall_loops",
-        "wall_sequence",
+        "accel_to_decel_factor", "activate_air_filtration", "adaptive_layer_height_error", "alternate_extra_wall", "auxiliary_fan", "bottom_shell_layers",
+        "bottom_solid_infill_flow_ratio", "bottom_surface_density", "bottom_surface_pattern", "brick_walls", "bridge_acceleration", "bridge_angle",
+        "bridge_density", "bridge_flow", "bridge_line_width", "bridge_no_support", "bridge_speed", "brim_flow_ratio", "brim_object_gap", "build_plate_tilt_x",
+        "build_plate_tilt_y", "close_fan_the_first_x_layers", "combine_brims", "counterbore_hole_bridging", "curr_bed_type", "default_acceleration",
+        "default_jerk", "deretraction_speed", "detect_narrow_internal_solid_infill", "detect_overhang_wall", "detect_thin_wall", "disable_m73",
+        "dont_filter_internal_bridges", "elefant_foot_compensation", "elefant_foot_layers_density", "enable_arc_fitting", "enable_extra_bridge_layer",
+        "enable_overhang_bridge_fan", "enable_overhang_speed", "enable_pressure_advance", "enable_support", "enable_wrapping_detection", "exclude_object",
+        "extruder_printable_height", "fan_kickstart", "fan_max_speed", "farthest_point_timelapse", "filament_cost", "filament_density", "filament_diameter",
+        "filament_max_volumetric_speed", "filament_retract_lift_enforce", "filament_z_hop_types", "filter_out_gap_fill", "first_layer_holes_last",
+        "gap_fill_target", "gap_infill_speed", "gcode_flavor", "gcode_label_objects", "gentle_slow_layers", "grip_ribs", "gyroid_optimized",
+        "hole_to_polyhole", "independent_support_layer_height", "infill_anchor", "infill_direction", "infill_wall_overlap", "initial_layer_acceleration",
+        "initial_layer_infill_speed", "initial_layer_jerk", "initial_layer_line_width", "initial_layer_min_bead_width", "initial_layer_print_height",
+        "initial_layer_speed", "initial_layer_travel_acceleration", "initial_layer_travel_speed", "inner_wall_acceleration", "inner_wall_jerk",
+        "inner_wall_line_width", "internal_bridge_angle", "internal_bridge_density", "internal_bridge_fan_speed", "internal_bridge_flow",
+        "internal_bridge_speed", "internal_solid_infill_acceleration", "internal_solid_infill_line_width", "internal_solid_infill_pattern",
+        "internal_solid_infill_speed", "ironing_angle", "ironing_angle_fixed", "ironing_fan_speed", "ironing_flow", "ironing_inset", "ironing_pattern",
+        "ironing_spacing", "ironing_speed", "ironing_type", "is_infill_first", "join_hole_walls", "layer_height", "line_width", "lines_follow_bands",
+        "loop_pile", "machine_max_acceleration_e", "machine_max_acceleration_retracting", "machine_max_acceleration_z", "machine_max_jerk_e",
+        "machine_max_jerk_z", "machine_max_speed_e", "machine_max_speed_z", "make_overhang_printable", "max_layer_height", "max_layer_time_change",
+        "max_overhang_speed_recovery", "max_volumetric_extrusion_rate_slope", "min_bead_width", "minimum_sparse_infill_area", "nozzle_diameter",
+        "nozzle_temperature", "nozzle_temperature_initial_layer", "only_one_wall_first_layer", "only_one_wall_top", "outer_wall_acceleration",
+        "outer_wall_jerk", "outer_wall_line_width", "overhang_1_4_speed", "overhang_2_4_speed", "overhang_4_4_speed", "overhang_layer_contact",
+        "overhang_reverse", "precise_outer_wall", "prime_on_landing", "print_flow_ratio", "print_order", "print_sequence", "raft_first_layer_density",
+        "raft_first_layer_expansion", "raft_layers", "reduce_crossing_wall", "reduce_infill_retraction", "reinforce_feet", "reinforce_holes", "resolution",
+        "retract_after_wipe", "retract_before_wipe", "retract_lift_above", "retract_lift_below", "retract_lift_enforce", "retract_when_changing_layer",
+        "retraction_length", "retraction_minimum_travel", "retraction_speed", "role_based_wipe_speed", "round_coarse_curves", "seal_floor_edges", "seam_gap",
+        "seam_position", "seam_slope_type", "short_strings", "skirt_loops", "skirt_start_angle", "slice_closing_radius", "slicing_mode",
+        "slowdown_for_curled_perimeters", "small_area_infill_flow_compensation", "small_perimeter_threshold", "small_support_perimeter_threshold",
+        "solid_infill_direction", "sparse_infill_acceleration", "sparse_infill_density", "sparse_infill_line_width", "sparse_infill_pattern",
+        "sparse_infill_smooth_factor", "staggered_inner_seams", "support_angle", "support_base_pattern", "support_base_pattern_spacing",
+        "support_bottom_interface_spacing", "support_bottom_z_distance", "support_critical_regions_only", "support_expansion",
+        "support_interface_bottom_layers", "support_interface_cross", "support_interface_filament", "support_interface_loop_pattern",
+        "support_interface_pattern", "support_interface_spacing", "support_interface_speed", "support_interface_top_layers", "support_ironing",
+        "support_line_width", "support_material_interface_fan_speed", "support_object_first_layer_gap", "support_object_xy_distance",
+        "support_on_build_plate_only", "support_remaining_areas_after_wave_overhangs", "support_remove_small_overhang", "support_speed", "support_strips",
+        "support_style", "support_threshold_angle", "support_threshold_overlap", "support_top_z_distance", "support_type", "thick_bridges",
+        "thick_internal_bridges", "time_cost", "timelapse_type", "top_bottom_infill_wall_overlap", "top_shell_layers", "top_shell_thickness",
+        "top_solid_infill_flow_ratio", "top_surface_acceleration", "top_surface_density", "top_surface_expansion", "top_surface_jerk",
+        "top_surface_line_width", "top_surface_pattern", "top_surface_speed", "top_texture", "tpms_adaptive", "travel_acceleration", "travel_slope",
+        "travel_speed", "travel_speed_z", "tree_support_angle_slow", "tree_support_branch_diameter_angle", "tree_support_branch_diameter_organic",
+        "tree_support_tip_diameter", "tree_support_top_rate", "tree_support_wall_count", "unsupported_wall_last", "use_firmware_retraction", "wall_direction",
+        "wall_generator", "wall_loops", "wall_maximum_deviation", "wall_maximum_resolution", "wall_sequence", "wall_transition_angle",
+        "wall_transition_length", "wave_overhang_floor_layers", "wave_overhang_floor_perimeter_speed", "wave_overhang_floor_use_hilbert",
+        "wave_overhang_flow_mm3_per_mm", "wave_overhang_line_spacing", "wave_overhang_max_iterations", "wave_overhang_outer_perimeters",
+        "wave_overhang_pattern", "wave_overhang_perimeter_overlap", "wave_overhang_perimeter_speed", "wave_overhang_print_speed", "wave_overhangs",
+        "wave_overhangs_instead_of_bridges", "wipe", "wipe_before_external_loop", "wipe_distance", "wipe_inward", "wipe_on_loops", "xy_contour_compensation",
+        "xy_hole_compensation", "z_hop", "z_hop_types", "z_offset", "z_rivets", "zaa_enabled"
     };
     return settings.count(key) != 0;
 }

@@ -1325,6 +1325,12 @@ void PrintObject::generate_support_material(bool with_belt_brim, const SupportNe
         ScopeGuard clear_neighbors([this] { m_support_neighbors = nullptr; });
         this->clear_support_layers();
         m_tree_support_preview_cache.reset();
+        if (this->has_support() && m_config.nonplanar_mode.value == NonplanarMode::Off && !m_auto_planar)
+            for (Layer *layer : m_layers) {
+                layer->sharp_tails.clear();
+                layer->sharp_tails_height.clear();
+                layer->cantilevers.clear();
+            }
         NonplanarSupportView nonplanar_support_view(m_layers);
         auto apply_auto_support = [this](bool critical_only, SupportMaterialStyle style) {
             if (!m_auto_support_applied) {
