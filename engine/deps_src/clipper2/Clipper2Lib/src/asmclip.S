@@ -391,10 +391,10 @@ endfn asmclip_destroy
 .globl asmclip_trim
 fn asmclip_trim
     mov eax, [rdi+H_PTSEND]
-    cmp eax, PTS+(2<<20)
+    cmp eax, PTS+(256<<10)
     ja 1f
     mov eax, [rdi+H_OPSEND]
-    cmp eax, OPS+(4<<20)
+    cmp eax, OPS+(512<<10)
     ja 1f
     ret
 1:
