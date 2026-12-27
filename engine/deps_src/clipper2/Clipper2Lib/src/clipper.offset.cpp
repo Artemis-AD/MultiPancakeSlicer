@@ -790,6 +790,12 @@ void ClipperOffset::ExecuteInternal(double delta)
 {
 	error_code_ = 0;
 	if (groups_.size() == 0) return;
+#ifndef USINGZ
+	if (groups_.size() == 1 && !deltaCallback64_ && groups_[0].end_type == EndType::Polygon &&
+		(groups_[0].join_type == JoinType::Miter || groups_[0].join_type == JoinType::Square) &&
+		FlatSweepOffset(groups_[0].paths_in, delta, groups_[0].join_type == JoinType::Square ? 1.0 : miter_limit_,
+			preserve_collinear_, reverse_solution_, solution, solution_tree)) return;
+#endif
 	solution->reserve(CalcSolutionCapacity());
 
 	if (std::abs(delta) < 0.5) // ie: offset is insignificant
