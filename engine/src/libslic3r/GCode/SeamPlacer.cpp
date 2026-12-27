@@ -169,6 +169,16 @@ Vec3f sample_power_cosine_hemisphere(const Vec2f &samples, float power) {
   return Vec3f(cos(term1) * term3, sin(term1) * term3, term2);
 }
 
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+struct SeamRay {
+  Vec3f direction;
+  int count;
+  int face[8], order[8];
+};
+
+extern "C" void pancake_seam_rays(const void *, const void *, const void *, const void *, SeamRay *, SeamRay *, const float *);
+#endif
+
 class FirstHitTree {
 public:
   FirstHitTree(const AABBTreeIndirect::Tree<3, float> &source, const indexed_triangle_set &its) : m_source(source), m_its(its) {
@@ -269,6 +279,33 @@ public:
     default: return trace<0, 1, 2, false>(view, dir);
     }
   }
+
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+  int occluded(const View &view, const Frame &frame, const std::vector<Vec3f> &directions) const {
+    static_assert(sizeof(Node) == 228 && offsetof(Node, child) == 192);
+    static_assert(sizeof(Leaf) == 420 && offsetof(Leaf, face) == 352 && offsetof(Leaf, count) == 416);
+    static_assert(sizeof(SeamRay) == 80 && offsetof(SeamRay, count) == 12);
+    if (view.groups.empty())
+      return 0;
+    SeamRay rays[SeamPlacer::sqr_rays_per_sample_point * SeamPlacer::sqr_rays_per_sample_point];
+    for (size_t i = 0; i < directions.size(); ++i)
+      rays[i].direction = frame.to_world(directions[i]);
+    pancake_seam_rays(m_nodes.data(), m_leaves.data(), view.groups.data(), view.groups.data() + view.groups.size(),
+                      rays, rays + directions.size(), view.origin.data());
+    int hits = 0;
+    for (const SeamRay &ray : rays) {
+      Best best;
+      if (ray.count < 0)
+        best.face = first_hit(view, ray.direction);
+      else
+        for (int i = 0; i < ray.count; ++i)
+          confirm(ray.face[i], ray.order[i], view.origin, ray.direction, best);
+      if (best.face >= 0 && its_face_normal(m_its, best.face).dot(ray.direction) <= 0)
+        ++hits;
+    }
+    return hits;
+  }
+#endif
 
 private:
   struct Leaf {
@@ -548,6 +585,14 @@ public:
     if (!model_contains_negative_parts)
       m_first_hit_tree.look_from(center + normal * 0.01f, normal, scratch.view);
 
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+    if (!model_contains_negative_parts && AABBTreeLines::PackedOutline::enabled()) {
+      const int hits = m_first_hit_tree.occluded(scratch.view, f, m_directions);
+      for (int i = 0; i < hits; ++i)
+        result -= decrease_step;
+      return result;
+    }
+#endif
     for (const Vec3f &dir : m_directions) {
       Vec3f final_ray_dir = (f.to_world(dir));
       if (!model_contains_negative_parts) {

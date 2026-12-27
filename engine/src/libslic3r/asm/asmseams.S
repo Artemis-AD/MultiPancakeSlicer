@@ -317,4 +317,326 @@ function pancake_seam_within
     jmp .Lgap_done
 .size pancake_seam_within,.-pancake_seam_within
 
+.section .rodata
+.p2align 6
+.Lcells:
+    .long -0x9e3779ba,-0x9e3779b9,-0x9e3779b8,-1,0,1,0x9e3779b8,0x9e3779b9,0x9e3779ba
+    .zero 28
+.Lstep_x:
+    .long -1,-1,-1,0,0,0,1,1,1
+.Lstep_y:
+    .long -1,0,1,-1,0,1,-1,0,1
+.Lreach:
+    .float 0.6
+.text
+function pancake_seam_touch
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rsp-68],ecx
+    mov r9,[r8]
+    mov r10,[r8+8]
+    mov r11,[r8+16]
+    mov r12,[r8+24]
+    vpbroadcastd zmm6,dword ptr [r8+32]
+    vbroadcastss xmm5,[rip+.Lreach]
+    vmulss xmm4,xmm5,xmm5
+    vmovdqa32 zmm7,[rip+.Lcells]
+    vpxord zmm8,zmm8,zmm8
+    mov eax,511
+    kmovw k3,eax
+    lea r13,[rip+.Lstep_x]
+    lea r14,[rip+.Lstep_y]
+.p2align 5
+.Lpoint:
+    vmovq xmm0,[rdi]
+    vdivps xmm1,xmm0,xmm5
+    vroundps xmm1,xmm1,9
+    vcvttps2dq xmm1,xmm1
+    vmovd ebx,xmm1
+    vpextrd ebp,xmm1,1
+    imul eax,ebx,0x9e3779b9
+    add eax,ebp
+    vpbroadcastd zmm2,eax
+    vpaddd zmm2,zmm2,zmm7
+    vpandd zmm2,zmm2,zmm6
+    kmovw k1,k3
+    vpgatherdd zmm3{k1},[r11+zmm2*4]
+    vpcmpd k2{k3},zmm3,zmm8,5
+    kmovw r8d,k2
+    test r8d,r8d
+    jz .Lnext_point
+    vmovdqu32 [rsp-64],zmm3
+    vmovaps xmm3,xmm4
+.Lcell:
+    bsf r15d,r8d
+    mov eax,[rsp+r15*4-64]
+.Lmatch:
+    lea rax,[rax+rax*2]
+    lea rax,[r10+rax*8]
+    mov ecx,[rax]
+    sub ecx,ebx
+    cmp ecx,[r13+r15*4]
+    jne .Lnext_entry
+    mov ecx,[rax+4]
+    sub ecx,ebp
+    cmp ecx,[r14+r15*4]
+    jne .Lnext_entry
+    mov ecx,[rsp+r15*4-64]
+    vmovq xmm1,[r9+rcx*8]
+    vsubps xmm1,xmm1,xmm0
+    vmulps xmm1,xmm1,xmm1
+    vmovshdup xmm2,xmm1
+    vaddss xmm1,xmm1,xmm2
+    vucomiss xmm1,xmm4
+    jae .Lnext_entry
+    vucomiss xmm1,xmm3
+    jae .Lreverse
+    vmovaps xmm3,xmm1
+    mov ecx,[rax+8]
+    mov [rdx],ecx
+.Lreverse:
+    mov ecx,4
+    sub ecx,r15d
+    vucomiss xmm1,[rax+16]
+    ja .Lnext_entry
+    jb .Lset
+    cmp ecx,[rax+20]
+    jg .Lnext_entry
+.Lset:
+    mov [rax+20],ecx
+    vmovss [rax+16],xmm1
+    mov ecx,[rsp+r15*4-64]
+    mov r15d,[rsp-68]
+    mov [r12+rcx*4],r15d
+    bsf r15d,r8d
+.Lnext_entry:
+    mov eax,[rax+12]
+    test eax,eax
+    js .Lnext_cell
+    mov [rsp+r15*4-64],eax
+    jmp .Lmatch
+.Lnext_cell:
+    lea eax,[r8-1]
+    and r8d,eax
+    jnz .Lcell
+.Lnext_point:
+    add rdi,8
+    add rdx,4
+    cmp rdi,rsi
+    jb .Lpoint
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    vzeroupper
+    ret
+.size pancake_seam_touch,.-pancake_seam_touch
+
+.section .rodata
+.p2align 2
+.Labs:
+    .long 0x7fffffff
+.Lone_f:
+    .float 1.0
+.Ltiny:
+    .float 1e-20
+.Lray_slack:
+    .float 1.000001
+.Lrelative:
+    .float 0.0001
+.Lleast:
+    .float 0.00001
+.Lbary:
+    .float 0.99999
+
+.text
+.macro ray_axis axis, dir, scalar, inv
+    vbroadcastss \dir,[r8+\axis*4]
+    vpandd ymm10,\dir,[rip+.Labs]{1to8}
+    vucomiss xmm10,[rip+.Ltiny]
+    jb .Lscalar_ray
+    vdivss xmm10,xmm11,\scalar
+    vbroadcastss \inv,xmm10
+.endm
+
+.macro slabs axis, origin, inv
+    vmovups ymm10,[rax+\axis*32]
+    vmovups ymm11,[rax+\axis*32+96]
+    vsubps ymm10,ymm10,\origin
+    vsubps ymm11,ymm11,\origin
+    vmulps ymm10,ymm10,\inv
+    vmulps ymm11,ymm11,\inv
+.if \axis == 0
+    vminps ymm12,ymm10,ymm11
+    vmaxps ymm13,ymm10,ymm11
+.else
+    vminps ymm14,ymm10,ymm11
+    vmaxps ymm15,ymm10,ymm11
+    vmaxps ymm12,ymm12,ymm14
+    vminps ymm13,ymm13,ymm15
+.endif
+.endm
+
+.macro cross result, a, b, c, d
+    vmulps \result,\a,\b
+    vmulps ymm29,\c,\d
+    vsubps \result,\result,ymm29
+.endm
+
+.macro dot result, x, y, z, a, b, c
+    vmulps \result,\x,\a
+    vmulps ymm29,\y,\b
+    vmulps ymm30,\z,\c
+    vaddps \result,\result,ymm29
+    vaddps \result,\result,ymm30
+.endm
+
+function pancake_seam_rays
+    mov rax,[rsp+8]
+    push r12
+    push r13
+    sub rsp,2048
+    vbroadcastss ymm0,[rax]
+    vbroadcastss ymm1,[rax+4]
+    vbroadcastss ymm2,[rax+8]
+    vxorps xmm9,xmm9,xmm9
+.Lray:
+    vmovss xmm11,[rip+.Lone_f]
+    ray_axis 0,ymm3,xmm3,ymm6
+    ray_axis 1,ymm4,xmm4,ymm7
+    ray_axis 2,ymm5,xmm5,ymm8
+    mov r10,rdx
+    xor r11d,r11d
+    mov dword ptr [r8+12],0
+.Lgroup:
+    cmp r10,rcx
+    je .Lend_ray
+    mov rax,r10
+    add r10,228
+.p2align 5
+.Lray_node:
+    slabs 0,ymm0,ymm6
+    slabs 1,ymm1,ymm7
+    slabs 2,ymm2,ymm8
+    vcmpltps k1,ymm9,ymm13
+    vmulps ymm13,ymm13,[rip+.Lray_slack]{1to8}
+    vcmpleps k2{k1},ymm12,ymm13
+    kmovw r12d,k2
+    mov r13d,[rax+224]
+    bzhi r12d,r12d,r13d
+    test r12d,r12d
+    jz .Lray_pop
+    kmovw k2,r12d
+    cmp r11d,504
+    ja .Lscalar_ray
+    vmovdqu32 ymm10,[rax+192]
+    vpcompressd [rsp+r11*4]{k2},ymm10
+    popcnt r12d,r12d
+    add r11d,r12d
+.Lray_pop:
+    test r11d,r11d
+    jz .Lgroup
+    dec r11d
+    mov eax,[rsp+r11*4]
+    test eax,eax
+    js .Ltriangle
+    imul rax,rax,228
+    add rax,rdi
+    jmp .Lray_node
+.Ltriangle:
+    not eax
+    imul rax,rax,420
+    add rax,rsi
+    vmovups ymm10,[rax+96]
+    vmovups ymm11,[rax+128]
+    vmovups ymm12,[rax+160]
+    vmovups ymm13,[rax+192]
+    vmovups ymm14,[rax+224]
+    vmovups ymm15,[rax+256]
+    vsubps ymm16,ymm0,[rax]
+    vsubps ymm17,ymm1,[rax+32]
+    vsubps ymm18,ymm2,[rax+64]
+    cross ymm19,ymm4,ymm15,ymm5,ymm14
+    cross ymm20,ymm5,ymm13,ymm3,ymm15
+    cross ymm21,ymm3,ymm14,ymm4,ymm13
+    cross ymm22,ymm17,ymm12,ymm18,ymm11
+    cross ymm23,ymm18,ymm10,ymm16,ymm12
+    cross ymm24,ymm16,ymm11,ymm17,ymm10
+    dot ymm25,ymm10,ymm11,ymm12,ymm19,ymm20,ymm21
+    dot ymm26,ymm16,ymm17,ymm18,ymm19,ymm20,ymm21
+    dot ymm27,ymm3,ymm4,ymm5,ymm22,ymm23,ymm24
+    dot ymm28,ymm13,ymm14,ymm15,ymm22,ymm23,ymm24
+    vpbroadcastd ymm10,dword ptr [rip+.Labs]
+    vpandd ymm16,ymm16,ymm10
+    vpandd ymm17,ymm17,ymm10
+    vpandd ymm18,ymm18,ymm10
+    vaddps ymm16,ymm16,ymm17
+    vaddps ymm16,ymm16,ymm18
+    vmovups ymm11,[rax+288]
+    vmovups ymm12,[rax+320]
+    vbroadcastss ymm13,[rip+.Lrelative]
+    vbroadcastss ymm14,[rip+.Lleast]
+    vmulps ymm15,ymm16,ymm11
+    vaddps ymm15,ymm15,ymm12
+    vmulps ymm15,ymm15,ymm13
+    vaddps ymm15,ymm15,ymm14
+    vaddps ymm16,ymm16,ymm11
+    vmulps ymm16,ymm16,ymm13
+    vmulps ymm16,ymm16,ymm12
+    vaddps ymm16,ymm16,ymm14
+    vsubps ymm17,ymm25,ymm26
+    vsubps ymm17,ymm17,ymm27
+    vmulps ymm18,ymm28,ymm25
+    vpandd ymm25,ymm25,ymm10
+    vpandd ymm26,ymm26,ymm10
+    vpandd ymm27,ymm27,ymm10
+    vpandd ymm17,ymm17,ymm10
+    vpandd ymm28,ymm28,ymm10
+    vaddps ymm25,ymm25,ymm15
+    vaddps ymm26,ymm26,ymm27
+    vaddps ymm26,ymm26,ymm17
+    vmulps ymm26,ymm26,[rip+.Lbary]{1to8}
+    vsubps ymm26,ymm26,ymm15
+    vsubps ymm26,ymm26,ymm15
+    vcmpltps k1,ymm16,ymm28
+    vcmpltps k2{k1},ymm18,ymm9
+    vcmpltps k3,ymm25,ymm26
+    korw k3,k2,k3
+    knotw k3,k3
+    kmovw r12d,k3
+    mov r13d,[rax+416]
+    bzhi r12d,r12d,r13d
+    test r12d,r12d
+    jz .Lray_pop
+    kmovw k1,r12d
+    popcnt r12d,r12d
+    add r12d,[r8+12]
+    cmp r12d,8
+    ja .Lscalar_ray
+    vmovdqu32 ymm10,[rax+352]
+    vmovdqu32 ymm11,[rax+384]
+    mov eax,[r8+12]
+    vpcompressd [r8+rax*4+16]{k1},ymm10
+    vpcompressd [r8+rax*4+48]{k1},ymm11
+    mov [r8+12],r12d
+    jmp .Lray_pop
+.Lscalar_ray:
+    mov dword ptr [r8+12],-1
+.Lend_ray:
+    add r8,80
+    cmp r8,r9
+    jb .Lray
+    add rsp,2048
+    pop r13
+    pop r12
+    vzeroupper
+    ret
+.size pancake_seam_rays,.-pancake_seam_rays
+
 .section .note.GNU-stack,"",@progbits

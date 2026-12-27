@@ -2,6 +2,9 @@
 #define slic3r_WallContinuity_hpp_
 
 #include "../Point.hpp"
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+#include "../PackedOutline.hpp"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -10,6 +13,18 @@
 #include <vector>
 
 namespace Slic3r {
+
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+struct WallGrid {
+    const Vec2f *points;
+    void *entries;
+    const int32_t *heads;
+    int32_t *below;
+    uint32_t mask;
+};
+
+extern "C" void pancake_seam_touch(const Vec2f *, const Vec2f *, int32_t *, int32_t, const WallGrid *);
+#endif
 
 struct LayerWalls
 {
@@ -105,6 +120,18 @@ private:
             head = int32_t(p);
         }
 
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+        static_assert(sizeof(Vec2f) == 8 && sizeof(Entry) == 24 && offsetof(Entry, nearest) == 16 && offsetof(WallGrid, mask) == 32);
+        if (AABBTreeLines::PackedOutline::enabled() && size <= size_t(INT32_MAX)) {
+            const WallGrid grid{upper.points.data(), entries.data(), heads.data(), upper.below.data(), uint32_t(size - 1)};
+            for (size_t wall = 0; wall < starts.size(); ++wall) {
+                const size_t begin = starts[wall], end = wall + 1 < starts.size() ? starts[wall + 1] : points.size();
+                if (begin < end)
+                    pancake_seam_touch(points.data() + begin, points.data() + end, above.data() + begin, int32_t(wall), &grid);
+            }
+            return;
+        }
+#endif
         for (size_t p = 0, wall = 0; p < points.size(); ++p) {
             while (wall + 1 < starts.size() && starts[wall + 1] <= p)
                 ++wall;
