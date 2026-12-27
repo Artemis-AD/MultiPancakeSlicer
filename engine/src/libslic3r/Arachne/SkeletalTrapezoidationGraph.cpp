@@ -112,20 +112,6 @@ std::optional<coord_t> STHalfEdge::distToGoUp() const
     return ret;
 }
 
-STHalfEdge* STHalfEdge::getNextUnconnected()
-{
-    edge_t* result = static_cast<STHalfEdge*>(this);
-    while (result->next)
-    {
-        result = result->next;
-        if (result == this)
-        {
-            return nullptr;
-        }
-    }
-    return result->twin;
-}
-
 bool STHalfEdgeNode::isMultiIntersection()
 {
     int odd_path_count = 0;

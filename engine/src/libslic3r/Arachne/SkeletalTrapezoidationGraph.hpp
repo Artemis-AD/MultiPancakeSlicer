@@ -38,8 +38,6 @@ public:
 
     std::optional<coord_t> distToGoUp() const;
 
-    STHalfEdge* getNextUnconnected();
-
     bool removed() const { return data.collapsed; }
 };
 

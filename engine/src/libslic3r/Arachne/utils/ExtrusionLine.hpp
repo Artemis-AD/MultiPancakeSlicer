@@ -51,7 +51,9 @@ struct ExtrusionLine
     ExtrusionLine() : inset_idx(-1), is_odd(true), is_closed(false) {}
     ExtrusionLine(const ExtrusionLine &other) : inset_idx(other.inset_idx), is_odd(other.is_odd), is_closed(other.is_closed), junctions(other.junctions) {}
 
-    ExtrusionLine &operator=(ExtrusionLine &&other)
+    ExtrusionLine(ExtrusionLine &&other) noexcept : inset_idx(other.inset_idx), is_odd(other.is_odd), is_closed(other.is_closed), junctions(std::move(other.junctions)) {}
+
+    ExtrusionLine &operator=(ExtrusionLine &&other) noexcept
     {
         junctions = std::move(other.junctions);
         inset_idx = other.inset_idx;

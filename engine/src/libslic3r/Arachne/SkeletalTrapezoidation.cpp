@@ -1338,16 +1338,17 @@ void SkeletalTrapezoidation::generateSegments()
 {
     struct QuadMid
     {
-        coord_t to_radius;
-        coord_t from_radius;
+        int32_t to_radius;
+        int32_t from_radius;
         edge_t *edge;
     };
     std::vector<QuadMid> sorted_quad_mids;
+    sorted_quad_mids.reserve(graph.edges.size() / 4);
     for (edge_t& edge : graph.edges)
     {
         if (edge.prev && edge.next && edge.isUpward())
         {
-            sorted_quad_mids.push_back({ edge.to->data.distance_to_boundary, edge.from->data.distance_to_boundary, &edge });
+            sorted_quad_mids.push_back({ int32_t(edge.to->data.distance_to_boundary), int32_t(edge.from->data.distance_to_boundary), &edge });
         }
     }
     
