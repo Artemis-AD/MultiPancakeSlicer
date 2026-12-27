@@ -830,7 +830,7 @@ DynamicPrintConfig resolve(const Args &a, Preset::Type type, const std::string &
         apply_record_values(config, printer.at("base"));
         apply_record_values(config, variant.at("values"));
     } else {
-        const auto            loaded  = catalog_product(a.catalog, type == Preset::TYPE_PRINT ? "prints" : "filaments", name);
+        const auto            loaded  = catalog_product(a.catalog, type == Preset::TYPE_PRINT ? "prints" : "filaments", name, a.printer);
         const nlohmann::json &product = loaded.get();
         apply_record_values(config, product.at("base"));
         for (const nlohmann::json &tuning : product.at("tunings")) {
@@ -3760,10 +3760,10 @@ int main(int argc, char **argv)
             if (!is_preset_file(args.printer))
                 catalog_variant(args.catalog, args.printer);
             if (!is_preset_file(args.process))
-                catalog_product(args.catalog, "prints", args.process);
+                catalog_product(args.catalog, "prints", args.process, args.printer);
             for (const std::string &filament : args.filaments)
                 if (!is_preset_file(filament))
-                    catalog_product(args.catalog, "filaments", filament);
+                    catalog_product(args.catalog, "filaments", filament, args.printer);
         } else
             heads.get();
         if (!args.detect_regions.empty()) {

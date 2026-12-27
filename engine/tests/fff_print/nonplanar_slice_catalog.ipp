@@ -9,6 +9,11 @@
 #include <boost/filesystem/path.hpp>
 #include <boost/nowide/fstream.hpp>
 #include <nlohmann/json.hpp>
+#if __has_include(<cereal/external/rapidjson/document.h>)
+#include <cereal/external/rapidjson/document.h>
+#include <cereal/external/rapidjson/stringbuffer.h>
+#include <cereal/external/rapidjson/writer.h>
+#endif
 #include <algorithm>
 #include <memory>
 #include <cstdio>
@@ -169,7 +174,39 @@ private:
     size_t                               m_at{ 0 };
 };
 
-nlohmann::json read_catalog_product(const std::string &catalog, const std::string &kind, const std::string &id)
+nlohmann::json parse_catalog_product(std::string_view line, const std::string &printer)
+{
+#if __has_include(<cereal/external/rapidjson/document.h>)
+    namespace json = CEREAL_RAPIDJSON_NAMESPACE;
+    json::Document product;
+    product.Parse<json::kParseValidateEncodingFlag>(line.data(), line.size());
+    if (!product.HasParseError() && product.IsObject() && product.HasMember("tunings") && product["tunings"].IsArray()) {
+        auto &tunings = product["tunings"];
+        auto keep = tunings.Begin();
+        for (auto it = keep; it != tunings.End(); ++it) {
+            if (!it->IsObject() || !it->HasMember("fits") || !(*it)["fits"].IsArray())
+                return nlohmann::json::parse(line);
+            const auto &fits = (*it)["fits"];
+            if (std::any_of(fits.Begin(), fits.End(), [&](const auto &fit) {
+                    return fit.IsString() && std::string_view(fit.GetString(), fit.GetStringLength()) == printer;
+                })) {
+                if (it != keep)
+                    keep->Swap(*it);
+                ++keep;
+            }
+        }
+        if (keep != tunings.End())
+            tunings.Erase(keep, tunings.End());
+        json::StringBuffer buffer;
+        json::Writer<json::StringBuffer> writer(buffer);
+        if (product.Accept(writer))
+            return nlohmann::json::parse(buffer.GetString(), buffer.GetString() + buffer.GetSize());
+    }
+#endif
+    return nlohmann::json::parse(line);
+}
+
+nlohmann::json read_catalog_product(const std::string &catalog, const std::string &kind, const std::string &id, const std::string &printer)
 {
     const fs::path   file = catalog_file(catalog, kind);
     CatalogLines     lines(file);
@@ -179,7 +216,7 @@ nlohmann::json read_catalog_product(const std::string &catalog, const std::strin
     const std::string prefix = "{\"id\":" + nlohmann::json(id).dump() + ",";
     while (lines.next(line))
         if (line.compare(0, prefix.size(), prefix) == 0)
-            return nlohmann::json::parse(line);
+            return parse_catalog_product(line, printer);
     throw std::runtime_error(kind + " \"" + id + "\" is not in the catalog");
 }
 
@@ -201,12 +238,12 @@ CatalogVariant read_catalog_variant(const std::string &catalog, const std::strin
     throw std::runtime_error("printer variant \"" + variant + "\" is not in the catalog");
 }
 
-std::shared_future<nlohmann::json> catalog_product(const std::string &catalog, const std::string &kind, const std::string &id)
+std::shared_future<nlohmann::json> catalog_product(const std::string &catalog, const std::string &kind, const std::string &id, const std::string &printer)
 {
-    static std::map<std::tuple<std::string, std::string, std::string>, std::shared_future<nlohmann::json>> loaded;
-    auto &product = loaded[{catalog, kind, id}];
+    static std::map<std::tuple<std::string, std::string, std::string, std::string>, std::shared_future<nlohmann::json>> loaded;
+    auto &product = loaded[{catalog, kind, id, printer}];
     if (!product.valid())
-        product = std::async(std::launch::async, read_catalog_product, catalog, kind, id).share();
+        product = std::async(std::launch::async, read_catalog_product, catalog, kind, id, printer).share();
     return product;
 }
 
