@@ -590,7 +590,7 @@ struct Bead
 
 struct Hop
 {
-    float    x0, y0, x1, y1;
+    float    x0, y0, x1, y1, z;
     uint32_t line;
 };
 
@@ -1232,6 +1232,11 @@ private:
                     return "Lays " + number(section) + " mm³ per mm, a " + number(m_settings.nozzle) + " mm nozzle can place " + number(limit);
                 });
         } else if (push < 0.) {
+            if (m_phase == 2 && this->e_absolute() && length <= Tiny && m_e < m_base_e && m_e - push > m_base_e) {
+                const double retract = Settings::pick(m_settings.retract, m_tool, 0.);
+                if (retract > 0. && -push > retract + 0.05 && tool.pulled > tool.pushed)
+                    this->report(false, "extruder_backward", -push, [&] { return "Pulls back another " + number(-push) + " mm across E0 after the print"; });
+            }
             tool.pulled -= push;
             if (flat > Tiny) {
                 if (this->printing() && !m_wipe) {
@@ -1280,11 +1285,15 @@ private:
                 if (left > 0.05)
                     m_owed = left, m_owed_push = m_owed_length = m_owed_wanted = 0.;
             }
-            if (plain && !unsure && tool.pulled <= 0. && !tool.firmware && m_layer && !m_travel.empty()) {
-                double length = 0.;
-                for (const Hop &hop : m_travel)
-                    length += std::hypot(hop.x1 - hop.x0, hop.y1 - hop.y0);
-                if (length > 5. && Settings::pick(m_settings.retract, m_tool, 0.) > 0.05)
+            if (!unsure && !tool.firmware_used && m_layer && !m_travel.empty() && Settings::pick(m_settings.retract, m_tool, 0.) > 0.05) {
+                const Hop   &first = m_travel.front(), &last = m_travel.back();
+                const double distance = std::hypot(last.x1 - first.x0, last.y1 - first.y0);
+                const double least = std::max(8., 2. * Settings::pick(m_settings.min_travel, m_tool, 2.));
+                if (m_layer->beads.empty() && m_layer->declared && distance >= least && std::abs(m_at[2] - m_layer->z) < SameHeight &&
+                    std::any_of(m_travel.begin(), m_travel.end(), [&](const Hop &hop) { return hop.z > m_layer->z + SameHeight; }))
+                    this->report(false, "missing_retract", distance, { first.x0, first.y0, first.z, first.line, m_layers },
+                                 [&] { return "Travels " + number(distance, "%.0f") + " mm lifted to the next layer without pulling the filament back"; });
+                else if (distance > 0.001)
                     m_layer->open_travel.insert(m_layer->open_travel.end(), m_travel.begin(), m_travel.end());
             }
         }
@@ -1326,8 +1335,8 @@ private:
                     m_collider->lay(x0, y0, z0, x1, y1, z, std::clamp(section / h + h * (1. - Pi / 4.), 0.1, 5.), uint32_t(m_line), m_path);
             } else if (m_collider)
                 m_collider->lay(x0, y0, z0, x1, y1, z, 0.4, uint32_t(m_line), m_path);
-        } else if (!bead && m_phase == 1 && flat > Tiny && m_layer && push == 0. && m_main)
-            m_travel.push_back({ float(x0), float(y0), float(x1), float(y1), uint32_t(m_line) });
+        } else if (!bead && m_phase == 1 && flat > Tiny && m_layer && push == 0. && m_main && this->tool().pulled - this->tool().pushed <= 0.002)
+            m_travel.push_back({ float(x0), float(y0), float(x1), float(y1), float(z), uint32_t(m_line) });
         m_at[0] = x, m_at[1] = y, m_at[2] = z;
     }
 
