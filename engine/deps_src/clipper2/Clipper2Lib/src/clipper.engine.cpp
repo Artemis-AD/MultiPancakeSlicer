@@ -912,6 +912,9 @@ namespace Clipper2Lib {
 
   bool PathIndex64::WorthNarrowing(ClipType ct, const PathIndex64& subject, const PathIndex64& clip)
   {
+#ifndef USINGZ
+    if (FlatSweepReady() && !subject.is_open_) return false;
+#endif
     if (ct != ClipType::Intersection && ct != ClipType::Difference) return false;
     const Rect64 zone = Widened(SolutionArea(ct, subject.box_, clip.box_));
     return subject.Work(zone) + clip.Work(zone) < 0.6 * static_cast<double>(subject.vertex_count_ + clip.vertex_count_);
@@ -1115,6 +1118,9 @@ namespace Clipper2Lib {
 
   void ClipperBase::Clear()
   {
+#ifndef USINGZ
+    SweepRelease();
+#endif
     CleanUp();
     DisposeVerticesAndLocalMinima();
     current_locmin_iter_ = minima_list_.begin();
@@ -1124,6 +1130,9 @@ namespace Clipper2Lib {
 
   void ClipperBase::ClearReuse()
   {
+#ifndef USINGZ
+    SweepRelease();
+#endif
     CleanUpReuse();
     DisposeVerticesAndLocalMinimaReuse();
     current_locmin_iter_ = minima_list_.begin();
@@ -1191,6 +1200,9 @@ namespace Clipper2Lib {
   void ClipperBase::AddPaths(const Paths64& paths, PathType polytype, bool is_open)
   {
     if (is_open) has_open_paths_ = true;
+#ifndef USINGZ
+    if (SweepAdd(paths, polytype, is_open)) return;
+#endif
     minima_list_sorted_ = false;
     AddPaths64_(paths, polytype, is_open, vertex_lists_, minima_list_, minima_nodes_,
       vertex_slab_, vertex_slab_cap_, vertex_slab_used_);
@@ -1199,6 +1211,9 @@ namespace Clipper2Lib {
   void ClipperBase::AddPaths64View(const PathView64* paths, size_t path_count, PathType polytype, bool is_open)
   {
     if (is_open) has_open_paths_ = true;
+#ifndef USINGZ
+    if (SweepAdd(paths, path_count, polytype, is_open)) return;
+#endif
     minima_list_sorted_ = false;
     AddPaths64View_(paths, path_count, polytype, is_open, vertex_lists_, minima_list_, minima_nodes_,
       vertex_slab_, vertex_slab_cap_, vertex_slab_used_);
@@ -1206,6 +1221,9 @@ namespace Clipper2Lib {
 
   void ClipperBase::AddReuseableData(const ReuseableDataContainer64& reuseable_data)
   {
+#ifndef USINGZ
+    SweepToLists();
+#endif
     // nb: reuseable_data will continue to own the vertices
     // and remains responsible for their clean up.
     succeeded_ = false;
@@ -2691,6 +2709,9 @@ namespace Clipper2Lib {
 
   bool ClipperBase::ExecuteInternal(ClipType ct, FillRule fillrule, bool use_polytrees)
   {
+#ifndef USINGZ
+    if (SweepExecute(ct, fillrule, use_polytrees)) return succeeded_;
+#endif
     cliptype_ = ct;
     fillrule_ = fillrule;
     using_polytree_ = use_polytrees;
@@ -4011,6 +4032,13 @@ namespace Clipper2Lib {
 
   void Clipper64::BuildPaths64Direct(void* ctx, AllocPath64Fn alloc_fn, FinishPath64Fn finish_fn, bool include_open)
   {
+#ifndef USINGZ
+    if (sweep_done_)
+    {
+      FlatSweepResult(sweep_, ctx, alloc_fn, finish_fn, include_open);
+      return;
+    }
+#endif
     for (size_t i = 0; i < outrec_list_.size(); ++i)
     {
       OutRec* outrec = outrec_list_[i];
@@ -4030,6 +4058,13 @@ namespace Clipper2Lib {
 
   void Clipper64::BuildPaths64(Paths64& solutionClosed, Paths64* solutionOpen)
   {
+#ifndef USINGZ
+    if (sweep_done_)
+    {
+      FlatSweepResult(sweep_, solutionClosed, solutionOpen);
+      return;
+    }
+#endif
     solutionClosed.resize(0);
     solutionClosed.reserve(outrec_list_.size());
     if (solutionOpen)
@@ -4065,6 +4100,14 @@ namespace Clipper2Lib {
 
   void Clipper64::BuildTree64(PolyPath64& polytree, Paths64& open_paths)
   {
+#ifndef USINGZ
+    if (sweep_done_)
+    {
+      FlatSweepResult(sweep_, polytree);
+      open_paths.clear();
+      return;
+    }
+#endif
     polytree.Clear();
     open_paths.resize(0);
     if (has_open_paths_)

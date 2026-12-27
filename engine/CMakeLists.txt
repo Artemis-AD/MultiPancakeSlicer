@@ -630,6 +630,12 @@ function(orcaslicer_silence_third_party_warnings _dir)
 endfunction()
 
 
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
+    AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 11)
+    enable_language(ASM)
+    set(PANCAKE_X86_ASM ON)
+endif ()
+
 add_subdirectory(deps_src)
 
 if (NOT SLIC3R_BUNDLED_WARNINGS)

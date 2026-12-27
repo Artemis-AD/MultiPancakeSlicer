@@ -26,11 +26,17 @@ set(CLIPPER2_INC
 set(CLIPPER2_SRC
   Clipper2Lib/src/clipper.engine.cpp
   Clipper2Lib/src/clipper.offset.cpp
+  Clipper2Lib/src/clipper.sweep.cpp
   Clipper2Lib/src/clipper2_z.cpp
 )
 
 # 2d version of Clipper2
 add_library(Clipper2 ${CLIPPER2_INC} ${CLIPPER2_SRC})
+
+if (PANCAKE_X86_ASM)
+  target_sources(Clipper2 PRIVATE Clipper2Lib/src/asmclip.S)
+  set_property(SOURCE Clipper2Lib/src/clipper.sweep.cpp APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
+endif ()
 
 target_include_directories(Clipper2
   PUBLIC Clipper2Lib/include
