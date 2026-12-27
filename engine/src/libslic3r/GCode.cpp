@@ -5270,7 +5270,7 @@ static size_t export_layers_in_flight(const Print &print, bool releases_layers)
 {
     if (print.memory_use() == Print::MemoryUse::Low)
         return 2;
-    return releases_layers ? std::clamp(tbb::this_task_arena::max_concurrency() * 2 / 3, 8, 16) : 12;
+    return releases_layers ? std::clamp(tbb::this_task_arena::max_concurrency() / 2, 8, 12) : 12;
 }
 
 bool GCode::can_drain_layers() const
