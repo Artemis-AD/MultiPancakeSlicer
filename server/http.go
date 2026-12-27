@@ -523,14 +523,17 @@ func (s *Server) moves(w http.ResponseWriter, r *http.Request) {
 	if j == nil {
 		return
 	}
-	path := j.MovesPath()
-	if r.URL.Query().Get("extended") == "1" {
-		if _, err := os.Stat(j.ExtendedMovesPath()); err == nil {
-			path = j.ExtendedMovesPath()
+	path, ready := j.MovesPath(), j.Previewable()
+	if _, err := os.Stat(j.ExtendedMovesPath()); err == nil && r.URL.Query().Get("extended") == "1" {
+		path = j.ExtendedMovesPath()
+	} else if err == nil && ready {
+		if err := j.plainMoves(); err != nil {
+			fail(w, 500, "http_internal", err.Error())
+			return
 		}
 	}
 	f, err := os.Open(path)
-	if err != nil || !j.Previewable() {
+	if err != nil || !ready {
 		if f != nil {
 			f.Close()
 		}
@@ -551,7 +554,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if j == nil {
 		return
 	}
-	from, logs := 0, r.URL.Query().Get("logs") != "0"
+	from, shown, logs := 0, uint64(0), r.URL.Query().Get("logs") != "0"
 	if last := r.Header.Get("Last-Event-ID"); last != "" {
 		n, err := strconv.Atoi(last)
 		if err != nil || n < 0 {
@@ -594,6 +597,13 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			from = e.ID
+		}
+		if frame := j.frameAfter(shown); frame != nil && !done {
+			shown = frame.Seq
+			b, _ := json.Marshal(frame)
+			if _, err := fmt.Fprintf(w, "event: frame\ndata: %s\n\n", b); err != nil {
+				return
+			}
 		}
 		if err := controller.Flush(); err != nil {
 			return
@@ -944,6 +954,12 @@ func (h *engineHealth) wireState() HealthState {
 		return h.artifactState
 	}
 	return h.state
+}
+
+func (h *engineHealth) qualifiesOutputs() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.outputs) > 0
 }
 
 func (h *engineHealth) qualifiedOutput(hash string) bool {

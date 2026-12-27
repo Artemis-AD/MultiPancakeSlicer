@@ -188,7 +188,9 @@ type jobRecord struct {
 	Claimed        bool               `json:"claimed,omitempty"`
 }
 
-func atomicJobFile(name string, data []byte) error {
+func atomicJobFile(name string, data []byte) error { return replaceJobFile(name, data, true) }
+
+func replaceJobFile(name string, data []byte, durable bool) error {
 	f, err := os.CreateTemp(filepath.Dir(name), ".job-*")
 	if err != nil {
 		return err
@@ -199,7 +201,10 @@ func atomicJobFile(name string, data []byte) error {
 		return err
 	}
 	_, writeErr := f.Write(data)
-	syncErr := f.Sync()
+	var syncErr error
+	if durable {
+		syncErr = f.Sync()
+	}
 	closeErr := f.Close()
 	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
 		return err
@@ -214,7 +219,7 @@ func (j *Job) persistLocked() {
 		Stage: j.stage, Progress: j.progress, QueuePosition: j.queuePosition, StageDurations: j.stageDurations, Claimed: j.claimed}
 	b, err := json.Marshal(r)
 	if err == nil {
-		err = atomicJobFile(filepath.Join(j.Dir, "job.json"), b)
+		err = replaceJobFile(filepath.Join(j.Dir, "job.json"), b, !j.speculativeLocked())
 	}
 	j.persistenceErr = err
 	if err != nil {
