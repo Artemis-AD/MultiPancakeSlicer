@@ -140,7 +140,7 @@ set(core_sources
     FlushVolPredictor.cpp
     FlushVolPredictor.hpp
     format.hpp
-    Format/AssimpImport.cpp
+    Format/MeshCodecs.hpp
     Format/AssimpImport.hpp
     Format/objparser.cpp
     Format/objparser.hpp
@@ -635,7 +635,12 @@ cmake_policy(POP)
 add_library(libslic3r_cgal OBJECT
     CutSurface.hpp CutSurface.cpp
     IntersectionPoints.hpp IntersectionPoints.cpp
-    MeshBoolean.hpp MeshBoolean.cpp
+    MeshBoolean.hpp
+    MeshBoolean_cgal.hpp MeshBoolean_cgal.cpp
+    MeshBoolean_igl.cpp
+    MeshBoolean_mcut.cpp
+    MeshBoolean_remesh.cpp
+    MeshBoolean_repair.cpp
     TryCatchSignal.hpp TryCatchSignal.cpp
     Triangulation.hpp Triangulation.cpp
 )
@@ -696,6 +701,25 @@ endif ()
 find_package(JPEG REQUIRED)
 find_package(Draco REQUIRED)
 
+option(PANCAKE_MESH_FORMAT_PLUGIN "Load Assimp and Draco from a sibling Linux plugin" OFF)
+set(mesh_codec_sources Format/AssimpImport.cpp Format/DracoCodec.cpp)
+if (PANCAKE_MESH_FORMAT_PLUGIN)
+    if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "PANCAKE_MESH_FORMAT_PLUGIN requires Linux")
+    endif ()
+    add_library(pancake_assimp MODULE Format/MeshCodecPlugin.cpp ${mesh_codec_sources})
+    target_link_libraries(pancake_assimp PRIVATE assimp::assimp draco::draco admesh boost_libs ZLIB::ZLIB)
+    target_link_options(pancake_assimp PRIVATE -Wl,--exclude-libs,ALL -Wl,-z,defs)
+    set_target_properties(pancake_assimp PROPERTIES
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/fff_print")
+    target_sources(libslic3r_core PRIVATE Format/MeshCodecLoader.cpp)
+    add_dependencies(libslic3r_core pancake_assimp)
+else ()
+    target_sources(libslic3r_core PRIVATE ${mesh_codec_sources})
+endif ()
+
 set(OCCT_LIBS
     TKDESTEP
     TKDE
@@ -743,10 +767,12 @@ target_link_libraries(libslic3r_core
         libigl
         libnest2d
         miniz
-        assimp::assimp
     PRIVATE
         libslic3r_cgal
     )
+if (NOT PANCAKE_MESH_FORMAT_PLUGIN)
+    target_link_libraries(libslic3r_core PRIVATE assimp::assimp draco::draco)
+endif ()
 target_link_libraries(libslic3r_fill PUBLIC libslic3r_core)
 target_link_libraries(libslic3r_nonplanar PUBLIC libslic3r_core)
 target_link_libraries(libslic3r PUBLIC libslic3r_core PRIVATE libslic3r_fill libslic3r_nonplanar)
@@ -758,7 +784,6 @@ target_link_libraries(libslic3r_deps
         boost_libs
         cereal::cereal
         Clipper2
-        draco::draco
         glu-libtess
         JPEG::JPEG
         mcut
