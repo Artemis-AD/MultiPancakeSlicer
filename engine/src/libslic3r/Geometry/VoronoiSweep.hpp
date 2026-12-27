@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <iterator>
 #include <memory>
 #include <new>
@@ -15,6 +17,9 @@
 #include <utility>
 #include <vector>
 
+#ifdef PANCAKE_X86_ASM
+#include "libslic3r/asm/Dispatch.hpp"
+#endif
 #include "VoronoiSketch.hpp"
 #include "VoronoiTraits.hpp"
 
@@ -458,6 +463,20 @@ private:
 
 #ifdef PANCAKE_X86_ASM
 extern "C" size_t pancake_queue_descend(void *entries, size_t count, size_t hole);
+extern "C" int    pancake_centres_point_and_segments(void *batch);
+extern "C" int    pancake_centres_segments(void *batch);
+
+inline bool use_queue_descend()
+{
+    static const bool enabled = !std::getenv("PANCAKE_DISABLE_QUEUE_ASM");
+    return enabled;
+}
+
+inline bool use_centre_batches()
+{
+    static const bool enabled = avx512_enabled("PANCAKE_DISABLE_CENTRES_ASM") && __builtin_cpu_supports("avx512cd") && __builtin_cpu_supports("avx512ifma");
+    return enabled;
+}
 #endif
 
 template<typename Diagram> class VoronoiSweep
@@ -537,6 +556,9 @@ public:
             while (!m_queue.empty() && !m_queue.front().event->active)
                 this->drop_first_circle();
         }
+#ifdef PANCAKE_X86_ASM
+        this->fill_centres();
+#endif
         m_diagram._build();
     }
 
@@ -643,7 +665,8 @@ private:
     {
         Event         *event = m_queue.front().event;
         const Iterator last  = event->node;
-        this->settle(*event, Circle::CentreX | Circle::CentreY);
+        if (!this->defer_centre(*event))
+            this->settle(*event, Circle::CentreX | Circle::CentreY);
         const Iterator first     = m_beach_line[last].previous;
         const Ref      site1     = m_beach_line[first].key.left;
         Ref            site3     = m_beach_line[last].key.right;
@@ -767,10 +790,11 @@ private:
         case Shape::PointAndTwoSegments: m_formation.pss(site1, site2, site3, event.index, circle); break;
         case Shape::ThreeSegments: m_formation.sss(site1, site2, site3, circle); break;
         }
-        event.x       = circle.x();
-        event.y       = circle.y();
-        event.lower_x = circle.lower_x();
-        event.pending = circle.pending;
+        event.x         = circle.x();
+        event.y         = circle.y();
+        event.lower_x   = circle.lower_x();
+        event.pending   = circle.pending;
+        event.estimated = false;
     }
 
     void settle(Event &event, int parts)
@@ -790,6 +814,93 @@ private:
         event.y       = circle.y();
         event.lower_x = circle.lower_x();
     }
+
+#ifdef PANCAKE_X86_ASM
+    struct DeferredCentre
+    {
+        Ref      sites[3];
+        uint32_t vertex;
+        uint8_t  index;
+    };
+
+    struct alignas(64) CentreBatch
+    {
+        static constexpr size_t lanes = 8;
+
+        int64_t sites[12][lanes];
+        double  spare[2][lanes];
+    };
+
+    bool defer_centre(Event &event)
+    {
+        if (!m_batches || (event.shape != Shape::PointAndTwoSegments && event.shape != Shape::ThreeSegments))
+            return false;
+        if (event.sketched) {
+            event.sketched = false;
+            this->resolve(event);
+        }
+        constexpr int centre = Circle::CentreX | Circle::CentreY;
+        if ((event.pending & centre) != centre)
+            return false;
+        m_deferred[event.shape == Shape::ThreeSegments].push_back({ { event.sites[0], event.sites[1], event.sites[2] }, uint32_t(m_diagram.num_vertices()), event.index });
+        return true;
+    }
+
+    void fill_centres()
+    {
+        constexpr size_t lanes = CentreBatch::lanes;
+        for (int segments = 0; segments < 2; ++segments) {
+            const std::vector<DeferredCentre> &deferred = m_deferred[segments];
+            for (size_t first = 0; first < deferred.size(); first += lanes) {
+                CentreBatch  batch;
+                const size_t count = std::min(lanes, deferred.size() - first);
+                for (size_t lane = 0; lane < lanes; ++lane) {
+                    const DeferredCentre &centre = deferred[first + std::min(lane, count - 1)];
+                    size_t                row    = 0;
+                    const auto            put    = [&batch, &row, lane](const SweepSites::Spot &spot) {
+                        batch.sites[row++][lane] = spot.x;
+                        batch.sites[row++][lane] = spot.y;
+                    };
+                    if (segments) {
+                        for (const Ref site : centre.sites) {
+                            put(m_table.start(site));
+                            put(m_table.end(site));
+                        }
+                    } else {
+                        put(m_table.low(centre.sites[0]));
+                        put(m_table.end(centre.sites[1]));
+                        put(m_table.start(centre.sites[1]));
+                        put(m_table.start(centre.sites[2]));
+                        put(m_table.end(centre.sites[2]));
+                        batch.sites[row][lane] = centre.index == 2 ? -1 : 0;
+                    }
+                }
+                const int     valid = segments ? pancake_centres_segments(&batch) : pancake_centres_point_and_segments(&batch);
+                const int     row   = segments ? 12 : 11;
+                double        xs[lanes], ys[lanes];
+                std::memcpy(xs, reinterpret_cast<const char*>(&batch) + row * sizeof(xs), sizeof(xs));
+                std::memcpy(ys, reinterpret_cast<const char*>(&batch) + (row + 1) * sizeof(ys), sizeof(ys));
+                for (size_t lane = 0; lane < count; ++lane) {
+                    const DeferredCentre &centre = deferred[first + lane];
+                    if ((valid >> lane & 1) == 0) {
+                        Circle circle(0., 0., 0.);
+                        Maker::compute(segments ? Shape::ThreeSegments : Shape::PointAndTwoSegments, this->directed(centre.sites[0]), this->directed(centre.sites[1]),
+                                       this->directed(centre.sites[2]), centre.index, circle, true, true, false);
+                        xs[lane] = circle.x();
+                        ys[lane] = circle.y();
+                    }
+                    using Vertex = typename Diagram::vertex_type;
+                    const_cast<Vertex&>(m_diagram.vertices()[centre.vertex]) = Vertex(xs[lane], ys[lane]);
+                }
+            }
+        }
+    }
+
+    const bool                  m_descends = use_queue_descend(), m_batches = use_centre_batches();
+    std::vector<DeferredCentre> m_deferred[2];
+#else
+    bool defer_centre(Event &) { return false; }
+#endif
 
     bool leaves_vertical_segment(Event &event)
     {
@@ -875,6 +986,12 @@ private:
         this->settle(r, Circle::LowerX);
         if (l.lower_x != r.lower_x)
             return r.lower_x < l.lower_x;
+        const auto rough = [](const Event &event) { return (event.pending & Circle::CentreY) != 0 && event.estimated; };
+        if (rough(l) || rough(r)) {
+            constexpr double margin = 4. * sketch_limit;
+            if (const double gap = l.y - r.y; (rough(l) || (l.pending & Circle::CentreY) == 0) && (rough(r) || (r.pending & Circle::CentreY) == 0) && std::abs(gap) > margin)
+                return gap > 0.;
+        }
         this->settle(l, Circle::CentreY);
         this->settle(r, Circle::CentreY);
         return r.y < l.y;
@@ -914,7 +1031,7 @@ private:
         size_t       hole  = 0;
         while (2 * hole + 2 < count) {
 #ifdef PANCAKE_X86_ASM
-            if (!m_keys_unordered) {
+            if (!m_keys_unordered && m_descends) {
                 hole = pancake_queue_descend(m_queue.data(), count, hole);
                 if (2 * hole + 2 >= count)
                     break;

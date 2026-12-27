@@ -1845,6 +1845,7 @@ void SkeletalTrapezoidation::connectJunctions()
     {
         edge_t* poly_domain_start = unprocessed_quad_starts.front();
         edge_t* quad_start = poly_domain_start;
+        edge_t* next_quad_start = nullptr;
         bool new_domain_start = true;
         do
         {
@@ -1853,6 +1854,7 @@ void SkeletalTrapezoidation::connectJunctions()
             {
                 quad_end = quad_end->next;
             }
+            next_quad_start = quad_end->twin;
 
             edge_t* edge_to_peak = getQuadMaxRedgeTo(quad_start);
             edge_t* edge_from_peak = edge_to_peak->next; assert(edge_from_peak);
@@ -1937,7 +1939,7 @@ void SkeletalTrapezoidation::connectJunctions()
             }
             new_domain_start = false;
         }
-        while(quad_start = quad_start->getNextUnconnected(), quad_start != poly_domain_start);
+        while(quad_start = next_quad_start, quad_start != poly_domain_start);
     }
 }
 
