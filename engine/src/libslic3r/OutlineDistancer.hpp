@@ -4,6 +4,7 @@
 #include "AABBTreeLines.hpp"
 #include "FloatLanes.hpp"
 #include "Line.hpp"
+#include "PackedOutline.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -29,6 +30,8 @@ public:
     {
         if (m_lines.get_tree().empty())
             return;
+        if constexpr (std::is_same_v<LineType, Linef> || std::is_same_v<LineType, Linef3>)
+            m_packed.build(m_lines.get_lines());
         m_segments.reserve(m_lines.get_lines().size());
         m_nodes.reserve(m_lines.get_lines().size() / 2 + 1);
         build(0);
@@ -38,6 +41,14 @@ public:
     {
         if (m_nodes.empty())
             return std::numeric_limits<double>::infinity();
+        if constexpr (std::is_same_v<LineType, Linef> || std::is_same_v<LineType, Linef3>) {
+            if (!m_packed.empty() && (LineType::Dim == 2 || point[2] == 0.)) {
+                const Vec2d xy = point.template head<2>();
+                const double d = SIGNED_DISTANCE ? m_packed.distance(xy) : m_packed.nearest(xy);
+                if (!std::isnan(d))
+                    return d;
+            }
+        }
         double     best = hint < m_segments.size() ? line_alg::distance_to_squared(m_segments[hint], point) : std::numeric_limits<double>::infinity();
         float      limit = float(best) * slack;
         const FloatLanes low_x = FloatLanes::Constant(float_below(point.x())), high_x = FloatLanes::Constant(float_above(point.x()));
@@ -233,6 +244,7 @@ private:
         return index;
     }
 
+    AABBTreeLines::PackedOutline m_packed;
     Lines                 m_lines;
     std::vector<Node>     m_nodes;
     std::vector<LineType> m_segments;

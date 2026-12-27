@@ -1609,7 +1609,7 @@ static SeamPosition seam_order(const PrintObject &object) {
 
 static bool faces_wall_across_gap(const SeamPlacerImpl::SeamOutline &outline, const Vec2d &point, double half_width, double inset) {
   boost::container::small_vector<Vec2d, 4> own, opposite;
-  return outline.any_nearby(point, 0.7 + half_width + inset, [&](const Linef &line, double squared) {
+  return outline.faces_wall(point, half_width, inset, [&](const Linef &line, double squared) {
     const Vec2d along = (line.b - line.a).normalized();
     const double front = cross2(point - line.a, along);
     const bool on_wall = front <= 0. && std::sqrt(squared) <= 1.5 * half_width + inset;
@@ -1723,7 +1723,7 @@ void SeamPlacer::calculate_overhangs_and_layer_embedding(const PrintObject *po) 
     std::optional<SeamDistancer> bands;
 
     PerimeterDistancer(Linesf &&lines, bool strong) {
-      if (use_seam_bands && !strong)
+      if (AABBTreeLines::PackedOutline::enabled() && !strong)
         bands.emplace(std::move(lines));
       else
         outline = OutlineDistancer<Linef>(std::move(lines));
