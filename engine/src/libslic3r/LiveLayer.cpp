@@ -258,6 +258,7 @@ void Print::prepare_rerun()
         if (object->has_support_material() && !object->is_step_done_unguarded(posSupportMaterial) && object->is_step_done_unguarded(posSimplifyPath))
             object->invalidate_step(posPerimeters);
     }
+    this->invalidate_step(psWipeTower);
     this->invalidate_step(psGCodeExport);
 }
 
