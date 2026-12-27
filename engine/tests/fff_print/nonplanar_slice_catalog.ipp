@@ -11,8 +11,8 @@
 #include <nlohmann/json.hpp>
 #if __has_include(<cereal/external/rapidjson/document.h>)
 #include <cereal/external/rapidjson/document.h>
-#include <cereal/external/rapidjson/stringbuffer.h>
 #include <cereal/external/rapidjson/writer.h>
+#include <cereal/external/rapidjson/stringbuffer.h>
 #endif
 #include <algorithm>
 #include <memory>
@@ -103,7 +103,7 @@ template<class Json> void apply_record_values(DynamicPrintConfig &config, const 
 {
     for (const auto &[key, value] : values.items()) {
         ConfigOption *option = config.optptr(key, true);
-        if (option == nullptr || !option->deserialize(value.template get<std::string>()))
+        if (option == nullptr || !option->deserialize(value.template get_ref<const std::string &>()))
             throw std::runtime_error("catalog value of " + key + " is invalid");
     }
 }
@@ -180,27 +180,27 @@ nlohmann::json parse_catalog_product(std::string_view line, const std::string &p
     namespace json = CEREAL_RAPIDJSON_NAMESPACE;
     json::Document product;
     product.Parse<json::kParseValidateEncodingFlag>(line.data(), line.size());
-    if (!product.HasParseError() && product.IsObject() && product.HasMember("tunings") && product["tunings"].IsArray()) {
-        auto &tunings = product["tunings"];
-        auto keep = tunings.Begin();
-        for (auto it = keep; it != tunings.End(); ++it) {
-            if (!it->IsObject() || !it->HasMember("fits") || !(*it)["fits"].IsArray())
-                return nlohmann::json::parse(line);
-            const auto &fits = (*it)["fits"];
-            if (std::any_of(fits.Begin(), fits.End(), [&](const auto &fit) {
-                    return fit.IsString() && std::string_view(fit.GetString(), fit.GetStringLength()) == printer;
-                })) {
-                if (it != keep)
-                    keep->Swap(*it);
-                ++keep;
-            }
-        }
-        if (keep != tunings.End())
-            tunings.Erase(keep, tunings.End());
+    if (!product.HasParseError() && product.IsObject() && product.HasMember("base") &&
+        product.HasMember("tunings") && product["tunings"].IsArray()) {
         json::StringBuffer buffer;
         json::Writer<json::StringBuffer> writer(buffer);
-        if (product.Accept(writer))
-            return nlohmann::json::parse(buffer.GetString(), buffer.GetString() + buffer.GetSize());
+        writer.StartObject();
+        writer.Key("base");
+        product["base"].Accept(writer);
+        writer.Key("tunings");
+        writer.StartArray();
+        for (const auto &tuning : product["tunings"].GetArray()) {
+            if (!tuning.IsObject() || !tuning.HasMember("fits") || !tuning["fits"].IsArray())
+                return nlohmann::json::parse(line);
+            const auto &fits = tuning["fits"];
+            if (std::any_of(fits.Begin(), fits.End(), [&](const auto &fit) {
+                    return fit.IsString() && std::string_view(fit.GetString(), fit.GetStringLength()) == printer;
+                }))
+                tuning.Accept(writer);
+        }
+        writer.EndArray();
+        writer.EndObject();
+        return nlohmann::json::parse(buffer.GetString(), buffer.GetString() + buffer.GetSize());
     }
 #endif
     return nlohmann::json::parse(line);
