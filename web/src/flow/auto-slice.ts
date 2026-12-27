@@ -150,7 +150,7 @@ function begin(): AutoRun | null {
         repeat = null;
         const dropped = code === 'job_canceled' || code === 'couldnt_find_slice_job';
         if (run.sink) run.sink.failed(error, run.id && !dropped ? code : LOST);
-        else autoSlice.send({ type: 'FAIL', run, again: dropped || code === 'connection_lost' });
+        else autoSlice.send({ type: 'FAIL', run, again: dropped || code === 'connection_lost' || code === 'blob_missing' });
       },
       spent: sliceCost(s),
     });
