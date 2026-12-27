@@ -628,7 +628,12 @@ cmake_policy(POP)
 add_library(libslic3r_cgal OBJECT
     CutSurface.hpp CutSurface.cpp
     IntersectionPoints.hpp IntersectionPoints.cpp
-    MeshBoolean.hpp MeshBoolean.cpp
+    MeshBoolean.hpp
+    MeshBoolean_cgal.hpp MeshBoolean_cgal.cpp
+    MeshBoolean_igl.cpp
+    MeshBoolean_mcut.cpp
+    MeshBoolean_remesh.cpp
+    MeshBoolean_repair.cpp
     TryCatchSignal.hpp TryCatchSignal.cpp
     Triangulation.hpp Triangulation.cpp
 )
