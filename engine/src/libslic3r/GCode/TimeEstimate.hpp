@@ -226,6 +226,30 @@ struct GCodeProcessor::Estimate
     std::vector<Part>         parts;
 
     bool            holds_step(size_t id) const { return (records[id].flags & (StepFlags::Step | StepFlags::OnPrevious)) == StepFlags::Step || (id + 1 < records.end_id() && records[id + 1].has(StepFlags::OnPrevious)); }
+    struct Vertex
+    {
+        Vec3f        position{ Vec3f::Zero() };
+        EMoveType    type{ EMoveType::Noop };
+        unsigned int state{ 0 };
+    };
+
+    static Vertex vertex(const GCodeProcessor &processor, const Record &record, const Style &style)
+    {
+        if (record.has(StepFlags::OwnVertex))
+            return { style.move.position, style.move.type, style.move.state };
+        return { processor.vertex_position(record.end, style.fixed_z, style.move.extruder_id), record.type, style.move.state };
+    }
+    static void     write_vertex(Move &move, const Vertex &vertex, const Record &record, const Style &style, float delta_extruder)
+    {
+        move = style.move;
+        if (record.has(StepFlags::OwnVertex))
+            return;
+        move.gcode_id       = record.line_id;
+        move.type           = record.type;
+        move.position       = vertex.position;
+        move.delta_extruder = delta_extruder;
+        move.mm3_per_mm     = record.mm3_per_mm;
+    }
     static Move     vertex(const GCodeProcessor &processor, const Record &record, const Style &style, const AxisCoords &delta);
     static uint64_t temperature_key(unsigned int state, float temperature)
     {
@@ -311,6 +335,13 @@ inline void GCodeProcessor::add_record(EMoveType type, const AxisCoords &delta, 
     record.flags                       = step != nullptr ? step->flags : 0;
     scan.last_end                      = m_end_position;
     scan.last_style                    = style;
+}
+
+inline Vec3f GCodeProcessor::vertex_position(const AxisCoords& end, bool fixed_z, unsigned char filament_id) const
+{
+    const float  store_z = fixed_z ? m_first_layer_height : end[Z] - m_z_offset;
+    const Vec3f &offset  = m_extruder_offsets[filament_id];
+    return { float(end[X] + m_x_offset) + offset.x(), float(end[Y] + m_y_offset) + offset.y(), store_z + offset.z() };
 }
 
 template<class Block> void plan_block_speeds(Block *blocks, size_t count)

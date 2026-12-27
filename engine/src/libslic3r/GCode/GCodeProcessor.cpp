@@ -5070,11 +5070,135 @@ size_t GCodeProcessor::scan_lines(const GCodeReader::ParsedBuffer& buffer)
         return comment.compare(0, color_change.size(), color_change) == 0 || comment == reserved_tag(ETags::Pause_Print) ||
                comment == reserved_tag(ETags::Custom_Code);
     };
+    using Line = GCodeReader::ParsedBuffer::Line;
+    const auto scan_run = [this](const Line* line, const Line* const end) {
+        if (m_filament_stale) {
+            m_filament_section = filament_section(get_filament_id());
+            m_filament_stale = false;
+        }
+        if (m_global_positioning_type == EPositioningType::Relative || m_e_local_positioning_type != EPositioningType::Relative ||
+            m_units == EUnits::Inches || !(m_forced_width > 0.0f) || !(m_forced_height > 0.0f) || m_flushing)
+            return line;
+
+        Estimator& scan = *m_estimator;
+        Estimate&  e    = *m_scan;
+        UsedFilaments& used = m_used_filaments;
+        const ExtrusionRole role = m_extrusion_role;
+        const bool external = role == erExternalPerimeter, wiping = m_wiping;
+        const bool tracks_seam = m_seams_detector.is_active(), has_seam = tracks_seam && m_seams_detector.has_first_vertex();
+        const bool stops_extrusion = !tracks_seam ? external : external ? !has_seam || m_detect_layer_based_on_tag : has_seam && role != erOverhangPerimeter;
+        const bool stops_other = has_seam;
+        const bool support = role == erSupportMaterial || role == erSupportMaterialInterface || role == erSupportTransition, tower = role == erWipeTower;
+        double& kind_cache = support ? used.support_volume_cache : tower ? used.wipe_tower_cache : used.model_extrude_cache;
+        const float area = m_filament_section.area, height = m_forced_height, width = std::min(m_forced_width, std::max(2.0f, 4.0f * height));
+        const AxisCoords origin = m_origin;
+        std::array<float, static_cast<size_t>(EMoveType::Count)>& distances = m_result.move_type_distances;
+
+        const Line* const first = line;
+        AxisCoords start = m_start_position, last = m_end_position, recorded = scan.last_end;
+        double kind_volume = kind_cache, role_volume = used.role_cache, total_volume = used.total_volume_cache, color_volume = used.color_change_cache;
+        float mm3_per_mm = m_mm3_per_mm, travel_dist = m_travel_dist, last_z = m_extruded_last_z;
+        unsigned int line_id = m_line_id, g1_line_id = m_g1_line_id, last_line_id = m_last_line_id, last_style = scan.last_style;
+        for (; line != end && line->move; ++line) {
+            const auto position = [&](Axis axis) { return (line->mask >> int(axis) & 1) != 0 ? origin[axis] + double(line->axis[axis]) : last[axis]; };
+            const AxisCoords next{ position(X), position(Y), position(Z), (line->mask >> int(E) & 1) != 0 ? last[E] + double(line->axis[E]) : last[E] };
+            const AxisCoords delta{ next[X] - last[X], next[Y] - last[Y], next[Z] - last[Z], next[E] - last[E] };
+            const bool still = float(std::abs(delta[X])) == 0.0f && float(std::abs(delta[Y])) == 0.0f && float(std::abs(delta[Z])) == 0.0f && float(std::abs(delta[E])) == 0.0f;
+            EMoveType type = EMoveType::Travel;
+            if (!still) {
+                const bool xy = delta[X] != 0.0 || delta[Y] != 0.0;
+                if (wiping)
+                    type = EMoveType::Wipe;
+                else if (delta[E] > 0.0)
+                    type = xy ? EMoveType::Extrude : delta[Z] == 0.0 ? EMoveType::Unretract : EMoveType::Travel;
+                else if (delta[E] < 0.0 && !xy && delta[Z] == 0.0)
+                    type = EMoveType::Retract;
+                if (type == EMoveType::Extrude ? stops_extrusion || next[Z] == 0.0 : stops_other)
+                    break;
+            }
+            ++line_id;
+            ++g1_line_id;
+            if ((line->mask >> int(F) & 1) != 0)
+                m_feedrate = double(line->axis[F]) * MMMIN_TO_MMSEC;
+            start = std::exchange(last, next);
+            if (still)
+                continue;
+
+            travel_dist = std::sqrt(sqr(delta[X]) + sqr(delta[Y]) + sqr(delta[Z]));
+            if (type == EMoveType::Extrude) {
+                const float volume = area * delta[E];
+                kind_volume += double(volume);
+                role_volume += double(volume);
+                total_volume += double(volume);
+                color_volume += double(volume);
+                mm3_per_mm = volume / travel_dist;
+                last_z = next[Z];
+                if (m_height != height || m_width != width) {
+                    m_height = height;
+                    m_width = width;
+                }
+            }
+            const unsigned char flags = scan.open_blocks > 0 ? StepFlags::Step | StepFlags::FollowsBlock : StepFlags::Step;
+            ++e.steps;
+            if (++scan.open_blocks > TimeProcessor::Planner::refresh_threshold)
+                add_flush(TimeProcessor::Planner::queue_size, 0.0f, EMoveType::Noop);
+
+            last_line_id = line_id;
+            if (type == EMoveType::Travel) {
+                m_result.print_statistics.total_travel_moves++;
+                m_result.print_statistics.total_travel_distance += travel_dist;
+            }
+            const bool in_place = type == EMoveType::Retract || type == EMoveType::Unretract;
+            distances[size_t(type)] += in_place ? std::fabs(static_cast<float>(delta[E])) : travel_dist;
+
+            if (scan.style_stale || m_feedrate != scan.feedrate || m_width != scan.width || m_height != scan.height) {
+                scan.styles.fill(Estimator::NoStyle);
+                scan.style_stale = false;
+                scan.feedrate = m_feedrate;
+                scan.width = m_width;
+                scan.height = m_height;
+            }
+            const size_t axes = moved_axes(delta);
+            unsigned int& style = scan.styles[(type == EMoveType::Travel ? 0 : in_place ? 5 : 10) + axes];
+            if (style == Estimator::NoStyle)
+                style = add_style(type, axes);
+            if (scan.start_stale && start != recorded)
+                e.jumps.push_back({ e.records.end_id(), start, delta });
+            scan.start_stale = false;
+            e.records.push_back({ next, mm3_per_mm, line_id, g1_line_id, 0, style, type, flags });
+            recorded = next;
+            last_style = style;
+        }
+        if (line == first)
+            return line;
+        m_line_id = line_id;
+        m_g1_line_id = g1_line_id;
+        m_last_line_id = last_line_id;
+        m_start_position = start;
+        m_end_position = last;
+        m_mm3_per_mm = mm3_per_mm;
+        m_travel_dist = travel_dist;
+        m_extruded_last_z = last_z;
+        m_time_processor.machine_envelope_processing_enabled = true;
+        kind_cache = kind_volume;
+        used.role_cache = role_volume;
+        used.total_volume_cache = total_volume;
+        if (!support && !tower)
+            used.color_change_cache = color_volume;
+        scan.last_end = recorded;
+        scan.last_style = last_style;
+        return line;
+    };
     size_t scanned = 0;
     bool   stopped = false;
+    const Line* handled = buffer.lines.data();
     GCodeReader::replay(buffer,
-        [&](const GCodeReader::ParsedBuffer::Line& line) {
-            if (stopped)
+        [&](const Line& line) {
+            if (stopped || &line < handled)
+                return true;
+            handled = scan_run(&line, buffer.lines.data() + buffer.lines.size());
+            scanned += size_t(handled - &line);
+            if (handled != &line)
                 return true;
             ++scanned;
             ++m_line_id;
@@ -6555,12 +6679,6 @@ GCodeProcessor::FilamentSection GCodeProcessor::filament_section(int filament_id
     const float filament_diameter = (static_cast<size_t>(filament_id) < m_result.filament_diameters.size()) ? m_result.filament_diameters[filament_id] : m_result.filament_diameters.back();
     const float filament_radius = 0.5f * filament_diameter;
     return { filament_id, filament_diameter, filament_radius, static_cast<float>(M_PI) * sqr(filament_radius) };
-}
-
-Vec3f GCodeProcessor::vertex_position(const AxisCoords& end, bool fixed_z, unsigned char filament_id) const
-{
-    const float store_z = fixed_z ? m_first_layer_height : end[Z] - m_z_offset;
-    return Vec3f(end[X] + m_x_offset, end[Y] + m_y_offset, store_z) + m_extruder_offsets[filament_id];
 }
 
 void GCodeProcessor::store_move_vertex(EMoveType type)
