@@ -879,7 +879,8 @@ public:
     void                set_memory_use(MemoryUse use) { m_memory_use = use; }
     bool                releases_layers() const;
     bool                packs_layers() const;
-    void                redo_export();
+    void                prepare_rerun();
+    double              skirt_top_z(const PrintObject &object) const;
 
 	PrinterTechnology	technology() const noexcept override { return ptFFF; }
 

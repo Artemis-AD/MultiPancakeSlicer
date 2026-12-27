@@ -1695,9 +1695,11 @@ void PrintObject::simplify_extrusion_path()
         BOOST_LOG_TRIVIAL(debug) << "Simplify extrusion path of support in parallel - start";
         tbb::parallel_for(
             tbb::blocked_range<size_t>(0, m_support_layers.size()),
-            [this](const tbb::blocked_range<size_t>& range) {
+            [this, skirt_top = m_print->memory_use() == Print::MemoryUse::Keep ? m_print->skirt_top_z(*this) : 0.](const tbb::blocked_range<size_t>& range) {
                 for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
                     m_print->throw_if_canceled();
+                    if (m_support_layers[layer_idx]->print_z <= skirt_top)
+                        m_support_layers[layer_idx]->full_support_fills = m_support_layers[layer_idx]->support_fills;
                     m_support_layers[layer_idx]->simplify_support_extrusion_path();
                 }
             }
@@ -2599,6 +2601,10 @@ bool PrintObject::invalidate_state_by_config_options(
     if (m_config.nonplanar_mode.value == NonplanarMode::Auto &&
         std::any_of(steps.begin(), steps.end(), [](PrintObjectStep step) { return step > posSlice && step <= posNonplanar; }))
         steps.emplace_back(posSlice);
+    static const std::set<std::string> sparse_only_keys = { "sparse_infill_density", "sparse_infill_pattern", "infill_direction", "infill_anchor", "infill_anchor_max" };
+    if (this->has_support_material() && std::find(steps.begin(), steps.end(), posPrepareInfill) != steps.end() &&
+        std::any_of(opt_keys.begin(), opt_keys.end(), [](const t_config_option_key &key) { return sparse_only_keys.count(key) == 0; }))
+        steps.emplace_back(posSupportMaterial);
     sort_remove_duplicates(steps);
     if (!steps.empty() && steps.front() <= posNonplanar) {
         m_nonplanar_repair.reset();
@@ -2632,8 +2638,6 @@ bool PrintObject::invalidate_step(PrintObjectStep step)
         invalidated |= m_print->invalidate_steps({ psSkirtBrim });
     } else if (step == posPrepareInfill) {
         invalidated |= this->invalidate_steps({ posNonplanarProjection, posInfill, posIroning, posNonplanar, posContouring, posSimplifyInfill });
-        if (this->has_support_material())
-            invalidated |= this->invalidate_steps({ posSupportMaterial, posSimplifySupportPath });
     } else if (step == posInfill) {
         invalidated |= this->invalidate_steps({ posNonplanarProjection, posIroning, posNonplanar, posContouring, posSimplifyInfill });
         invalidated |= m_print->invalidate_steps({ psSkirtBrim });
@@ -2687,6 +2691,7 @@ void PrintObject::detect_surfaces_type()
 {
     BOOST_LOG_TRIVIAL(info) << "Detecting solid surfaces..." << log_memory_info();
 
+    m_typed_slices = true;
     bool spiral_mode      = this->print()->config().spiral_mode.value && !Nonplanar::vase_with_conformal_roof(*this);
     bool interface_shells = ! spiral_mode && m_config.interface_shells.value;
     size_t num_layers     = spiral_mode ? std::min(size_t(this->printing_region(0).config().bottom_shell_layers), m_layers.size()) : m_layers.size();

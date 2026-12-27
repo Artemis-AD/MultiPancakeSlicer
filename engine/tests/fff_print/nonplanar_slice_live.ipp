@@ -96,6 +96,7 @@ private:
     std::vector<std::pair<ObjectID, DynamicPrintConfig>> m_object_configs;
     std::set<std::string>                                m_changed;
     std::optional<double>                                m_focus;
+    bool                                                 m_layers_change = true;
     nlohmann::json                                       m_files;
     size_t                                               m_first_id = 0, m_request_id = 0;
 };
@@ -259,6 +260,7 @@ Print &LiveSession::print(const Model &model, const DynamicPrintConfig &config)
 
 void LiveSession::show_draft(Print &print)
 {
+    m_layers_change = !live_layers_ready(print);
     if (!m_focus || m_changed.empty())
         return;
     if (const std::string frame = live_draft(print, *m_focus, m_changed); !frame.empty())
@@ -267,7 +269,7 @@ void LiveSession::show_draft(Print &print)
 
 void LiveSession::show_layer(const Print &print)
 {
-    if (!m_focus)
+    if (!m_focus || !m_layers_change)
         return;
     if (const std::string frame = live_layer(print, *m_focus); !frame.empty())
         std::cout << "live_frame layer " << frame << std::endl;

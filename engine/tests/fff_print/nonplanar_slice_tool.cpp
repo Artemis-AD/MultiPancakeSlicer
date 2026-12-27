@@ -4182,7 +4182,7 @@ int run_tool(int argc, char **argv, LiveSession *live)
         const auto   t_process = std::chrono::steady_clock::now();
         const double c_process = process_cpu_seconds();
         if (live != nullptr) {
-            print.redo_export();
+            print.prepare_rerun();
             live->show_draft(print);
         }
         progress("load", 100);

@@ -3876,7 +3876,7 @@ void Print::_make_skirt()
         for (const SupportLayer *layer : object->support_layers()) {
             if (generate_skirt && layer->print_z > skirt_height_z)
                 break;
-            layer->support_fills.collect_points(object_points);
+            layer->fills_before_simplifying().collect_points(object_points);
         }
 
         object_convex_hulls.push_back({ object, Slic3r::Geometry::convex_hull(object_points) });
@@ -4160,7 +4160,7 @@ Polygons Print::first_layer_islands() const
             object_islands.push_back(expoly.contour);
         if (!object->support_layers().empty()) {
             if (object->support_layers().front()->support_type==stInnerNormal)
-                object->support_layers().front()->support_fills.polygons_covered_by_spacing(object_islands, float(SCALED_EPSILON));
+                object->support_layers().front()->fills_before_simplifying().polygons_covered_by_spacing(object_islands, float(SCALED_EPSILON));
             else if(object->support_layers().front()->support_type==stInnerTree) {
                 ExPolygons &expolys_first_layer = object->m_support_layers.front()->lslices;
                 for (ExPolygon &expoly : expolys_first_layer) { object_islands.push_back(expoly.contour); }

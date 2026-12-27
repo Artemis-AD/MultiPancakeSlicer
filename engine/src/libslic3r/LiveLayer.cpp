@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace Slic3r {
@@ -228,9 +229,33 @@ void keep_surface_types(LayerRegion &region, const Surfaces &before)
 
 }
 
-void Print::redo_export()
+double Print::skirt_top_z(const PrintObject &object) const
+{
+    if (this->has_infinite_skirt())
+        return std::numeric_limits<double>::max();
+    const auto   layers = object.layers();
+    const size_t count  = std::min(layers.size(), size_t(std::max(1, m_config.skirt_height.value)));
+    return count == 0 ? 0. : layers[count - 1]->print_z + EPSILON;
+}
+
+void Print::prepare_rerun()
 {
     std::scoped_lock<std::mutex> lock(this->state_mutex());
+    for (PrintObject *object : m_objects) {
+        const auto half_done = [object](PrintObjectStep step) { return object->is_step_started_unguarded(step); };
+        if (half_done(posSimplifyPath))
+            object->invalidate_step(posPerimeters);
+        if (half_done(posIroning) || half_done(posSimplifyInfill))
+            object->invalidate_step(posInfill);
+        const double skirt_top = this->skirt_top_z(*object);
+        if (half_done(posSimplifySupportPath) ||
+            (!this->is_step_done_unguarded(psSkirtBrim) && object->is_step_done_unguarded(posSimplifySupportPath) &&
+             (this->has_skirt() || this->has_infinite_skirt() || this->has_brim()) &&
+             std::any_of(object->m_support_layers.begin(), object->m_support_layers.end(), [skirt_top](const SupportLayer *layer) {
+                 return layer->print_z <= skirt_top && !layer->support_fills.empty() && layer->full_support_fills.empty();
+             })))
+            object->invalidate_step(posSupportMaterial);
+    }
     this->invalidate_step(psGCodeExport);
 }
 
@@ -283,11 +308,60 @@ std::string live_draft(Print &print, double z, const std::set<std::string> &chan
     return layer_frame(print, z, false);
 }
 
+bool live_layers_ready(const Print &print)
+{
+    return !print.objects().empty() && std::all_of(print.objects().begin(), print.objects().end(), [](const PrintObject *object) {
+        return object->is_step_done(posInfill) && object->is_step_done(posIroning) && object->is_step_done(posSupportMaterial);
+    });
+}
+
 std::string live_layer(const Print &print, double z) { return layer_frame(print, z, true); }
 
 bool live_setting(const std::string &key)
 {
-    static const std::set<std::string> settings = {};
+    static const std::set<std::string> settings = {
+        "bottom_shell_layers",
+        "bottom_surface_pattern",
+        "brim_type",
+        "brim_width",
+        "detect_thin_wall",
+        "enable_support",
+        "infill_direction",
+        "infill_wall_overlap",
+        "initial_layer_print_height",
+        "inner_wall_line_width",
+        "inner_wall_speed",
+        "internal_solid_infill_pattern",
+        "ironing_flow",
+        "ironing_type",
+        "layer_height",
+        "only_one_wall_top",
+        "outer_wall_line_width",
+        "outer_wall_speed",
+        "seam_gap",
+        "seam_position",
+        "seam_slope_type",
+        "skirt_distance",
+        "skirt_loops",
+        "sparse_infill_density",
+        "sparse_infill_line_width",
+        "sparse_infill_pattern",
+        "sparse_infill_speed",
+        "support_base_pattern_spacing",
+        "support_interface_top_layers",
+        "support_on_build_plate_only",
+        "support_style",
+        "support_threshold_angle",
+        "support_top_z_distance",
+        "support_type",
+        "top_shell_layers",
+        "top_surface_pattern",
+        "top_surface_speed",
+        "travel_speed",
+        "wall_generator",
+        "wall_loops",
+        "wall_sequence",
+    };
     return settings.count(key) != 0;
 }
 
