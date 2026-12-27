@@ -33,6 +33,7 @@
 #include "libslic3r/EmbossShape.hpp"
 #include "libslic3r/TextConfiguration.hpp"
 #include "libslic3r/FlushVolCalc.hpp"
+#include "libslic3r/Format/NativeStep.hpp"
 #include "libslic3r/Format/STL.hpp"
 #include "libslic3r/Format/3mf.hpp"
 #include "libslic3r/Format/DRC.hpp"
@@ -234,6 +235,7 @@ struct Args
     std::string edit;
     std::string cut, cut_keep = "both";
     bool        cut_place_lower = false;
+    bool        native_step = false;
     bool        force_planar    = false;
     std::string arrange_only;
     std::string explode_3mf, explode_directory;
@@ -339,7 +341,7 @@ Model read_input(const std::string &file)
                  "       [--arrange-multi-materials 0|1]   (with --arrange-only; default 1)\n"
                  "       [--wipe-tower-only OUT.json]   (with --plate: per-plate prime tower estimate, no slice)\n"
                  "       [--patch-preview FILE.json [--patch-preview-budget S] [--patch-preview-max-triangles N]]\n"
-                 "       [--step-linear-deflection MM] [--step-angle-deflection A] [--step-split-compound]\n"
+                 "       [--native-step] [--step-linear-deflection MM] [--step-angle-deflection A] [--step-split-compound]\n"
                  "       text surface: --use-surface --surface TARGET --at X,Y,Z --normal NX,NY,NZ [--up UX,UY,UZ] [--angle DEG] [--surface-outside]\n"
                  "       nonplanar_slice_tool --export-3mf-generic IN.3mf OUT.3mf   (geometry only)\n"
                  "       nonplanar_slice_tool --export-drc IN OUT.drc [--bits N]   (geometry only)\n"
@@ -676,6 +678,7 @@ Args parse_args(int argc, char **argv)
                 usage(arg + " expects a positive finite number");
             (arg == "--step-linear-deflection" ? step_meshing.linear_deflection : step_meshing.angle_deflection) = v;
         } else if (arg == "--step-split-compound") step_meshing.split_compound = true;
+        else if (arg == "--native-step") a.native_step = true;
         else if (arg == "--confirm-up") a.confirm_up = next();
         else if (arg == "-o" || arg == "--output") a.output = fs::absolute(next()).string();
         else if (arg == "--set") {
@@ -3726,6 +3729,12 @@ int main(int argc, char **argv)
             return 0;
         }
         args = parse_args(argc, argv);
+        if (args.native_step && ((!boost::algorithm::iends_with(args.model, ".step") && !boost::algorithm::iends_with(args.model, ".stp")) ||
+            args.output.empty() || !args.plate.empty() || !args.project.empty() || !args.calib.empty() || !args.parts.empty() ||
+            !args.paint.empty() || args.auto_orient || !args.cut.empty() || !args.stage_cache.empty() || !args.layer_profile.empty() ||
+            !args.confirm_up.empty() || !args.arrange_only.empty() || !args.wipe_tower_only.empty() || !args.mesh_operation.empty() ||
+            !args.detect_regions.empty() || args.orient_scores || !args.plan_tops.empty() || step_meshing.split_compound))
+            usage("--native-step requires a single unmodified STEP model and G-code output");
         scalable_allocation_mode(TBBMALLOC_SET_SOFT_HEAP_LIMIT, args.low_memory ? 1 << 20 : 64 << 20);
         std::optional<tbb::global_control> thread_limit;
         if (args.low_memory)
@@ -3965,7 +3974,7 @@ int main(int argc, char **argv)
             release_PlateData_list(plates);
             for (Preset *preset : presets)
                 delete preset;
-        } else if (args.calib.empty()) {
+        } else if (args.calib.empty() && !args.native_step) {
             model = ! args.plate.empty()   ? load_plate(args.plate, layout, config, !args.wipe_tower_only.empty()) :
                     ! args.project.empty() ? load_project(args.project) :
                 read_input(args.model);
@@ -3990,6 +3999,18 @@ int main(int argc, char **argv)
             config.set_deserialize_strict(key, value);
             if (full_config)
                 full_config->set_deserialize_strict(key, value);
+        }
+        std::unique_ptr<NativeStep> native_step;
+        bool bounds_only = false;
+        if (args.native_step) {
+            const auto mode = args.force_planar ? NonplanarMode::Off : config.opt_enum<NonplanarMode>("nonplanar_mode");
+            if (mode != NonplanarMode::Off && mode != NonplanarMode::Manual && mode != NonplanarMode::Auto &&
+                mode != NonplanarMode::NonplanarTop && mode != NonplanarMode::CurvedTops)
+                usage("--native-step supports planar and curved top slicing");
+            bounds_only = mode == NonplanarMode::Off && !config.opt_bool("enable_support") && !config.opt_bool("zaa_enabled") &&
+                !config.opt_bool("wave_overhangs") && args.save_3mf.empty() && args.project_out.empty() && args.gcode_3mf.empty() &&
+                args.patch_preview.empty() && !args.stiffness && !args.surface_grid && !args.verify && !args.floating;
+            native_step = std::make_unique<NativeStep>(model, args.model, !bounds_only, step_meshing.linear_deflection, step_meshing.angle_deflection);
         }
         if (project_input || layout.settings) {
             repair_project_flush(config);
@@ -4132,6 +4153,7 @@ int main(int argc, char **argv)
         Model::setBedPolygon(config, print.config());
         check_plate_layer_profiles(print);
         apply_layer_profile(args, model, print, config);
+        if (native_step) native_step->bind(print);
         if (! args.json.empty()) {
             const auto head = Nonplanar::resolve_head_envelope(print.config());
             const std::string file = Nonplanar::HeadLibrary::instance().source_path(head.id);
@@ -4192,8 +4214,9 @@ int main(int argc, char **argv)
         std::vector<std::array<double, 7>> planned;
         if (!args.planned_out.empty())
             GCodeWriter::planned_moves = &planned;
-        print.export_gcode(args.output, &result, [&args, &model, &mesh, &config](const ThumbnailsParams &params) {
+        print.export_gcode(args.output, &result, [&args, &model, &mesh, &config, bounds_only](const ThumbnailsParams &params) {
             ThumbnailsList list;
+            if (bounds_only) return list;
             if (!mesh && !params.sizes.empty())
                 mesh = plate_mesh(model);
             for (const Vec2d &size : params.sizes)
@@ -4203,6 +4226,7 @@ int main(int argc, char **argv)
                 mesh.reset();
             return list;
         }, args.verify || !args.json.empty());
+        if (native_step) std::cout << native_step->summary() << "\n";
         GCodeWriter::planned_moves = nullptr;
         if (args.progress) print.set_status_default();
         if (const auto &conflict = result.conflict_result) {

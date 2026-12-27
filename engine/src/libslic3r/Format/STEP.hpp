@@ -94,6 +94,7 @@ public:
     Step(std::string path, ImportStepProgressFn stepFn = nullptr, StepIsUtf8Fn isUtf8Fn = nullptr);
     ~Step();
     Step_Status load();
+    const std::vector<NamedSolid> &solids() const { return m_name_solids; }
     unsigned int get_triangle_num(double linear_deflection, double angle_deflection);
     unsigned int get_triangle_num_tbb(double linear_deflection, double angle_deflection);
     void clean_mesh_data();

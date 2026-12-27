@@ -1,3 +1,4 @@
+#include "Format/NativeStep.hpp"
 #include "Flow.hpp"
 #include "Config.hpp"
 #include "ExPolygon.hpp"
@@ -1489,6 +1490,7 @@ std::vector<ExtrusionPath> LayerRegion::project_nonplanar_path(const ExtrusionPa
     if (source.source_surface_id < 0 || source.distance_to_top < 0)
         throw_nonplanar_internal(nonplanar_location(this->layer()->print_z, this->layer()->id()),
             "path " + std::to_string(source.source_path_id) + " without target surface or shell offset", this->layer()->object()->id().id);
+    NativeStep *step = NativeStep::find(this->layer()->object());
     const double offset = source.distance_to_top;
     const double margin = std::max(0.003, double(source.width) * 0.5 + 0.003);
     auto sample = [&](double x, double y, int &owner, int &facet_id, const NonplanarFacet *&facet, double &height) {
@@ -1546,6 +1548,12 @@ std::vector<ExtrusionPath> LayerRegion::project_nonplanar_path(const ExtrusionPa
                 if (!sample_facet(x, y, facet, h))
                     throw_nonplanar_internal(nonplanar_location(this->layer()->print_z, this->layer()->id()),
                         "no surface height at the boundary point X" + std::to_string(x) + " Y" + std::to_string(y), this->layer()->object()->id().id);
+            }
+            if (step) {
+                Vec3d normal;
+                double z;
+                if (step->top_at(x, y, z, normal) && normal.z() > 0.05 && std::abs(z - offset - h) <= margin)
+                    h = z - offset;
             }
             p.z() = coord_t(scale_(h));
         }
