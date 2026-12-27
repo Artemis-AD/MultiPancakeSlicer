@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -86,15 +87,15 @@ public:
         }
     }
 
-    double distance(const Vec2d &point, const AABBTreeLines::LinesDistancer<Linef> &outline) const
+    double distance(const Vec2d &point, const AABBTreeLines::LinesDistancer<Linef> &outline, bool hole) const
     {
         if (!bands.empty()) {
             const auto &row = bands[band(point.y())];
-            if (!row.empty()) {
-                const double d = pancake_thread_distance(row.data(), row.size(), point.x(), point.y());
-                if (std::abs(d) < 1.)
-                    return d;
-            }
+            const double d = row.empty() ? 1. : pancake_thread_distance(row.data(), row.size(), point.x(), point.y());
+            if (std::abs(d) < 1. || (hole ? d == -1. : d == 1.))
+                return d;
+            if (std::abs(d) == 1.)
+                return std::copysign(outline.distance_from_lines<false>(point), d);
         }
         return outline.distance_from_lines<true>(point);
     }
@@ -230,7 +231,7 @@ void sink_seams_into_threads(const PrintObject &po, std::vector<PrintObjectSeamD
                 int layers_to_crest = 0;
                 for (int j = int(i) + step; j >= 0 && j < int(layers.size()) && !outlines[j].get_lines().empty() && std::abs(po.layers()[j]->print_z - po.layers()[i]->print_z) < reach; j += step) {
 #if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
-                    const double distance = (is_hole ? hole_bands : outside_bands)[j].distance(point, outlines[j]);
+                    const double distance = (is_hole ? hole_bands : outside_bands)[j].distance(point, outlines[j], is_hole);
 #else
                     const double distance = outlines[j].distance_from_lines<true>(point);
 #endif
@@ -248,18 +249,21 @@ void sink_seams_into_threads(const PrintObject &po, std::vector<PrintObjectSeamD
                 return std::max(bump(point, 1), bump(point, -1));
             };
             const size_t stride = std::max<size_t>(1, count / 24);
+            std::vector<float> depth(count, -1.f);
+            std::vector<int> layers_to_crest(count);
+            const auto measure = [&](size_t k) {
+                std::tie(depth[k], layers_to_crest[k]) = depth_at(k);
+            };
             bool grooved = false;
-            for (size_t k = 0; k < count && !grooved; k += stride)
-                grooved = depth_at(k).first >= shallowest;
+            for (size_t k = 0; k < count && !grooved; k += stride) {
+                measure(k);
+                grooved = depth[k] >= shallowest;
+            }
             if (!grooved)
                 continue;
-            std::vector<float> depth;
-            std::vector<int> layers_to_crest;
-            for (size_t k = 0; k < count; ++k) {
-                const auto [deep, layers_away] = depth_at(k);
-                depth.push_back(deep);
-                layers_to_crest.push_back(layers_away);
-            }
+            for (size_t k = 0; k < count; ++k)
+                if (depth[k] < 0.f)
+                    measure(k);
             const auto [crest, root] = std::minmax_element(depth.begin(), depth.end());
             if (*root < shallowest || *crest > 0.25f * *root)
                 continue;

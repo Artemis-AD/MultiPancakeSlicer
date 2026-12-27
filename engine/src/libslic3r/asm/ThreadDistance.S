@@ -103,6 +103,7 @@ pancake_thread_distance:
     jmp .Lnext
 .Lmiss:
     vmovsd xmm0,[rip+.Lone]
+    vaddsd xmm0,xmm0,xmm0
     jmp .Lreturn
 .Lboundary:
     vxorpd xmm0,xmm0,xmm0
