@@ -1,6 +1,7 @@
 #include "ThumbnailData.hpp"
 #include <vector>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -38,12 +39,14 @@ bool ThumbnailData::is_valid() const
     return (width != 0) && (height != 0) && ((unsigned int)pixels.size() == 4 * width * height);
 }
 
-ThumbnailData render_thumbnail(const indexed_triangle_set &mesh, unsigned width, unsigned height, bool top, const std::string &colour)
+ThumbnailData render_thumbnail(const indexed_triangle_set &mesh, unsigned width, unsigned height, bool top,
+                               const std::vector<std::string> &colours, const std::vector<int> &filaments)
 {
-    unsigned char rgb[3] = {0x00, 0xAE, 0x42};
-    if (colour.size() >= 7 && colour.front() == '#')
-        for (size_t c = 0; c < 3; ++c)
-            rgb[c] = static_cast<unsigned char>(std::strtoul(colour.substr(1 + 2 * c, 2).c_str(), nullptr, 16));
+    std::vector<std::array<unsigned char, 3>> palette(std::max<size_t>(colours.size(), 1), {0x00, 0xAE, 0x42});
+    for (size_t i = 0; i < colours.size(); ++i)
+        if (colours[i].size() >= 7 && colours[i].front() == '#')
+            for (size_t c = 0; c < 3; ++c)
+                palette[i][c] = static_cast<unsigned char>(std::strtoul(colours[i].substr(1 + 2 * c, 2).c_str(), nullptr, 16));
     ThumbnailData thumb;
     thumb.set(width, height);
     std::fill(thumb.pixels.begin(), thumb.pixels.end(), 0);
@@ -65,7 +68,10 @@ ThumbnailData render_thumbnail(const indexed_triangle_set &mesh, unsigned width,
     for (Vec3d &q : p)
         q = Vec3d((q.x() - mid.x()) * scale + 0.5 * width, (q.y() - mid.y()) * scale + 0.5 * height, q.z());
     std::vector<double> depth(size_t(width) * height, -std::numeric_limits<double>::max());
-    for (const stl_triangle_vertex_indices &f : mesh.indices) {
+    for (size_t face = 0; face < mesh.indices.size(); ++face) {
+        const stl_triangle_vertex_indices &f = mesh.indices[face];
+        const size_t filament = face < filaments.size() && filaments[face] > 0 ? size_t(filaments[face] - 1) : 0;
+        const std::array<unsigned char, 3> &rgb = palette[filament < palette.size() ? filament : 0];
         const Vec3d &a = p[f[0]], &b = p[f[1]], &d = p[f[2]];
         const double area = (b.x() - a.x()) * (d.y() - a.y()) - (d.x() - a.x()) * (b.y() - a.y());
         if (std::abs(area) < 1e-12)
