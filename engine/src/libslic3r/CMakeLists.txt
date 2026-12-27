@@ -599,9 +599,9 @@ if (APPLE)
 endif ()
 
 if (PANCAKE_X86_ASM)
-    list(APPEND core_sources asm/DouglasPeucker.S asm/DouglasPeucker3.S asm/PointInPolygon.S asm/asmseams.S)
+    list(APPEND core_sources Fill/asmfill.S asm/DouglasPeucker.S asm/DouglasPeucker3.S asm/PointInPolygon.S asm/asmseams.S)
     list(APPEND libslic3r_sources asm/EmitXYE.S)
-    set_property(SOURCE MultiPoint.cpp PackedOutline.cpp Polygon.cpp GCodeWriter.cpp GCode/SeamPlacer.cpp GCode/ThreadSeams.cpp GCode/MoveArchive.cpp APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
+    set_property(SOURCE Fill/FillGyroid.cpp Fill/FillRectilinear.cpp ShortestPath.cpp MultiPoint.cpp PackedOutline.cpp Polygon.cpp GCodeWriter.cpp GCode/SeamPlacer.cpp GCode/ThreadSeams.cpp GCode/MoveArchive.cpp APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
     set_property(SOURCE GCode/MoveArchive.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 endif ()
 
