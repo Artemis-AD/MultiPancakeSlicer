@@ -273,7 +273,7 @@ func (c *Catalog) Job(lib *Library, in Request) (*SliceConfig, error) {
 		}
 		used = []int{0}
 	}
-	lo, hi, limit, err := heightRange(printer, sources, used)
+	lo, hi, limit, err := heightRange(printer, out.Config, used)
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +299,7 @@ func (c *Catalog) Job(lib *Library, in Request) (*SliceConfig, error) {
 		}
 	}
 	for _, e := range used {
-		out.heights.Limits = append(out.heights.Limits, heightLimit{e, printer.Nozzles[e].Diameter, nozzleMaxLayer(printer, sources, e)})
+		out.heights.Limits = append(out.heights.Limits, heightLimit{e, printer.Nozzles[e].Diameter, nozzleMaxLayer(printer, out.Config, e)})
 	}
 	scaled, err := scaleAcross(print.Scales, printer, used, height)
 	if err != nil {
