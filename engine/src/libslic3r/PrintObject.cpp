@@ -2654,7 +2654,7 @@ bool PrintObject::invalidate_step(PrintObjectStep step)
     if (step == posPerimeters) {
 		invalidated |= this->invalidate_steps({ posNonplanarProjection, posPrepareInfill, posInfill, posIroning, posNonplanar, posContouring, posSimplifyPath, posSimplifyInfill });
         if (this->has_support_material())
-            invalidated |= this->invalidate_steps({ posSupportMaterial, posSimplifySupportPath });
+            invalidated |= this->invalidate_steps({ posSupportMaterial, posSimplifySupportPath, posDetectOverhangsForLift });
         invalidated |= m_print->invalidate_steps({ psSkirtBrim });
     } else if (step == posPrepareInfill) {
         invalidated |= this->invalidate_steps({ posNonplanarProjection, posInfill, posIroning, posNonplanar, posContouring, posSimplifyInfill });

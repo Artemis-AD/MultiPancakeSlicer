@@ -31,7 +31,7 @@ jobs:
   platform:
     name: ${{ inputs.reference-only && 'Engine reference' || inputs.target }}
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 75
     defaults:
       run: {shell: bash}
     steps:
