@@ -36,8 +36,9 @@ static void seal_group(const LayerRegionPtrs &group, bool vase, size_t k, const 
     if (group.size() > 1)
         islands = union_safety_offset_ex(islands);
     for (size_t i = 0; i < islands.size(); ++i) {
-        const ExPolygon &island = islands[i];
-        const double     inside = 0.5 * area(offset_ex(island, -walls));
+        const ExPolygon &island   = islands[i];
+        const ExPolygons interior = offset_ex(island, -walls);
+        const double     inside   = 0.5 * area(interior);
         if (inside <= 0.)
             continue;
         int below = -1;
@@ -58,7 +59,15 @@ static void seal_group(const LayerRegionPtrs &group, bool vase, size_t k, const 
         }
         if (below < 0)
             continue;
-        const unsigned short extra = (unsigned short) (short) (vase || loops == 1 ? below % 2 : below % 2 - 1);
+        const int adjustment = vase || loops == 1 ? below % 2 : below % 2 - 1;
+        if (adjustment < 0) {
+            const Layer *lower = (*sealed)->layer()->lower_layer;
+            if (lower && !diff_ex(island, lower->lslices, ApplySafetyOffset::Yes).empty())
+                continue;
+            if (!diff_ex(island, offset_ex(interior, walls), ApplySafetyOffset::Yes).empty())
+                continue;
+        }
+        const unsigned short extra = static_cast<unsigned short>(adjustment);
         if (group.size() == 1) {
             group.front()->slices.surfaces[i].extra_perimeters = extra;
             continue;

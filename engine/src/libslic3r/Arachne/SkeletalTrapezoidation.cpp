@@ -434,7 +434,25 @@ void SkeletalTrapezoidation::constructFromDiagram(const OutlineDiagram& diagram)
 
     separatePointyQuadEndNodes();
 
-    graph.collapseSmallEdges();
+    const node_t *peak = nullptr;
+    for (const node_t &node : graph.nodes)
+        if (!peak || node.data.distance_to_boundary > peak->data.distance_to_boundary)
+            peak = &node;
+    bool split_peak = false;
+    if (peak && peak->data.distance_to_boundary > 0 &&
+        beading_strategy.getOptimalBeadCount(2 * peak->data.distance_to_boundary) == 1) {
+        for (const node_t &node : graph.nodes) {
+            if (&node != peak && node.data.distance_to_boundary == peak->data.distance_to_boundary &&
+                shorter_then(node.p - peak->p, SCALED_EPSILON)) {
+                split_peak = true;
+                break;
+            }
+        }
+    }
+    if (split_peak)
+        graph.collapseSmallEdges(SCALED_EPSILON);
+    else
+        graph.collapseSmallEdges();
 }
 
 void SkeletalTrapezoidation::separatePointyQuadEndNodes()
