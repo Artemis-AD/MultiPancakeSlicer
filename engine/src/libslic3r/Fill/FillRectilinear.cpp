@@ -2095,7 +2095,7 @@ static std::vector<MonotonicRegionLink> chain_monotonic_regions(
 			queue = queue_initial;
 			left_neighbors_unprocessed = left_neighbors_unprocessed_initial;
             assert(validate_unprocessed());
-            int first_idx = std::uniform_int_distribution<>(0, int(queue.size()) - 1)(rng);
+            int first_idx = int(rng() % queue.size());
             path.emplace_back(MonotonicRegionLink{ queue[first_idx], rng() > rng.max() / 2 });
             *(queue.begin() + first_idx) = std::move(queue.back());
             queue.pop_back();
