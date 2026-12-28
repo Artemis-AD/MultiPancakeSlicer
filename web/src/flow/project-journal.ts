@@ -1,6 +1,5 @@
 import type { DraftRef, ProjectDraft, ProjectDraftStore, ProjectFailure } from '../persist/drafts';
 import type { DraftCheckpoint, DraftCodec } from './project-recovery';
-import type { ProjectDraftInventory } from './project';
 export function createDraftJournal<D>(owner: string, storage: () => Promise<ProjectDraftStore>, codec: () => Promise<DraftCodec<D>>,
   beginMutation: (id: string) => (error?: unknown) => void = () => () => {}) {
   let serial = 0, pace = 250, tail = Promise.resolve();
@@ -48,9 +47,4 @@ export function createDraftJournal<D>(owner: string, storage: () => Promise<Proj
       if (error !== undefined) throw error;
     },
   };
-}
-
-export async function readDraftInventory(storage: () => Promise<ProjectDraftStore>, previous: ProjectDraftInventory): Promise<ProjectDraftInventory> {
-  try { return { status: 'ready', drafts: await (await storage()).listMetadata(), error: null }; }
-  catch (error) { return { ...previous, status: 'error', error: error instanceof Error ? error.message : String(error) }; }
 }

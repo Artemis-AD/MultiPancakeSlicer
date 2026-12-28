@@ -31,7 +31,6 @@ export const SECTIONS: readonly Section[] = [
     own('theme', 'Theme', panels.Theme, 'dark light system colour color mode appearance'),
     own('canvas', '3D background', panels.Canvas, 'canvas viewport dark light grey gray'),
     own('units', 'Measurements', panels.UnitsChoice, 'units millimeters inches mm in metric imperial'),
-    own('landing', 'Open on', panels.LandingChoice, 'start page default tab landing projects prepare device library'),
   ] },
   { category: 'general', title: '3D view', rows: [
     own('gridlines', 'Gridlines', panels.Gridlines, 'bed plate grid show'),

@@ -11,7 +11,7 @@ import { draftChanges, draftStorageKey, rebasedProfileDraft, removedInUseDrafts 
 import { valueBelow } from './view';
 import { profileSaveFor } from '../flow/profile-save';
 import type { ProfileDraft } from './ProfileEditor';
-import { configureLibraryWrites, knowLibrary, libraryWritesPending, LibraryWriteError, submitLibraryWrite,
+import { configureLibraryWrites, knowLibrary, libraryWritesIdle, libraryWritesPending, LibraryWriteError, submitLibraryWrite,
   type EntityKey, type LibraryChange, type LibraryWriteIntent } from './library-writes';
 import { getRecord, recordKey, sameRecord, setRecord, type AnyRecord, type FilamentRecord, type LibraryRecords, type PrinterRecord, type ProcessRecord, type RecordKind } from './records';
 import { uniqueName } from './catalog';
@@ -227,12 +227,13 @@ export async function restoreRecords(removal:RecordRemoval):Promise<void>{
 }
 
 let refreshing:Promise<void>=Promise.resolve();
-export function refreshLibrary():Promise<void>{
+export function refreshLibrary(fresh = false):Promise<void>{
   return refreshing=refreshing.then(async()=>{
+    if(fresh)await libraryWritesIdle();
     if(getState().profileLibraryLoad.state!=='ready' || libraryWritesPending())return;
     const document=await readLibrary();
     const current=getState();
-    if(libraryWritesPending() || (document.epoch===current.records.epoch && document.revision<=current.profileLibraryRevision))return;
+    if(libraryWritesPending() || (!fresh && document.epoch===current.records.epoch && document.revision<=current.profileLibraryRevision))return;
     knowLibrary(document);adoptLibrary(document,[],new Set(),[]);
   }).catch(()=>{});
 }

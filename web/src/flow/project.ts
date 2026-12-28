@@ -1,24 +1,19 @@
-import { takeLanding } from '../landing';
 import { openingBusy } from '../state/busy';
 import { useSyncExternalStore } from 'react';
 import { clearPlate } from '../actions';
-import { clearPlateJobs } from '../plater/plates';
 import { newKey, projectStore, projectStorageError, type ProjectMeta, type ProjectStore } from '../persist/backend';
-import type { DraftRef, ProjectDraft, ProjectDraftMeta } from '../persist/drafts';
 import type { DraftCheckpoint, DraftDurability, ProjectFailure } from './project-recovery';
 import { documentGeneration, leaveDocument, newDocument, onLeaveDocument, sameContents, snapshot, subscribeHistory, type Doc } from '../state/history';
 import { getState, setState, subscribeStore, toast } from '../state/store';
 import { tools } from './tools';
 import { librarySync } from './library-sync';
 import { createMachine, useMachine, type Machine, type Snapshot } from './fsm';
-import { currentRoute, urlProject, writeRoute } from './routes';
+import { currentRoute, pageTab, urlProject, writeRoute } from './routes';
 import type { createDraftJournal } from './project-journal';
 import type { AgentEdit, AgentEditRuntime } from './agent-edits';
 import { importing } from './import';
 import { writesDiscarded } from '../api/access';
 import { backoffDelay, whenReachable } from '../api/reconnect';
-import { dropPrefetched, prefetch, readPage, readProject } from './project-prefetch';
-import { forgetLeftDraft, leaveDraft, leftDraftStored } from '../persist/workspace';
 import { versionShown, versionView, versionWanted } from './version-view';
 import { acquireLease, followProjectLease, leaseRefused, leaseSettled, leaseWritable } from './project-lease';
 
@@ -40,11 +35,10 @@ export interface ProjectContext {
   allowEmpty: boolean;
 }
 export type ProjectEvent =
-  | { type: 'EDIT' } | { type: 'FLUSH' } | { type: 'RETRY' } | { type: 'BLANK' } | { type: 'OPEN' }
+  | { type: 'EDIT' } | { type: 'FLUSH' } | { type: 'RETRY' } | { type: 'BLANK' } | { type: 'OPEN'; id: string }
   | { type: 'SAVED'; id: string; name: string; savedAt: number; revision: number; objects?: number; checkpoint?: DraftCheckpoint }
   | { type: 'ERROR'; error: string; failure?: ProjectFailure }
   | { type: 'DRAFT'; id: string; durability: Exclude<DraftDurability, { state: 'none' }> }
-  | { type: 'RECOVERED'; meta: ProjectMeta; draft: ProjectDraftMeta; failure: ProjectFailure; baseObjects: number }
   | { type: 'OPENED'; meta: ProjectMeta } | { type: 'MISSING'; id: string } | { type: 'DELETED' }
   | { type: 'AGENT_EDITED'; id: string; meta: ProjectMeta; dirty: boolean }
   | { type: 'REBASE'; revision: number } | { type: 'REFUSED' } | { type: 'EMPTIED' } | { type: 'RESTORED'; revision: number } | { type: 'SAVE_AS_NEW' };
@@ -86,53 +80,19 @@ async function leaseForSave(): Promise<boolean> {
   return acquireLease(id);
 }
 const journalTools = () => import('./project-journal');
-let draftActivity: typeof import('../persist/drafts') | null = null;
 let journal: ReturnType<typeof createDraftJournal<Doc>>;
-let editedAt = 0, restoredEdit: number | null = null;
+let editedAt = 0;
 let captured: { id: string; document: Doc; revision: number; failure: ProjectFailure | null; receipt: ReturnType<typeof journal.capture> } | null = null;
-let restoredDraft: ProjectDraftMeta | null = null;
-export type ProjectDraftInventory = { status: 'loading' | 'ready' | 'error'; drafts: readonly ProjectDraftMeta[]; error: string | null };
-let draftInventory: ProjectDraftInventory = { status: 'loading', drafts: [], error: null }, draftListToken = 0;
-const draftListeners = new Set<() => void>();
-async function readProjectDrafts(): Promise<ProjectDraftInventory> {
-  const mine = ++draftListToken;
-  const result = await (await journalTools()).readDraftInventory(draftStorage, draftInventory);
-  if (mine === draftListToken) draftInventory = result;
-  if (mine === draftListToken) draftListeners.forEach((listener) => listener());
-  return draftInventory;
-}
-let draftRead: Promise<ProjectDraftInventory> | null = null, draftReadNext: Promise<ProjectDraftInventory> | null = null;
-export function refreshProjectDrafts(): Promise<ProjectDraftInventory> {
-  if (!draftRead) {
-    const read = readProjectDrafts().finally(() => { if (draftRead === read) draftRead = null; });
-    return draftRead = read;
-  }
-  return draftReadNext ??= draftRead.catch(() => {}).then(() => { draftReadNext = null; return refreshProjectDrafts(); });
-}
-function patchDrafts(change: (drafts: readonly ProjectDraftMeta[]) => ProjectDraftMeta[]) {
-  if (draftRead || draftInventory.status !== 'ready') { void refreshProjectDrafts(); return; }
-  draftInventory = { ...draftInventory, drafts: change(draftInventory.drafts) };
-  draftListeners.forEach((listener) => listener());
-}
-const covered = (draft: ProjectDraftMeta, refs: readonly DraftRef[]) => refs.some((ref) => ref.id === draft.id && draft.sequence <= ref.sequence);
-const draftsRetired = (refs: readonly DraftRef[]) => patchDrafts((drafts) => drafts.filter((d) => !covered(d, refs)));
-const draftWritten = (draft: ProjectDraft, replaced: readonly DraftRef[]) => patchDrafts((drafts) =>
-  [draftActivity!.draftMetadata(draft), ...drafts.filter((d) => d.id !== draft.id && !covered(d, replaced))].sort((a, b) => b.updatedAt - a.updatedAt));
 function checkpointProject(document = snapshot(), id = project.get().context.id, revision = project.get().context.revision,
   failure = project.get().context.failure) {
   if (project.get().context.draft.state !== 'failed' && captured?.id === id && captured.revision === revision && captured.failure === failure && sameDoc(captured.document, document)) return captured.receipt;
-  if (restoredEdit !== null) { editedAt = restoredEdit; restoredEdit = null; }
-  else if (!captured || !sameDoc(captured.document, document)) editedAt = Date.now();
-  const adopted = restoredDraft?.projectId === id && restoredDraft.id !== `${session.owner}.${id}` ? restoredDraft : null;
-  const replaced = adopted ? [{ id: adopted.id, sequence: adopted.sequence }] : [];
-  const gen = documentGeneration(), version = epoch,
-    receipt = journal.capture(id, revision, document, failure, editedAt, replaced);
-  if (adopted) void receipt.durable.then(() => { if (restoredDraft === adopted) restoredDraft = null; }, () => {});
+  if (!captured || !sameDoc(captured.document, document)) editedAt = Date.now();
+  const gen = documentGeneration(), version = epoch;
+  const receipt = journal.capture(id, revision, document, failure, editedAt);
   captured = { id, document, revision, failure, receipt };
   project.send({ type: 'DRAFT', id, durability: { state: 'pending', checkpoint: receipt.checkpoint } });
   void receipt.durable.then((draft) => {
     if (activeWrite(id, gen, version) && project.get().value !== 'saved') project.send({ type: 'DRAFT', id, durability: { state: 'durable', checkpoint: receipt.checkpoint, updatedAt: draft.updatedAt } });
-    dropPrefetched(); draftWritten(draft, replaced);
   }, (error: unknown) => {
     if (activeWrite(id, gen, version)) project.send({ type: 'DRAFT', id, durability: { state: 'failed', checkpoint: receipt.checkpoint, message: errorText(error) } });
   });
@@ -142,32 +102,26 @@ function draftKept(send: typeof import('../persist/leaving-draft').sendLeavingDr
   const { id, revision, draft } = project.get().context, document = snapshot();
   if (draft.state === 'durable' && captured?.id === id && (sameDoc(captured.document, document) || sameContents(captured.document, document))) return true;
   if (project.get().value === 'failed' || draft.state === 'failed' || !navigator.onLine || librarySync.get().value === 'reconnecting') return false;
-  const replaced = restoredDraft?.projectId === id && restoredDraft.id !== `${session.owner}.${id}` ? [{ id: restoredDraft.id, sequence: restoredDraft.sequence }] : [];
-  const checkpoint = journal.leaving(id), kept = send(checkpoint, session.owner, id, revision, document, Date.now(), replaced);
-  if (kept) leaveDraft(checkpoint.id);
-  return kept;
+  return send(journal.leaving(id), session.owner, id, revision, document, Date.now(), []);
 }
-const UNSAVED = 'unsavedProject';
-export function writeProjectRoute(replace = false) {
+function writeProjectRoute(replace = false) {
   const { id, savedAt } = project.get().context;
-  if (savedAt) { writeRoute(`/p/${id}`, replace); return; }
-  writeRoute('/', replace);
-  if (hasUnsavedProject()) history.replaceState({ ...history.state, [UNSAVED]: id }, '');
+  writeRoute(savedAt ? '/p/' + encodeURIComponent(id) : '/', replace);
 }
 let retries = 0, cancelRetry: (() => void) | null = null;
 function retryUnavailable() {
   const { value, context } = project.get();
   if (value === 'saved') retries = 0;
-  if (value !== 'failed' || context.failure?.kind !== 'unavailable' || cancelRetry || retries >= 30) return;
+  if (value !== 'failed' || context.loadError || context.failure?.kind !== 'unavailable' || cancelRetry || retries >= 30) return;
   cancelRetry = whenReachable(backoffDelay(retries, 1000, 10_000), () => {
     cancelRetry = null;
     const now = project.get();
-    if (now.value === 'failed' && now.context.failure?.kind === 'unavailable') { retries++; void retryProject(); }
+    if (now.value === 'failed' && !now.context.loadError && now.context.failure?.kind === 'unavailable') { retries++; void retryProject(); }
   });
 }
 function routeSavedProject() {
   const c = project.get().context;
-  if (c.savedAt && !routing && getState().tab !== 'projects' && currentRoute().kind === 'blank') writeRoute(`/p/${c.id}`, true);
+  if (c.origin === 'saved' && c.savedAt && !routing && !pageTab(getState().tab) && currentRoute().kind === 'blank') writeProjectRoute(true);
 }
 function hasUnsavedProject() {
   const { value, context } = project.get();
@@ -207,17 +161,9 @@ const failed = [
 const draftUpdate = { guard: (c: ProjectContext, e: Extract<ProjectEvent, { type: 'DRAFT' }>) => c.id === e.id &&
   (c.draft.state === 'none' || c.draft.checkpoint.sequence <= e.durability.checkpoint.sequence),
   action: (_: ProjectContext, e: Extract<ProjectEvent, { type: 'DRAFT' }>) => ({ draft: e.durability }) };
-const recoveredWith = (_: ProjectContext, e: Extract<ProjectEvent, { type: 'RECOVERED' }>): Partial<ProjectContext> => ({
-  ...e.meta, revision: e.draft.baseRevision, origin: 'loaded', error: e.failure.message, failure: e.failure, dirty: true, loadError: false,
-  loaded: { revision: e.draft.baseRevision, objects: e.baseObjects }, allowEmpty: false,
-  draft: { state: 'durable', checkpoint: { id: e.draft.id, sequence: e.draft.sequence }, updatedAt: e.draft.updatedAt },
-});
-const recovered = [
-  { target: 'conflict', guard: (_: ProjectContext, e: Extract<ProjectEvent, { type: 'RECOVERED' }>) => e.failure.kind === 'conflict', action: recoveredWith },
-  { target: 'failed', action: recoveredWith },
-] as const;
-const leave = { ERROR: failed, DRAFT: draftUpdate, RECOVERED: recovered, BLANK: 'blank', OPEN: { target: 'opening', action: () => ({ loaded: null }) }, DELETED: 'deleted',
-  MISSING: { target: 'missing', action: (_: ProjectContext, e: { id: string }) => ({ id: e.id, dirty: false, loaded: null }) },
+const leave = { ERROR: failed, DRAFT: draftUpdate, BLANK: 'blank', DELETED: 'deleted',
+  OPEN: { target: 'opening', action: (_: ProjectContext, e: { id: string }) => ({ ...blank(), id: e.id, loaded: null }) },
+  MISSING: { target: 'missing', action: (_: ProjectContext, e: { id: string }) => ({ ...blank(), id: e.id, loaded: null }) },
   EMPTIED: { action: () => ({ allowEmpty: true }) } } as const;
 const writable = (c: ProjectContext) => !blocksAutosave(c.failure) && leaseWritable();
 const agentPatch = (c: ProjectContext, e: Extract<ProjectEvent, { type: 'AGENT_EDITED' }>): Partial<ProjectContext> => ({
@@ -318,11 +264,6 @@ function projectSaved(meta: ProjectMeta | undefined) {
   list = [meta, ...list.filter((p) => p.id !== meta.id)].sort((a, b) => b.savedAt - a.savedAt);
   listeners.forEach((f) => f());
 }
-export function prefetchProject(id: string) {
-  const storage = store;
-  if (!storage || id === project.get().context.id) return;
-  prefetch(id, (signal) => readProject(id, storage, draftStorage, signal));
-}
 function adopt(f: () => void) {
   adopting = true;
   try { f(); } finally { adopting = false; leaving = false; }
@@ -330,9 +271,8 @@ function adopt(f: () => void) {
   observed = snapshot();
 }
 
-const publish = () => dropPrefetched();
 function editedByAgent({ project: id, revision, meta }: AgentEdit) {
-  dropPrefetched(); projectSaved(meta);
+  projectSaved(meta);
   void queue.then(async () => {
     const { value, context } = project.get();
     if (id !== context.id || value === 'opening' || revision !== context.revision + 1) return;
@@ -356,38 +296,63 @@ const agentRuntime: AgentEditRuntime = {
 };
 
 let routeVersion = 0;
-const notFound = () => toast('project_not_found', undefined, { action: { label: 'Projects', run: () => showProjects() } });
-async function route() {
-  const mine = ++routeVersion;
-  const r = currentRoute();
+function cancelOpen() {
+  opened.abort();
+  opening++;
+  openingBusy.end();
+}
+function resetBlank() {
+  epoch++;
+  captured = null;
+  versionView.send({ type: 'LATEST' });
+  adopt(() => { leaveDocument(); clearPlate(); newDocument(true); });
+  project.send({ type: 'BLANK' });
+}
+async function route(initial = false) {
+  const mine = ++routeVersion, r = currentRoute();
   routing = true;
   try {
-    if (r.kind === 'projects') {
-      opening++; await flushProject().catch(() => {});
-      if (mine !== routeVersion) return;
-      if ((project.get().value === 'opening' || project.get().value === 'missing')) project.send({ type: 'BLANK' });
-      openingBusy.end(); setState({ tab: 'projects' });
-      if (listStatus.state === 'ready') refreshList();
-    }
-    else if (r.kind === 'project') {
+    if (r.kind === 'project') {
       await openProject(r.id, { history: false });
-      if (mine === routeVersion && project.get().value === 'missing') { notFound(); writeRoute('/', true); await route(); }
+      return;
     }
-    else if (r.kind === 'blank') {
-      await flushProject();
+    cancelOpen();
+    if (r.kind === 'blank' || r.kind === 'missing') {
+      if (!project.get().context.loadError) await flushProject();
       if (mine !== routeVersion) return;
-      epoch++; opening++;
-      const s = getState();
-      if (project.get().value !== 'blank' || s.objects.length || s.project || s.projectPlates.length) adopt(() => { leaveDocument(); clearPlateJobs(); clearPlate(); newDocument(true); });
-      versionView.send({ type: 'LATEST' });
-      project.send({ type: 'BLANK' }); setState((s) => ({ tab: takeLanding(s.tab) }));
-    } else { writeRoute('/', true); await route(); }
+      if (!initial) await (await import('../profiles/transactions')).refreshLibrary(true);
+      if (mine !== routeVersion) return;
+      resetBlank();
+      if (r.kind === 'missing') project.send({ type: 'MISSING', id: '' });
+      return;
+    }
+    if (project.get().value === 'opening' || project.get().value === 'missing' || project.get().context.loadError) resetBlank();
+    setState({ tab: r.kind });
+    if (r.kind === 'projects' && listStatus.state === 'ready') refreshList();
+    if (hasUnsavedProject()) await flushProject().catch(() => {});
   } catch (e) { toast('project_failed', { detail: errorText(e) }); }
   finally { if (mine === routeVersion) routing = false; }
+}
+function followTabs() {
+  let last = getState().tab;
+  subscribeStore(() => {
+    const tab = getState().tab, from = last;
+    last = tab;
+    if (tab === from || adopting || leaving) return;
+    if (pageTab(tab)) {
+      if (currentRoute().kind === tab) return;
+      writeRoute('/' + tab);
+      if (journal) void route();
+    } else if (pageTab(from) && project.get().value !== 'opening') {
+      routeVersion++; routing = false;
+      writeProjectRoute();
+    }
+  });
 }
 let started: Promise<void> | null = null;
 export function startProjects(ready: Promise<unknown> = Promise.resolve()): Promise<void> {
   if (started) return started;
+  followTabs();
   started = start(ready);
   window.orcaDesktop?.onBeforeClose?.(async () => { await started; await flushProject(); await (await import('../saved-preferences')).flushSavedPreferences(); });
   window.orcaDesktop?.onPendingSaves?.(async () => (hasUnsavedProject() ? 1 : 0)
@@ -399,25 +364,17 @@ async function start(ready: Promise<unknown>) {
   const listed = projectStore();
   const page = urlProject();
   if (page) void import('../plater/geometry').then(({ request }) => request({ type: 'stats', positions: new Float32Array(9), index: null }, () => {})).catch(() => {});
-  void listed.then(async (s) => {
-    if (!s || !page) return;
-    await leftDraftStored();
-    if (urlProject() === page) prefetch(page, (signal) => readPage(page, s, draftStorage, signal));
-  });
+  void import('../persist/service-session').then(({ loadServiceSession }) => loadServiceSession()).catch(() => {});
   await ready.catch(() => {});
   const [recovery, drafts, { createDraftJournal }, { sendLeavingDraft }] = await modules;
-  recoveryCore = recovery; draftActivity = drafts;
+  recoveryCore = recovery;
   store = await listed ?? await projectStore(true);
-  journal = createDraftJournal<Doc>(session.owner, draftStorage, codec, (id) => draftActivity!.beginProjectDraftMutation(id));
-  void import('../persist/service-session').then(({ loadServiceSession }) => loadServiceSession()).catch(() => {});
+  journal = createDraftJournal<Doc>(session.owner, draftStorage, codec, (id) => drafts.beginProjectDraftMutation(id));
   observed = snapshot();
   const observe = () => {
     if (tools.get().value === 'dragging') return;
     if (adopting || versionShown() || leaving) return;
-    if (project.get().value === 'opening' || project.get().value === 'missing' || project.get().context.loadError || !project.get().context.loaded) {
-      if (getState().tab === 'projects' && !routing) showProjects();
-      return;
-    }
+    if (project.get().context.loadError || !project.get().context.loaded) return;
     const doc = snapshot();
     const before = observed; observed = doc;
     const empty = !doc.project && !doc.projectName && !doc.objects.length && !doc.projectPlates.some((p) => p.objects.length);
@@ -425,19 +382,12 @@ async function start(ready: Promise<unknown>) {
     if (!sameDoc(before, doc) && !(before && sameContents(before, doc)) && !uneditedBlank) {
       checkpointProject(doc);
       project.send({ type: 'EDIT' });
-      if (getState().tab !== 'projects' && !routing) writeProjectRoute(!project.get().context.savedAt);
-    }
-    if (!routing) {
-      const r = currentRoute(), tab = getState().tab;
-      if (tab === 'projects' && r.kind !== 'projects') writeRoute('/projects');
-      else if (tab !== 'projects' && r.kind === 'projects') writeProjectRoute();
     }
   };
   subscribeStore(observe);
   tools.subscribe(observe);
   project.subscribe(routeSavedProject);
   project.subscribe(retryUnavailable);
-  project.subscribe(({ value }) => { if (value === 'saved') forgetLeftDraft(); });
   onLeaveDocument(() => {
     if (versionShown()) return;
     if (hasUnsavedProject()) checkpointProject();
@@ -455,15 +405,15 @@ async function start(ready: Promise<unknown>) {
     if (adopting || documentGeneration() === generation) return;
     versionView.send({ type: 'LATEST' });
     if (hasUnsavedProject() && observed) checkpointProject(observed);
-    generation = documentGeneration(); epoch++; opening++;
+    generation = documentGeneration(); epoch++; cancelOpen(); captured = null;
+    routeVersion++; routing = false;
     previous = project.get().context.id;
     observed = snapshot();
     project.send({ type: 'BLANK' });
-    if (!routing) writeRoute('/');
+    writeRoute('/');
     if (observed.objects.length || observed.project) {
       checkpointProject(observed);
       project.send({ type: 'EDIT' });
-      if (!routing) writeProjectRoute(true);
     }
   });
   const flush = () => { void journal.flush().catch(() => {}); void flushProject().catch(() => {}); };
@@ -487,16 +437,13 @@ async function start(ready: Promise<unknown>) {
     return leaseFor === context.id ? context.id : null;
   };
   followProjectLease(leased, (f) => project.subscribe(f), () => project.send({ type: 'FLUSH' }));
-  refreshList(); void refreshProjectDrafts();
-  await leftDraftStored();
-  const unsaved: unknown = currentRoute().kind === 'blank' ? history.state?.[UNSAVED] : null;
-  if (currentRoute().kind === 'blank' && observed && (observed.objects.length || observed.project)) {
+  refreshList();
+  if (currentRoute().kind === 'blank' && (observed.objects.length || observed.project)) {
     checkpointProject(observed);
-    project.send({ type: 'EDIT' }); writeProjectRoute(true);
-  } else if (!(typeof unsaved === 'string' && await resumeUnsaved(unsaved)) && !(currentRoute().kind === 'blank' && await resumeOrphaned())) await route();
+    project.send({ type: 'EDIT' });
+  } else await route(true);
   if (!store) project.send({ type: 'ERROR', error: projectStorageError() });
   void (await import('./boot')).startFlows();
-  (await import('./workspace')).followWorkspace();
 }
 
 export const storing = () => !!store;
@@ -527,7 +474,6 @@ export async function retryProject() {
     if ((project.get().context.loadError || project.get().context.failure?.name === 'ProjectNotLoadedError') && r.kind === 'project') {
       await openProject(r.id, { reload: true }); void (await import('./boot')).startFlows(); return;
     }
-    await (await recoveryActions()).dropDuplicateDrafts(recoveryRuntime);
     if (!await leaseForSave()) return;
     known.clear(); project.send({ type: 'RETRY' }); await flushProject();
     void (await import('./boot')).startFlows();
@@ -547,22 +493,6 @@ export const viewProjectVersion = async (id: string, record: { meta: ProjectMeta
   });
 export const copyProjectVersion = async (id: string, record: { doc: import('../persist/backend').StoredDocBase }, name: string) =>
   (await recoveryActions()).copyProjectVersion(recoveryRuntime, id, record, name);
-async function resumeUnsaved(id: string) {
-  routing = true;
-  try {
-    const resumed = await (await recoveryActions()).resumeUnsavedProject(recoveryRuntime, id);
-    if (!resumed) history.replaceState({ ...history.state, [UNSAVED]: undefined }, '');
-    return resumed;
-  }
-  catch (e) { toast('project_failed_3', { detail: errorText(e) }); return false; }
-  finally { routing = false; routeSavedProject(); }
-}
-async function resumeOrphaned() {
-  routing = true;
-  try { return await (await recoveryActions()).resumeOrphanedProject(recoveryRuntime); }
-  catch (e) { toast('resume_orphaned_failed', { detail: errorText(e) }); return false; }
-  finally { routing = false; routeSavedProject(); }
-}
 export const leaveProjectVersion = (id: string) => openProject(id, { reload: true });
 export async function restoreProjectVersion() {
   if (!versionShown()) return;
@@ -576,11 +506,10 @@ export async function restoreProjectVersion() {
 const recoveryActions = () => import('./project-recovery-actions');
 const recoveryRuntime: import('./project-recovery-actions').RecoveryRuntime = {
   storage: () => store, removed, checkpoint: () => checkpointProject(),
-  hasUnsaved: hasUnsavedProject, waitForWrites: () => queue, beginOpen: (id) => { dropPrefetched(id); opened.abort(); opened = new AbortController(); return ++opening; }, openSignal: () => opened.signal,
+  hasUnsaved: hasUnsavedProject, waitForWrites: () => queue, beginOpen: () => { opened.abort(); opened = new AbortController(); return ++opening; }, openSignal: () => opened.signal,
   invalidateWrites: () => { epoch++; }, isCurrent: (mine) => mine === opening, adopt,
-  previous: (id) => { previous = id; }, restored: () => restoredDraft, setRestored: (draft) => { restoredDraft = draft; },
-  resetCaptured: () => { captured = null; }, restoreEditedAt: (at: number) => { restoredEdit = at; }, checkpointRecovered: (id, revision, failure) => checkpointProject(snapshot(), id, revision, failure),
-  drafts: draftStorage, refreshDrafts: refreshProjectDrafts, known, session, publish, refreshList, projectSaved, draftsRetired, activeWrite,
+  previous: (id) => { previous = id; }, resetCaptured: () => { captured = null; },
+  drafts: draftStorage, known, refreshList, projectSaved, activeWrite,
 };
 export const keepProjectVersion = async () => { if (await leaseForSave()) await (await recoveryActions()).keepProjectVersion(recoveryRuntime); };
 export const reloadProject = async () => (await recoveryActions()).reloadProject(recoveryRuntime);

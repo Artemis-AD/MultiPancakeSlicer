@@ -333,7 +333,7 @@ export function newProject(preserveProfiles = false):Promise<boolean> {
   creatingProject=(async()=>{
     const offerUndo=await replacePlate('New Project','Start a new project? Anything currently on the plate will be cleared.');
     if(!offerUndo)return false;
-    if (!preserveProfiles) await (await import('./profiles/transactions')).refreshLibrary();
+    if (!preserveProfiles) await (await import('./profiles/transactions')).refreshLibrary(true);
     leaveDocument(); clearPlate(preserveProfiles); newDocument(true); offerUndo();
     return true;
   })().finally(()=>{creatingProject=null;});

@@ -9,8 +9,8 @@ import { catalogList } from '../catalog/read';
 import { addCatalogProducts } from '../profiles/catalog-add';
 import { patchServiceSession, sessionDocument } from '../persist/service-session';
 import { jsonWrite, serviceJson } from '../persist/service';
-import { bootNotice, bootProject, type SlotOfferWire } from '../boot-shape';
-import { routing, urlProject } from './routes';
+import type { SlotOfferWire } from '../boot-shape';
+import { urlProject as openProject } from './routes';
 import { listed } from '../components/ProjectNotice';
 
 export interface SlotOffer { strip: Strip; values: (Config | undefined)[]; notes: string[]; differs: boolean; same: boolean;
@@ -31,9 +31,8 @@ const fromWire = (o: SlotOfferWire): SlotOffer =>
     values: (o.values ?? []).map((v) => (v ?? undefined) as Config | undefined), notes: o.notes, differs: o.differs, same: o.same, placed: o.placed });
 const answered = (wire: SlotOfferWire | null): SlotOffer => { if (!wire) throw new Error('the service sent no answer'); return fromWire(wire); };
 const shown = (o: SlotOffer) => o.differs || o.same || o.notes.length > 0;
-const served = bootNotice(urlProject());
 export const projectSlots = createMachine<ChoiceState, ChoiceEvent, ChoiceContext>({
-  id: 'project-slots', initial: served ? 'offered' : 'none', strict: true, context: { offer: served ? fromWire(served.offer) : null },
+  id: 'project-slots', initial: 'none', strict: true, context: { offer: null },
   states: {
     none: { on: decided },
     offered: { on: { ...decided, KEEP: 'kept', DISMISS: 'dismissed', USE: { target: 'used', action: (c) => { void use(c.offer!); } } } },
@@ -55,7 +54,6 @@ export function noticeOf(value: ChoiceState, o: SlotOffer | null, error?: string
   return choice || notes.length ? { choice, adds: choice ? offerAddsText(o!) : '', notes, same: choice && o!.same } : null;
 }
 
-const openProject = () => { const r = routing.get(); return r.value === 'project' ? r.context.id : urlProject(); };
 type StoredChoice = { at: number; dismissed?: true };
 const dismissed = (id: string) => !!(sessionDocument().projectSlotNotices as Record<string, StoredChoice> | undefined)?.[id]?.dismissed;
 function ownStrip(strip: Strip | null) {
@@ -100,19 +98,16 @@ async function use(o: SlotOffer) {
 }
 
 let waiting: (() => void) | null = null;
-let servedFor = bootProject();
 
 export async function documentOffer(doc: { printer?: string; filamentEdits?: Record<string, Config>; projectSlotValues?: (Config | null)[] | null } & Parameters<typeof documentStrip>[0]): Promise<SlotOffer | Error | null> {
   const strip = documentStrip(doc);
-  if (!strip || servedFor && servedFor === openProject()) return null;
+  if (!strip) return null;
   return serviceJson<SlotOfferWire>(appUrl('/api/slot-offer'), jsonWrite('POST', { printer: doc.printer || getState().printer, strip,
     values: doc.projectSlotValues ?? [], edits: doc.filamentEdits ?? {} })).then(answered).catch((e: unknown) => e instanceof Error ? e : new Error(String(e)));
 }
 export function settleOffer(o: SlotOffer | Error | null): void {
   waiting?.(); waiting = null;
   const id = openProject();
-  if (id && id === servedFor) { servedFor = null; if (projectSlots.get().value !== 'offered') ownStrip(null); return; }
-  servedFor = null;
   if (id && dismissed(id)) projectSlots.send({ type: 'DISMISS' });
   else if (o instanceof Error) projectSlots.send({ type: 'FAIL', error: o.message });
   else if (o && shown(o)) projectSlots.send({ type: 'OFFER', offer: o });
@@ -121,8 +116,6 @@ export function settleOffer(o: SlotOffer | Error | null): void {
 export function offerStrip(strip: Strip | null, values: (Config | undefined)[] = []): void {
   waiting?.(); waiting = null;
   const id = openProject();
-  if (id && id === servedFor) { servedFor = null; return; }
-  servedFor = null;
   let cancelled = false;
   const decide = async () => {
     if (!strip) { projectSlots.send({ type: 'NONE' }); return; }
@@ -141,6 +134,5 @@ export function offerStrip(strip: Strip | null, values: (Config | undefined)[] =
   waiting = () => { cancelled = true; stop(); };
 }
 onLeaveDocument(() => {
-  if (servedFor && servedFor === urlProject()) return;
-  servedFor = null; waiting?.(); waiting = null; projectSlots.send({ type: 'RESET' });
+  waiting?.(); waiting = null; projectSlots.send({ type: 'RESET' });
 });
