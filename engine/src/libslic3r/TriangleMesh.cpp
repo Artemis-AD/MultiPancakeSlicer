@@ -1278,7 +1278,7 @@ static RepairedMeshErrors repair_pass(indexed_triangle_set &its, float max_hole_
             queue.assign(1, seed);
             patch[seed]  = seed;
             size_t flips = 0;
-            bool open = false, junction_edge = false;
+            bool open = false, junction_edge = false, high_valence = false;
             for (size_t q = 0; q < queue.size(); ++ q) {
                 const int f = queue[q];
                 for (int i = 0; i < 3; ++ i) {
@@ -1291,6 +1291,7 @@ static RepairedMeshErrors repair_pass(indexed_triangle_set &its, float max_hole_
                             junction_edge = true;
                         }
                         open |= edges.valence[fe] == 1;
+                        high_valence |= edges.valence[fe] >= 4;
                         continue;
                     }
                     const int tw = edges.twin(fe), g = tw / 3;
@@ -1312,7 +1313,7 @@ static RepairedMeshErrors repair_pass(indexed_triangle_set &its, float max_hole_
                 }
                 continue;
             }
-            if (open ? faces_inward(queue) : 2 * flips > queue.size())
+            if ((open || high_valence) ? faces_inward(queue) : 2 * flips > queue.size())
                 for (int f : queue)
                     flip[f] = ! flip[f];
         }

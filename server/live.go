@@ -159,6 +159,14 @@ func (e *liveEngine) start(m *JobManager) error {
 		for s.Scan() {
 			e.lines <- liveLine{stream, s.Text()}
 		}
+		if err := s.Err(); err != nil {
+			log.Printf("warm engine %s scanner error: %v", stream, err)
+			if e.cmd.Cancel != nil {
+				e.cmd.Cancel()
+			} else if e.cmd.Process != nil {
+				e.cmd.Process.Kill()
+			}
+		}
 		io.Copy(io.Discard, r)
 	}
 	go read("stdout", stdout)

@@ -284,7 +284,7 @@ void LiveSession::show_draft(Print &print)
     m_layers_change = !live_layers_ready(print);
     if (!m_focus || m_changed.empty())
         return;
-    if (const std::string frame = live_draft(print, *m_focus, m_changed); !frame.empty())
+    if (const std::string frame = live_draft(print, *m_focus, m_changed); !frame.empty() && frame.size() <= (4u << 20))
         std::cout << "live_frame draft " << frame << std::endl;
 }
 
@@ -292,7 +292,7 @@ void LiveSession::show_layer(const Print &print)
 {
     if (!m_focus || !m_layers_change)
         return;
-    if (const std::string frame = live_layer(print, *m_focus); !frame.empty())
+    if (const std::string frame = live_layer(print, *m_focus); !frame.empty() && frame.size() <= (4u << 20))
         std::cout << "live_frame layer " << frame << std::endl;
 }
 

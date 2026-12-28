@@ -129,6 +129,7 @@ func (j *Job) setStateLocked(s JobState, reason string) bool {
 	}
 	if s.Finished() {
 		j.finished = t.At
+		j.frame = nil
 		if !j.stageStarted.IsZero() {
 			j.stageDurations[j.stage] = t.At.Sub(j.stageStarted).Seconds()
 		}

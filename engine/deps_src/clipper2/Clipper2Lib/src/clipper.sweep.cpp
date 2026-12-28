@@ -3,6 +3,9 @@
 
 #ifdef PANCAKE_X86_ASM
 #include "asmclip.h"
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 
 namespace Clipper2Lib {
 
@@ -49,6 +52,10 @@ namespace Clipper2Lib {
   bool FlatSweepReady()
   {
     static const bool ready = [] {
+#ifdef __linux__
+      struct rlimit rl {};
+      if (getrlimit(RLIMIT_AS, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) return false;
+#endif
       return !std::getenv("PANCAKE_DISABLE_ASMCLIP") && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") &&
         __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("bmi") &&
         __builtin_cpu_supports("bmi2") && __builtin_cpu_supports("lzcnt") && __builtin_cpu_supports("popcnt");

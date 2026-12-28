@@ -100,7 +100,7 @@ var settingDefs = func() []settingDef {
 	liveEngines := intSetting("live_engines", "", "ORCA_WEB_LIVE_ENGINES", "", 0, 16, func(c *Config) *int { return &c.LiveEngines })
 	liveEngines.usable = func(c *Config) bool { return engineOffers(c.Tool, "--serve") }
 	liveMemory := intSetting("live_memory_mb", "", "ORCA_WEB_LIVE_MEMORY_MB", "MB", 0, 1<<20, func(c *Config) *int { return &c.LiveMemoryMB })
-	liveMemory.usable = liveEngines.usable
+	liveMemory.usable = func(c *Config) bool { return liveMemorySupported && liveEngines.usable(c) }
 	return []settingDef{
 		intSetting("max_jobs", "max-jobs", "ORCA_WEB_MAX_JOBS", "", 1, 64, func(c *Config) *int { return &c.MaxJobs }),
 		threads,

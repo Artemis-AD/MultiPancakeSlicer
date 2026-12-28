@@ -112,7 +112,7 @@ jobs:
         if: "!inputs.reference-only"
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
-          while (( SECONDS < 900 )); do
+          while (( SECONDS < 2700 )); do
             rc=0; .github/scripts/build/prebuilt.sh fetch "${{ steps.keys.outputs.reference }}" desktop/build/reference || rc=$?
             case $rc in
               0) exit 0 ;;
@@ -127,7 +127,7 @@ jobs:
             fi
             sleep 15
           done
-          echo "::error::Engine reference was not published within 15 minutes"
+          echo "::error::Engine reference was not published within 45 minutes"
           exit 1
       - name: Qualify and stage payload
         if: "!inputs.reference-only || steps.refcheck.outputs.hit == 'false'"

@@ -41,7 +41,7 @@ interface AutoContext { run: AutoRun | null; refused: string | null }
 
 const drop = (c: AutoContext) => { c.run?.stop(); dropStandby(); return { run: null }; };
 const fail = (c: AutoContext, e: { run: AutoRun; again?: boolean }) => (clearLiveFrame(), { ...drop(c), ...(e.again ? {} : { refused: e.run.signature }) });
-const refuse = { target: 'idle', action: (c: AutoContext, e: { signature: string }) => ({ ...drop(c), refused: e.signature }) } as const;
+const refuse = { target: 'idle', action: (c: AutoContext, e: { signature: string }) => (clearLiveFrame(), { ...drop(c), refused: e.signature }) } as const;
 const mine = (c: AutoContext, e: { run: AutoRun }) => c.run === e.run;
 const live = { EDIT: { target: 'waiting', action: drop }, STOP: { target: 'idle', action: (c: AutoContext) => { clearLiveFrame(); return drop(c); } }, TAKE: { target: 'idle', action: () => ({ run: null }) }, REFUSE: refuse } as const;
 
