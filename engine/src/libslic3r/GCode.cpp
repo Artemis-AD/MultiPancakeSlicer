@@ -13032,14 +13032,15 @@ void GCode::_extrude(std::string &gcode, const ExtrusionPath &path, const std::s
             throw Slic3r::InvalidArgument("Invalid speed");
         }
     }
-    double filament_max_volumetric_speed = FILAMENT_CONFIG(filament_max_volumetric_speed);
-    if (FILAMENT_CONFIG(filament_adaptive_volumetric_speed)){
-        double fitted_value = calc_max_volumetric_speed(path.height, path.width, FILAMENT_CONFIG(volumetric_speed_coefficients));
-        filament_max_volumetric_speed = std::min(filament_max_volumetric_speed, fitted_value);
+    double max_flow = FILAMENT_CONFIG(filament_max_volumetric_speed);
+    if (FILAMENT_CONFIG(filament_adaptive_volumetric_speed)) {
+        const double fit = calc_max_volumetric_speed(path.height, path.width, FILAMENT_CONFIG(volumetric_speed_coefficients));
+        if (fit > 0. && fit < std::numeric_limits<double>::max() && (max_flow <= 0. || fit < max_flow))
+            max_flow = fit;
     }
-
+    const double flow_speed_limit = max_flow > 0. && _mm3_per_mm > 0. ? max_flow / _mm3_per_mm : std::numeric_limits<double>::max();
     if (speed == 0)
-        speed = filament_max_volumetric_speed / _mm3_per_mm;
+        speed = max_flow / _mm3_per_mm;
     const double curved_shell_speed = z_absolute && path.nonplanar_source ? 0.01 * m_config.nonplanar_curved_shell_speed.value : 1.;
     if (curved_shell_speed > 1.)
         speed *= curved_shell_speed;
@@ -13092,38 +13093,15 @@ void GCode::_extrude(std::string &gcode, const ExtrusionPath &path, const std::s
         if (skirt_speed > 0.0)
         speed = skirt_speed;
     }
-    if (FILAMENT_CONFIG(filament_max_volumetric_speed) > 0) {
-        speed = std::min(speed, FILAMENT_CONFIG(filament_max_volumetric_speed) / _mm3_per_mm);
-    }
-{
-    double ref_speed = speed;
-    if (path.role() == erExternalPerimeter && !m_emitting_loop_pile
-        && m_config.resonance_avoidance.value) {
-
-        if (ref_speed > m_config.max_resonance_avoidance_speed.value) {
-            m_resonance_avoidance = false;
-        }
-
-        if (FILAMENT_CONFIG(filament_max_volumetric_speed) > 0) {
-            speed = std::min(
-                speed,
-                FILAMENT_CONFIG(filament_max_volumetric_speed) / _mm3_per_mm
-            );
-        }
-
-        if (m_resonance_avoidance && speed < m_config.max_resonance_avoidance_speed.value) {
-            if (speed < m_config.min_resonance_avoidance_speed.value +
-                            ((m_config.max_resonance_avoidance_speed.value - m_config.min_resonance_avoidance_speed.value) / 2)) {
-                speed = std::min(speed, m_config.min_resonance_avoidance_speed.value);
-            } else {
-                speed = m_config.max_resonance_avoidance_speed.value;
-            }
-        }
-
+    speed = std::min(speed, flow_speed_limit);
+    if (path.role() == erExternalPerimeter && !m_emitting_loop_pile && m_config.resonance_avoidance.value) {
+        const double low  = m_config.min_resonance_avoidance_speed.value;
+        const double high = m_config.max_resonance_avoidance_speed.value;
+        if (m_resonance_avoidance && speed < high)
+            speed = high > flow_speed_limit || speed < (low + high) / 2. ? std::min(speed, low) : high;
         m_resonance_avoidance = true;
     }
-}
-    
+
     bool variable_speed = false;
     std::vector<ProcessedPoint> new_points {};
 
