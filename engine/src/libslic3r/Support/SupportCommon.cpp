@@ -1,3 +1,4 @@
+#include "../AABBTreeLines.hpp"
 #include "../ClipperUtils.hpp"
 #include "../ClipperZUtils.hpp"
 #include "../ExtrusionEntityCollection.hpp"
@@ -152,11 +153,10 @@ std::pair<SupportGeneratorLayersPtr, SupportGeneratorLayersPtr> generate_interfa
         const bool                 smooth_supports        = support_params.support_style != smsGrid;
         SupportGeneratorLayersPtr &interface_layers       = base_and_interface_layers.first;
         SupportGeneratorLayersPtr &base_interface_layers  = base_and_interface_layers.second;
-        const bool organic_tree = support_params.support_style == smsTreeOrganic;
         const size_t num_top_interface_layers         = support_params.has_top_contacts ?
                                                         support_params.num_top_interface_layers - 1 : 0;
         const size_t num_bottom_interface_layers      = support_params.has_bottom_contacts ?
-                                                        support_params.num_bottom_interface_layers - (organic_tree ? 0 : 1) : 0;
+                                                        support_params.num_bottom_interface_layers - 1 : 0;
         const size_t num_top_base_interface_layers    = std::min(support_params.num_top_base_interface_layers,    num_top_interface_layers);
         const size_t num_bottom_base_interface_layers = std::min(support_params.num_bottom_base_interface_layers, num_bottom_interface_layers);
         const size_t num_top_interface_layers_only    = num_top_interface_layers    - num_top_base_interface_layers;
@@ -444,6 +444,50 @@ SupportGeneratorLayersPtr generate_raft_base(
     return raft_layers;
 }
 
+static void remove_interface_retraces(Polylines &paths, double spacing)
+{
+    paths.erase(std::remove_if(paths.begin(), paths.end(), [](const Polyline &path) { return path.size() < 2; }), paths.end());
+    for (Polyline &path : paths)
+        path.simplify(SCALED_RESOLUTION);
+    const AABBTreeLines::LinesDistancer<Line> index(to_lines(paths));
+    const double clearance = 0.5 * spacing;
+    Polylines result;
+    result.reserve(paths.size());
+    size_t line_idx = 0;
+    for (Polyline &path : paths) {
+        size_t first = 0;
+        auto keep = [&](size_t last) {
+            if (last > first) {
+                Polyline section(Points(path.points.begin() + first, path.points.begin() + last + 1));
+                if (section.length() >= clearance)
+                    result.emplace_back(std::move(section));
+            }
+        };
+        for (size_t i = 1; i < path.size(); ++i, ++line_idx) {
+            const Line &line = index.get_line(line_idx);
+            const double length = line.length();
+            if (length < 2 * spacing)
+                continue;
+            for (size_t j : index.all_lines_in_radius(line.a, clearance)) {
+                const Line &other = index.get_line(j);
+                const double other_length = other.length();
+                if (other_length < length || (other_length == length && j >= line_idx))
+                    continue;
+                if (other.distance_to_squared(line.b) < sqr(clearance)) {
+                    keep(i - 1);
+                    first = i;
+                    break;
+                }
+            }
+        }
+        if (first == 0)
+            result.emplace_back(std::move(path));
+        else
+            keep(path.size() - 1);
+    }
+    paths = std::move(result);
+}
+
 static inline void fill_expolygon_generate_paths(
     ExtrusionEntitiesPtr    &dst,
     ExPolygon              &&expolygon,
@@ -460,6 +504,8 @@ static inline void fill_expolygon_generate_paths(
         polylines = filler->fill_surface(&surface, fill_params);
     } catch (InfillFailedException &) {
     }
+    if (role == erSupportMaterialInterface && !polylines.empty())
+        remove_interface_retraces(polylines, flow.scaled_spacing());
     extrusion_entities_append_paths(
         dst,
         std::move(polylines),
@@ -804,7 +850,7 @@ void fill_expolygons_with_sheath_generate_paths(
             const auto strips_end = std::stable_partition(blocks.begin(), blocks.end(), is_support_strip);
             for (auto strip = blocks.begin(); strip != strips_end; ++strip) {
                 extrusion_entities_append_paths(dst, draw_perimeters(*strip, flow.scaled_spacing() * 0.15), role, flow.mm3_per_mm(), flow.width(), flow.height());
-                ExPolygons inside = offset_ex(*strip, float(-0.4 * flow.scaled_spacing()));
+                ExPolygons inside = offset_ex(*strip, float(-0.5 * flow.scaled_spacing()));
                 if (hollow_strips)
                     inside = opening_ex(inside, float(scale_(2.5)));
                 fill_expolygons_generate_paths(dst, std::move(inside), filler, density, role, flow);
@@ -830,7 +876,7 @@ void fill_expolygons_with_sheath_generate_paths(
         }
         ExtrusionEntitiesPtr &out = no_sort ? eec->entities : dst;
         extrusion_entities_append_paths(out, draw_perimeters(expoly, clip_length), ExtrusionRole::erSupportMaterial, flow.mm3_per_mm(), flow.width(), flow.height());
-        fill_expolygons_generate_paths(out, offset_ex(expoly, float(-0.4 * spacing)), filler, fill_params, density, role, flow);
+        fill_expolygons_generate_paths(out, offset_ex(expoly, float(-0.5 * spacing)), filler, fill_params, density, role, flow);
         if (no_sort && ! eec->empty())
             dst.emplace_back(eec.release());
     }
@@ -1374,7 +1420,7 @@ void generate_support_toolpaths(
 
     BoundingBox bbox_object(Point(-scale_(1.), -scale_(1.0)), Point(scale_(1.), scale_(1.)));
 
-    const coordf_t link_max_length_factor = 0.;
+    const coordf_t link_max_length_factor = 2.;
 
     auto n_raft_layers = std::min<size_t>(support_layers.size(), std::max(0, int(slicing_params.raft_layers()) - 1));
 
@@ -1654,8 +1700,7 @@ void generate_support_toolpaths(
                 }
             };
             extrude_interface(top_contact_layer,    raft_layer ? InterfaceLayerType::RaftContact : top_interfaces ? InterfaceLayerType::TopContact : InterfaceLayerType::InterfaceAsBase);
-            if (!organic_tree)
-                extrude_interface(bottom_contact_layer, bottom_interfaces ? InterfaceLayerType::BottomContact : InterfaceLayerType::InterfaceAsBase);
+            extrude_interface(bottom_contact_layer, bottom_interfaces ? InterfaceLayerType::BottomContact : InterfaceLayerType::InterfaceAsBase);
             const bool interface_layer_enabled = !interface_layer.empty() &&
                 (interface_layer.layer->layer_type == SupporLayerType::BottomInterface ? bottom_interfaces : top_interfaces);
             extrude_interface(interface_layer,      interface_layer_enabled ? InterfaceLayerType::Interface : InterfaceLayerType::InterfaceAsBase);

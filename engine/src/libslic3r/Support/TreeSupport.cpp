@@ -1974,23 +1974,22 @@ Polygons TreeSupport::get_collision_polys(coordf_t radius, size_t layer_nr)
     return Polygons();
 }
 
-ExPolygons avoid_object_remove_extra_small_parts(const ExPolygon &expoly, const ExPolygons& avoid_region) {
-    ExPolygons expolys_out;
-    if(expoly.empty()) return expolys_out;
-    auto clipped_avoid_region=ClipperUtils::clip_clipper_polygons_with_subject_bbox(avoid_region, get_extents(expoly));
-    auto  expolys_avoid = diff_ex(expoly, clipped_avoid_region);
-    int   idx_max_area  = -1;
-    float max_area      = 0;
-    for (int i = 0; i < expolys_avoid.size(); ++i) {
-        auto a = expolys_avoid[i].area();
-        if (a > max_area) {
-            max_area     = a;
-            idx_max_area = i;
-        }
+static ExPolygons clip_branch(const ExPolygon &branch, const Point &center, const ExPolygons &avoid_region)
+{
+    auto clipped = ClipperUtils::clip_clipper_polygons_with_subject_bbox(avoid_region, get_extents(branch));
+    ExPolygons pieces = diff_ex(branch, clipped);
+    if (pieces.size() > 1) {
+        auto distance = [&](const ExPolygon &piece) {
+            return piece.contains(center) ? 0. : (center.projection_onto(piece.contour) - center).cast<double>().squaredNorm();
+        };
+        auto nearest = std::min_element(pieces.begin(), pieces.end(), [&](const ExPolygon &a, const ExPolygon &b) {
+            return distance(a) < distance(b);
+        });
+        if (nearest != pieces.begin())
+            pieces.front() = std::move(*nearest);
+        pieces.resize(1);
     }
-    if (idx_max_area >= 0) expolys_out.emplace_back(std::move(expolys_avoid[idx_max_area]));
-
-    return expolys_out;
+    return pieces;
 }
 
 Polygons TreeSupport::get_trim_support_regions(
@@ -2264,6 +2263,8 @@ void TreeSupport::draw_circles()
                         if (node.type == ePolygon) append(area_poly, area);
                     }
                     else {
+                        if (!node.to_buildplate && is_inside_ex(m_ts_data->m_layer_outlines[obj_layer_nr], node.position))
+                            continue;
                         Polygon circle(branch_circle);
                         double  scale = node.radius / branch_radius;
                         double moveX = node.movement.x() / (scale * branch_radius_scaled);
@@ -2291,7 +2292,7 @@ void TreeSupport::draw_circles()
                             if(!tmp.empty())
                                 circle = tmp[0];
                         }
-                        area = avoid_object_remove_extra_small_parts(ExPolygon(circle), get_collision(node.is_sharp_tail && node.distance_to_top <= 0));
+                        area = clip_branch(ExPolygon(circle), node.position, get_collision(node.is_sharp_tail && node.distance_to_top <= 0));
 
                         if (!area.empty()) has_circle_node = true;
 
@@ -3092,28 +3093,11 @@ void TreeSupport::drop_nodes()
                     return;
                 }
 
-                if (group_index > 0 && is_inside_ex(get_collision(0, obj_layer_nr), node.position))
-                {
-                    std::scoped_lock lock(m_ts_data->m_mutex);
-                    const coordf_t branch_radius_node = get_radius(p_node);
-                    Point to_outside = projection_onto(get_collision(0, obj_layer_nr), node.position);
-                    double dist2_to_outside = vsize2_with_unscale(node.position - to_outside);
-                    if (dist2_to_outside >= branch_radius_node * branch_radius_node)
-                    {
-                        if (support_on_buildplate_only)
-                        {
-                            pass2_out.unsupported_leaf = true;
-                        }
-                        else {
-                            pass2_out.invalidate = true;
-                        }
-                        return;
-                    }
-                    if (p_node->parent && intersection_ln({p_node->position, p_node->parent->position}, layer_contours).empty()==false)
-                    {
-                        pass2_out.invalidate = true;
-                        return;
-                    }
+                if (group_index > 0 && (is_inside_ex(m_ts_data->m_layer_outlines[obj_layer_nr], node.position) ||
+                    (node.parent && is_line_cut_by_contour(node.position, node.parent->position)))) {
+                    pass2_out.unsupported_leaf = support_on_buildplate_only;
+                    pass2_out.invalidate = !support_on_buildplate_only;
+                    return;
                 }
                 Point next_layer_vertex = node.position;
                 Point move_to_neighbor_center;
@@ -3621,6 +3605,11 @@ void TreeSupport::generate_contact_points()
                     overhangs_regular = ExPolygons{overhang_part};
                 }
 
+                if (overhang_type != OverhangType::Enforced) {
+                    ExPolygons clear = diff_clipped(overhangs_regular, relevant_forbidden);
+                    if (!clear.empty())
+                        overhangs_regular = std::move(clear);
+                }
                 for (auto &overhang : overhangs_regular) {
                     bool add_interface = area(overhang) > minimum_roof_area && !is_sharp_tail;
                     BoundingBox overhang_bounds = get_extents(overhang);
