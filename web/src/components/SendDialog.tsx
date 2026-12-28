@@ -368,7 +368,7 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
       {kind === 'bambu-connect' ? (window.orcaDesktop?.bambuConnect
         ? <button type="button" className="btn-primary" disabled={!!blocked || !!working} onClick={() => void handOff()}>Open in Bambu Connect</button>
         : <button type="button" className="btn-primary" disabled={!!blocked} onClick={() => void download('gcode.3mf')}>Download .gcode.3mf</button>) : <>
-        <button type="button" className="btn" disabled={busy || queue.busy || !!blocked || wantsChain || !match || !canQueue(match)} onClick={() => void queue.add(printer, setupName(printer), printOptions)}>Add to queue</button>
+        {!preview && <button type="button" className="btn" disabled={busy || queue.busy || !!blocked || wantsChain || !match || !canQueue(match)} onClick={() => void queue.add(printer, setupName(printer), printOptions)}>Add to queue</button>}
         <button type="button" className="btn" disabled={busy || !!blocked || farmBlocked} onClick={() => void send(false)}>Upload only</button>
         <button type="button" className="btn-primary" disabled={busy || !!blocked || farmBlocked || (preview && kind === 'bambu-lan') || needsMap || running || !!materialBlocks.length} onClick={() => void send(true)}>Print</button>
       </>}
