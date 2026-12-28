@@ -641,7 +641,7 @@ if (SLIC3R_UNITY_BUILD)
         GCode.cpp GCode/AvoidCrossingPerimeters.cpp GCode/ClearanceRepair.cpp GCode/ClearanceVerifier.cpp
         GCode/ConformalEmit.cpp GCode/CoolingBuffer.cpp GCode/GCodeProcessor.cpp GCode/MoveArchive.cpp
         GCode/SeamPlacer.cpp GCode/ThreadSeams.cpp GCode/ToolOrdering.cpp GCode/WipeTower.cpp GCode/WipeTower2.cpp
-        GCodeWriter.cpp FlexSolver.cpp LayerRegion.cpp SharedWalls.cpp Model.cpp MultiMaterialSegmentation.cpp Orient.cpp
+        GCodeWriter.cpp FlexFill.cpp FlexSolver.cpp LayerRegion.cpp SharedWalls.cpp Model.cpp MultiMaterialSegmentation.cpp Orient.cpp
         Print.cpp PrintApply.cpp PrintObject.cpp PrintObjectSlice.cpp Support/SupportCommon.cpp
         Support/SupportMaterial.cpp Support/TreeModelVolumes.cpp Support/TreeSupport.cpp Support/TreeSupport3D.cpp
         Nonplanar/FieldOrder.cpp Nonplanar/LayerFieldOpt.cpp Nonplanar/NpField.cpp Nonplanar/AutoMode.cpp
