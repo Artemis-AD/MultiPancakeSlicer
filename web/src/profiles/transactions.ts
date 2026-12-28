@@ -228,10 +228,10 @@ export async function restoreRecords(removal:RecordRemoval):Promise<void>{
   await commitRecords(records,{label:'Restore'});
 }
 
-let following:Promise<void>=Promise.resolve();
-export function followLibraryRevision(revision:number):Promise<void>{
-  return following=following.then(async()=>{
-    if(getState().profileLibraryLoad.state!=='ready' || revision<=getState().profileLibraryRevision || libraryWritesPending())return;
+let refreshing:Promise<void>=Promise.resolve();
+export function refreshLibrary():Promise<void>{
+  return refreshing=refreshing.then(async()=>{
+    if(getState().profileLibraryLoad.state!=='ready' || libraryWritesPending())return;
     const document=await readLibrary();
     if(libraryWritesPending() || document.revision<=getState().profileLibraryRevision)return;
     knowLibrary(document);adoptLibrary(document,[],new Set(),[]);

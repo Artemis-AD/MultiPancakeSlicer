@@ -196,11 +196,11 @@ func projectProfiles(path string) (printer map[string]json.RawMessage, process m
 }
 
 func (s *Server) compatSlice(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxUploadSize)
+	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.live().MaxUploadSize)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			compatError(w, 413, "Oops! That file is too big", fmt.Sprintf("The upload limit is %d MB.", s.cfg.MaxUploadSize>>20))
+			compatError(w, 413, "Oops! That file is too big", fmt.Sprintf("The upload limit is %d MB.", s.cfg.live().MaxUploadSize>>20))
 			return
 		}
 		compatError(w, 400, "Couldn't read that upload", err.Error())

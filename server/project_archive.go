@@ -24,6 +24,8 @@ const (
 
 type projectTooLarge string
 
+const errManyVertices = projectTooLarge("Whoa — this 3MF has way too many vertices or parts to handle.")
+
 func (e projectTooLarge) Error() string { return string(e) }
 
 func projectFailureStatus(err error) int {
@@ -113,7 +115,7 @@ func (t *projectTokens) Token() (xml.Token, error) {
 			t.archive.nodes++
 		}
 		if t.archive.vertices > projectVertexLimit || t.archive.nodes > projectNodeLimit {
-			return nil, projectTooLarge("Whoa — this 3MF has way too many vertices or parts to handle.")
+			return nil, errManyVertices
 		}
 	case xml.EndElement:
 		t.depth--

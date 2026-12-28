@@ -40,6 +40,7 @@ export function createDraftJournal<D>(owner: string, storage: () => Promise<Proj
       tail = durable.then(() => {}, (error) => { failures.set(projectId, error); });
       return { checkpoint, durable };
     },
+    leaving(projectId: string): DraftCheckpoint { return { id: `${owner}.${projectId}`, sequence: ++serial }; },
     async flush(projectId?: string) {
       for (const batch of pending.values()) batch.release();
       for (;;) { const waiting = tail; await waiting; if (waiting === tail) break; }

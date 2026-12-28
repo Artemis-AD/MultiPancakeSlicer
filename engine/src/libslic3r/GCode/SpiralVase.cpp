@@ -2,13 +2,14 @@
 #include "libslic3r/libslic3r.h"
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
 #include <sstream>
 #include <cmath>
 #include <limits>
 #include <vector>
 #include <string>
 #include "libslic3r/GCodeReader.hpp"
-#include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/DynamicPrintConfig.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCodeWriter.hpp"
 #include "libslic3r/Nonplanar/WaveVase.hpp"
@@ -64,14 +65,68 @@ SpiralVase::SpiralPoint nearest_point_on_lines(SpiralVase::SpiralPoint          
     dist = min;
     return closest;
 }
+
+static bool positions_e(const GCodeReader::GCodeLine &line)
+{
+    return line.has_e() && (line.cmd_is("G0") || line.cmd_is("G1") || line.cmd_is("G2") || line.cmd_is("G3") || line.cmd_is("G92"));
 }
 
-std::string SpiralVase::process_layer(const std::string &gcode, bool last_layer)
+static std::string convert_extrusion(const std::string &gcode, double &position, bool to_relative)
 {
-    if (! m_enabled) {
-        m_reader.parse_buffer(gcode);
-        return gcode;
-    }
+    std::string out;
+    out.reserve(gcode.size());
+    GCodeReader reader;
+    reader.parse_buffer(gcode, [&](GCodeReader &, const GCodeReader::GCodeLine &line) {
+        if (!positions_e(line)) {
+            out += line.raw() + '\n';
+            return;
+        }
+        const char *axis = line.axis_pos('E').data();
+        char *end;
+        const double e = std::strtod(axis + 1, &end);
+        if (line.cmd_is("G92")) {
+            position = e;
+            out += line.raw() + '\n';
+            return;
+        }
+        const double delta = to_relative ? e - position : e;
+        position = to_relative ? e : position + delta;
+        GCodeFormatter formatter;
+        formatter.emit_e(to_relative ? delta : position);
+        out.append(line.raw(), 0, axis - line.raw().data() - 1);
+        formatter.append_to(out);
+        out.pop_back();
+        out += end;
+        out += '\n';
+    });
+    return out;
+}
+}
+
+std::string SpiralVase::restore_e()
+{
+    if (GCodeFormatter::quantize_e(m_output_e) == GCodeFormatter::quantize_e(m_input_e))
+        return {};
+    m_output_e = m_input_e;
+    GCodeFormatter formatter;
+    formatter.emit_e(m_input_e);
+    return "G92" + formatter.string();
+}
+
+std::string SpiralVase::passthrough(const std::string &gcode)
+{
+    std::string prefix = restore_e();
+    m_reader.parse_buffer(gcode, [this](GCodeReader &, const GCodeReader::GCodeLine &line) {
+        if (!m_config.use_relative_e_distances.value && SpiralVaseHelpers::positions_e(line))
+            m_input_e = m_output_e = std::strtod(line.axis_pos('E').data() + 1, nullptr);
+    });
+    return prefix + gcode;
+}
+
+std::string SpiralVase::process_layer(const std::string &gcode, bool last_layer, bool level_end)
+{
+    if (!m_enabled)
+        return passthrough(gcode);
 
     if (size_t lid = gcode.find(";_NONPLANAR_BEGIN"); lid != std::string::npos) {
         while (lid > 0) {
@@ -84,11 +139,21 @@ std::string SpiralVase::process_layer(const std::string &gcode, bool last_layer)
             lid = line_start;
         }
         std::string out = this->process_layer(gcode.substr(0, lid), false);
-        const std::string tail = gcode.substr(lid);
-        m_reader.parse_buffer(tail);
-        return out + tail;
+        return out + passthrough(gcode.substr(lid));
     }
-    
+
+    if (m_config.use_relative_e_distances.value)
+        return process_spiral_layer(gcode, last_layer, level_end);
+
+    const std::string relative = SpiralVaseHelpers::convert_extrusion(gcode, m_input_e, true);
+    std::string out = SpiralVaseHelpers::convert_extrusion(process_spiral_layer(relative, last_layer, level_end), m_output_e, false);
+    if (last_layer || level_end)
+        out += restore_e();
+    return out;
+}
+
+std::string SpiralVase::process_spiral_layer(const std::string &gcode, bool last_layer, bool level_end)
+{
     float total_layer_length = 0;
     float layer_height = 0;
     float z = 0.f;
@@ -121,16 +186,17 @@ std::string SpiralVase::process_layer(const std::string &gcode, bool last_layer)
     std::string new_gcode;
     std::string transition_gcode;
     float max_xy_dist_for_smoothing = m_max_xy_smoothing;
-    bool  transition_in = m_transition_layer && m_config.use_relative_e_distances.value;
-    bool  transition_out = last_layer && m_config.use_relative_e_distances.value;
+    bool  transition_in = m_transition_layer;
+    bool  transition_out = last_layer || level_end;
 
     float starting_flowrate  = float(m_config.spiral_starting_flow_ratio.value);
     float finishing_flowrate = float(m_config.spiral_finishing_flow_ratio.value);
     const float min_segment_length = std::max(float(EPSILON), 2 * float(m_config.resolution.value));
 
     float len = 0.f;
+    size_t loop_end = 0;
     SpiralVase::SpiralPoint last_point = previous_layer != NULL && previous_layer->size() >0? previous_layer->at(previous_layer->size()-1): SpiralVase::SpiralPoint(0,0);
-    m_reader.parse_buffer(gcode, [&new_gcode, &z, total_layer_length, layer_height, transition_in, &len, &current_layer, &previous_layer, &transition_gcode, transition_out, smooth_spiral, &max_xy_dist_for_smoothing, &last_point, starting_flowrate, finishing_flowrate, min_segment_length]
+    m_reader.parse_buffer(gcode, [&new_gcode, &z, total_layer_length, layer_height, transition_in, &len, &current_layer, &previous_layer, &transition_gcode, transition_out, smooth_spiral, &max_xy_dist_for_smoothing, &last_point, starting_flowrate, finishing_flowrate, min_segment_length, level_end, &loop_end]
         (GCodeReader &reader, GCodeReader::GCodeLine line) {
         if (line.cmd_is("G1")) {
             if (line.retracting(reader) || (line.extruding(reader) && line.dist_XY(reader) < min_segment_length)) return;
@@ -179,13 +245,14 @@ std::string SpiralVase::process_layer(const std::string &gcode, bool last_layer)
                             }
                         }
                         new_gcode += line.raw() + '\n';
+                        loop_end = new_gcode.size();
                     }
                     return;
                 }
             }
         }
         new_gcode += line.raw() + '\n';
-        if(transition_out) {
+        if(transition_out && (!level_end || line.cmd_is("G1"))) {
             transition_gcode += line.raw() + '\n';
         }
     });
@@ -193,6 +260,8 @@ std::string SpiralVase::process_layer(const std::string &gcode, bool last_layer)
     delete m_previous_layer;
     m_previous_layer = current_layer;
     
+    if (level_end)
+        return new_gcode.insert(loop_end, transition_gcode);
     return new_gcode + transition_gcode;
 }
 

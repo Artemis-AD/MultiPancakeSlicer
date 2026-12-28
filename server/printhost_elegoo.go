@@ -332,6 +332,11 @@ type sdcpStatus struct {
 	LightStatus      *struct {
 		SecondLight *int `json:"SecondLight"`
 	} `json:"LightStatus"`
+	Fans *struct {
+		Part      *float64 `json:"ModelFan"`
+		Auxiliary *float64 `json:"AuxiliaryFan"`
+		Chamber   *float64 `json:"BoxFan"`
+	} `json:"CurrentFanSpeed"`
 	PrintInfo *struct {
 		Status       int     `json:"Status"`
 		CurrentLayer int     `json:"CurrentLayer"`
@@ -339,6 +344,7 @@ type sdcpStatus struct {
 		CurrentTicks float64 `json:"CurrentTicks"`
 		TotalTicks   float64 `json:"TotalTicks"`
 		Filename     string  `json:"Filename"`
+		Speed        int     `json:"PrintSpeedPct"`
 	} `json:"PrintInfo"`
 }
 
@@ -366,7 +372,7 @@ func dialSDCP(ctx context.Context, p *PrinterConfig) (*sdcpConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", target.String())
+	conn, err := printerDialer().DialContext(ctx, "tcp", target.String())
 	if err != nil {
 		return nil, netError(err, "the printer")
 	}
@@ -566,6 +572,19 @@ func elegooStatus(s *sdcpStatus) PrinterStatus {
 	if s.LightStatus != nil && s.LightStatus.SecondLight != nil {
 		st.Light = ptr(*s.LightStatus.SecondLight != 0)
 	}
+	controls := &BambuControls{Fans: map[string]BambuControl{}}
+	if f := s.Fans; f != nil {
+		for name, value := range map[string]*float64{"part": f.Part, "auxiliary": f.Auxiliary, "chamber": f.Chamber} {
+			if value == nil {
+				continue
+			}
+			if st.Fans == nil {
+				st.Fans = map[string]float64{}
+			}
+			st.Fans[name], controls.Fans[name] = math.Round(*value), BambuControl{Max: 100, Modern: true}
+		}
+		st.Controls = controls
+	}
 	code := -1
 	if s.PrintInfo != nil {
 		code = s.PrintInfo.Status
@@ -584,6 +603,10 @@ func elegooStatus(s *sdcpStatus) PrinterStatus {
 	}
 	if pi := s.PrintInfo; pi != nil && (st.State == "printing" || st.State == "paused") {
 		st.File = strings.TrimPrefix(pi.Filename, "/local/")
+		if pi.Speed > 0 {
+			st.SpeedPercent, st.Controls = ptr(pi.Speed), controls
+			controls.Speed = &BambuControl{Min: 50, Max: 160, Choices: []int{50, 100, 130, 160}}
+		}
 		if pi.TotalLayer > 0 {
 			st.Layer, st.Layers = ptr(pi.CurrentLayer), ptr(pi.TotalLayer)
 		}
@@ -624,11 +647,24 @@ func (elegooDriver) control(ctx context.Context, _ *Server, p *PrinterConfig, se
 	return nil, elegooCommand(ctx, p, cmd, nil)
 }
 
-func (elegooDriver) controlDevice(ctx context.Context, _ *Server, p *PrinterConfig, _ string, in bambuControlRequest, _ PrinterStatus) (*commandResult, error) {
+func (elegooDriver) controlDevice(ctx context.Context, _ *Server, p *PrinterConfig, _ string, in bambuControlRequest, st PrinterStatus) (*commandResult, error) {
 	if in.Value == nil {
 		return nil, errors.New("Pick a real printer control and a whole-number value!")
 	}
 	v := *in.Value
+	if in.Control == "speed_percent" {
+		if _, err := st.tune(in); err != nil {
+			return nil, err
+		}
+		return nil, elegooCommand(ctx, p, 403, map[string]any{"PrintSpeedPct": v})
+	}
+	if in.Control == "fan" {
+		name := map[string]string{"part": "ModelFan", "auxiliary": "AuxiliaryFan", "chamber": "BoxFan"}[in.Fan]
+		if _, reported := st.Fans[in.Fan]; name == "" || !reported || v < 0 || v > 100 {
+			return nil, fmt.Errorf("No controllable fan named %q.", in.Fan)
+		}
+		return nil, elegooCommand(ctx, p, 403, map[string]any{"TargetFanSpeed": map[string]int{name: v}})
+	}
 	switch {
 	case in.Control == "nozzle" && v >= 0 && v <= 320:
 		return nil, elegooCommand(ctx, p, 403, map[string]any{"TempTargetNozzle": v})
@@ -639,5 +675,5 @@ func (elegooDriver) controlDevice(ctx context.Context, _ *Server, p *PrinterConf
 	case in.Control == "nozzle" || in.Control == "bed":
 		return nil, errors.New("Whoa, that target temp is outside what this printer supports.")
 	}
-	return nil, errors.New("This connection only lets you adjust nozzle temp, bed temp, and the light.")
+	return nil, errors.New("This connection only lets you adjust temperatures, fans, speed, and the light.")
 }

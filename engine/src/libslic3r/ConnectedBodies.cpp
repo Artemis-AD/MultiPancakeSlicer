@@ -101,13 +101,24 @@ IslandLocator::IslandLocator(const ExPolygons &islands, coord_t margin) : m_isla
                 m_alone[order[a]] = m_alone[order[b]] = false;
 }
 
+void IslandLocator::keep(const ExPolygons &islands, bool all)
+{
+    m_islands = nullptr;
+    if (!all && std::find(m_alone.begin(), m_alone.end(), false) == m_alone.end())
+        return;
+    m_kept.resize(islands.size());
+    for (size_t i = 0; i < islands.size(); ++i)
+        if (all || !m_alone[i])
+            m_kept[i] = islands[i];
+}
+
 bool IslandLocator::holds(size_t island, const Point &point, bool strict, IslandRows *rows) const
 {
     if (!m_boxes[island].contains(point))
         return false;
     if (m_alone[island] && !strict)
         return true;
-    return rows != nullptr ? rows->contains((*m_islands)[island], point) : (*m_islands)[island].contains(point);
+    return rows != nullptr ? rows->contains(this->island(island), point) : this->island(island).contains(point);
 }
 
 void IslandRows::index(const ExPolygon &island)
@@ -188,9 +199,9 @@ std::pair<int, double> IslandLocator::find(const Point &point, bool strict) cons
     double distance = std::numeric_limits<double>::max();
     for (size_t i = 0; i < m_boxes.size(); ++i)
         if (m_boxes[i].contains(point)) {
-            if ((m_alone[i] && !strict) || (*m_islands)[i].contains(point))
+            if ((m_alone[i] && !strict) || this->island(i).contains(point))
                 return { int(i), 0. };
-            if (const double d = ((*m_islands)[i].point_projection(point) - point).cast<double>().squaredNorm(); d < distance) {
+            if (const double d = (this->island(i).point_projection(point) - point).cast<double>().squaredNorm(); d < distance) {
                 distance = d;
                 nearest  = int(i);
             }

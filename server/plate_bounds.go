@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"math"
@@ -35,8 +36,12 @@ func (b *meshBounds) add(p meshPoint) error {
 		b.min, b.max = p, p
 	}
 	for i, v := range p {
-		b.min[i] = math.Min(b.min[i], v)
-		b.max[i] = math.Max(b.max[i], v)
+		if v < b.min[i] {
+			b.min[i] = v
+		}
+		if v > b.max[i] {
+			b.max[i] = v
+		}
 	}
 	b.count++
 	return nil
@@ -57,11 +62,12 @@ func meshVertices(ctx context.Context, file string, add func(meshPoint) error) e
 		}
 		if n == 84 && int64(84)+int64(binary.LittleEndian.Uint32(header[80:]))*50 == info.Size() {
 			var triangle [50]byte
+			triangles := bufio.NewReaderSize(f, 1<<20)
 			for i := uint32(0); i < binary.LittleEndian.Uint32(header[80:]); i++ {
 				if i%4096 == 0 && ctx.Err() != nil {
 					return ctx.Err()
 				}
-				if _, err := io.ReadFull(f, triangle[:]); err != nil {
+				if _, err := io.ReadFull(triangles, triangle[:]); err != nil {
 					return err
 				}
 				for j := 12; j < 48; j += 12 {
@@ -166,6 +172,7 @@ type modelVertex struct {
 type modelObject struct {
 	ID         string           `xml:"id,attr"`
 	Vertices   []modelVertex    `xml:"mesh>vertices>vertex"`
+	Lists      []int            `xml:"mesh>vertices>vertexlist"`
 	Components []modelComponent `xml:"components>component"`
 }
 type boundsModel struct {
@@ -184,7 +191,7 @@ type namedBounds struct {
 	box        meshBounds
 }
 
-func projectBounds(ctx context.Context, file string, includeNonPrintable ...bool) ([]namedBounds, error) {
+func projectBounds(ctx context.Context, parts modelParts, file string, includeNonPrintable ...bool) ([]namedBounds, error) {
 	z, err := openProject(ctx, file)
 	if err != nil {
 		return nil, err
@@ -222,13 +229,32 @@ func projectBounds(ctx context.Context, file string, includeNonPrintable ...bool
 		if m := models[name]; m != nil {
 			return m, nil
 		}
+		f := entries[strings.ToLower(name)]
+		if f == nil {
+			return nil, fmt.Errorf("Missing 3MF model part: %s", name)
+		}
 		var m boundsModel
-		if err := read(name, &m); err != nil {
+		lists, err := parts.read(z, f, func(d *xml.Decoder) error {
+			m = boundsModel{}
+			return d.Decode(&m)
+		})
+		if err != nil {
 			return nil, err
 		}
 		m.byID = make(map[string]*modelObject, len(m.Objects))
 		for i := range m.Objects {
-			if o := &m.Objects[i]; m.byID[o.ID] == nil {
+			o := &m.Objects[i]
+			for _, n := range o.Lists {
+				if n < 0 || n >= len(lists) {
+					continue
+				}
+				if len(o.Vertices) == 0 {
+					o.Vertices = lists[n]
+				} else {
+					o.Vertices = append(o.Vertices, lists[n]...)
+				}
+			}
+			if m.byID[o.ID] == nil {
 				m.byID[o.ID] = o
 			}
 		}
@@ -382,7 +408,7 @@ func (e outsideBedError) Error() string {
 	return newFailure("outside_build_plate", e.name, e.extent).Error
 }
 
-func validatePlateBounds(ctx context.Context, dir string, req JobRequest, machine *resolve.Preset, rawPlate string) error {
+func validatePlateBounds(ctx context.Context, parts modelParts, dir string, req JobRequest, machine *resolve.Preset, rawPlate string) error {
 	area := stringList(machine.Config["printable_area"])
 	if raw := stringValue(machine.Config["printable_area"]); raw != "" {
 		area = strings.Split(raw, ",")
@@ -422,17 +448,17 @@ func validatePlateBounds(ctx context.Context, dir string, req JobRequest, machin
 	}
 	if rawPlate == "" {
 		if strings.EqualFold(filepath.Ext(req.Files[0]), ".3mf") {
-			objects, err := projectBounds(ctx, filepath.Join(dir, req.Files[0]))
+			objects, err := projectBounds(ctx, parts, filepath.Join(dir, req.Files[0]))
 			if err != nil {
 				return err
 			}
-			layout, err := readProjectLayout(ctx, filepath.Join(dir, req.Files[0]))
+			layout, err := readProjectLayout(ctx, parts, filepath.Join(dir, req.Files[0]))
 			if err != nil {
 				return err
 			}
 			deleted := map[int]bool{}
 			if req.Edits {
-				if deleted, rawPlate, err = projectEditBounds(ctx, dir, req.Files[0], req.PlateIndex); err != nil {
+				if deleted, rawPlate, err = projectEditBounds(ctx, parts, dir, req.Files[0], req.PlateIndex); err != nil {
 					return err
 				}
 			}
@@ -504,18 +530,37 @@ func validatePlateBounds(ctx context.Context, dir string, req JobRequest, machin
 	var plate struct {
 		Objects []struct {
 			placement
-			File      string      `json:"file"`
-			Name      string      `json:"name"`
-			Instances []placement `json:"instances"`
-			Volumes   []struct {
-				File      string          `json:"file"`
-				Type      string          `json:"type"`
-				Transform json.RawMessage `json:"transform"`
-			} `json:"volumes"`
+			File      string        `json:"file"`
+			Name      string        `json:"name"`
+			Instances []placement   `json:"instances"`
+			Volumes   []plateVolume `json:"volumes"`
 		} `json:"objects"`
 	}
 	if err := json.Unmarshal([]byte(rawPlate), &plate); err != nil {
 		return err
+	}
+	boxes := map[string]*meshBounds{}
+	shapes := map[string][]float64{}
+	shapeOf := func(file string, volumes []plateVolume) string {
+		key, _ := json.Marshal([]any{file, volumes})
+		return string(key)
+	}
+	boxKey := func(shape string, rot float64) string { return fmt.Sprint(rot, shape) }
+	for i := range plate.Objects {
+		o := &plate.Objects[i]
+		if len(o.Instances) == 0 {
+			o.Instances = []placement{o.placement}
+		}
+		if unreadableMesh(o.File) || o.File == "" {
+			continue
+		}
+		shape := shapeOf(o.File, o.Volumes)
+		for _, p := range o.Instances {
+			if key := boxKey(shape, p.Rot); (p.Printable == nil || *p.Printable) && boxes[key] == nil {
+				boxes[key] = &meshBounds{}
+				shapes[shape] = append(shapes[shape], p.Rot)
+			}
+		}
 	}
 	for _, o := range plate.Objects {
 		if unreadableMesh(o.File) || o.File == "" {
@@ -525,36 +570,22 @@ func validatePlateBounds(ctx context.Context, dir string, req JobRequest, machin
 		if name == "" {
 			name = o.File
 		}
-		file := filepath.Join(dir, o.File)
-		instances := o.Instances
-		if len(instances) == 0 {
-			instances = []placement{o.placement}
+		shape := shapeOf(o.File, o.Volumes)
+		if rots := shapes[shape]; len(rots) > 0 {
+			turned := make([]*meshBounds, len(rots))
+			for i, rot := range rots {
+				turned[i] = boxes[boxKey(shape, rot)]
+			}
+			if err := turnedBounds(ctx, dir, o.File, o.Volumes, rots, turned); err != nil {
+				return err
+			}
+			delete(shapes, shape)
 		}
-		for _, p := range instances {
+		for _, p := range o.Instances {
 			if p.Printable != nil && !*p.Printable {
 				continue
 			}
-			b := meshBounds{}
-			angle := p.Rot * math.Pi / 180
-			c, s := math.Cos(angle), math.Sin(angle)
-			rotate := func(v meshPoint) error { return b.add(meshPoint{c*v[0] - s*v[1], s*v[0] + c*v[1], v[2]}) }
-			if err := meshVertices(ctx, file, rotate); err != nil {
-				return err
-			}
-			for _, v := range o.Volumes {
-				if v.Type != "" && v.Type != "part" {
-					continue
-				}
-				m, err := volumeTransform(v.Transform)
-				if err != nil {
-					return err
-				}
-				if err := meshVertices(ctx, filepath.Join(dir, v.File), func(p meshPoint) error {
-					return rotate(meshPoint{m[0]*p[0] + m[1]*p[1] + m[2]*p[2] + m[3], m[4]*p[0] + m[5]*p[1] + m[6]*p[2] + m[7], m[8]*p[0] + m[9]*p[1] + m[10]*p[2] + m[11]})
-				}); err != nil {
-					return err
-				}
-			}
+			b := *boxes[boxKey(shape, p.Rot)]
 			dx, dy := p.X-(b.min[0]+b.max[0])/2, p.Y-(b.min[1]+b.max[1])/2
 			b.min[0] += dx
 			b.max[0] += dx
@@ -563,6 +594,47 @@ func validatePlateBounds(ctx context.Context, dir string, req JobRequest, machin
 			if err := check(name, b); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+type plateVolume struct {
+	File      string          `json:"file"`
+	Type      string          `json:"type"`
+	Transform json.RawMessage `json:"transform"`
+}
+
+func turnedBounds(ctx context.Context, dir, file string, volumes []plateVolume, rots []float64, out []*meshBounds) error {
+	turns := make([][2]float64, len(rots))
+	for i, rot := range rots {
+		angle := rot * math.Pi / 180
+		turns[i] = [2]float64{math.Cos(angle), math.Sin(angle)}
+	}
+	add := func(v meshPoint) error {
+		for i, t := range turns {
+			c, s := t[0], t[1]
+			if err := out[i].add(meshPoint{c*v[0] - s*v[1], s*v[0] + c*v[1], v[2]}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := meshVertices(ctx, filepath.Join(dir, file), add); err != nil {
+		return err
+	}
+	for _, v := range volumes {
+		if v.Type != "" && v.Type != "part" {
+			continue
+		}
+		m, err := volumeTransform(v.Transform)
+		if err != nil {
+			return err
+		}
+		if err := meshVertices(ctx, filepath.Join(dir, v.File), func(p meshPoint) error {
+			return add(meshPoint{m[0]*p[0] + m[1]*p[1] + m[2]*p[2] + m[3], m[4]*p[0] + m[5]*p[1] + m[6]*p[2] + m[7], m[8]*p[0] + m[9]*p[1] + m[10]*p[2] + m[11]})
+		}); err != nil {
+			return err
 		}
 	}
 	return nil

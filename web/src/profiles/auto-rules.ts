@@ -4,7 +4,6 @@ import rules from '../../../server/profile_rules.json';
 export type ScaleBasis = 'nozzle' | 'layer' | 'perLayer';
 export interface ScaleRow { key: string; basis: ScaleBasis; factor: number }
 export interface ScaleContext { nozzle: number; layerHeight: number }
-export interface AutoRecord { schema: 3; scales: ScaleRow[]; preferredHeight?: number; heightRule?: string; speedModel?: import('./speed-rules').SpeedModel }
 
 export const DEFAULT_SCALES: ScaleRow[] = rules.defaultScales.map((r) => ({ ...r, basis: r.basis as ScaleBasis }));
 

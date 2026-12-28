@@ -2,6 +2,7 @@ import { beginBusy } from '../state/busy';
 import * as THREE from 'three';
 import { responseError } from '../api/access';
 import { getState, logNotice, setState, toast, type PlateObject } from '../state/store';
+import { carryPaint } from './paint';
 import { undoable } from '../state/history';
 import { bakeStl, instanceBox, instanceMatrix, loadMesh } from './geometry';
 import { appendLibrary } from '../slice-input';
@@ -52,7 +53,7 @@ function replace(before: PlateObject, file: File, geometry: THREE.BufferGeometry
   if (!o || o.geometry !== before.geometry) throw new Error('The model changed while processing. Try again.');
   const c = new THREE.Vector3(...(geometry.userData.sourceCentre as [number, number, number] ?? [0, 0, 0]));
   geometry.computeBoundingBox();
-  const next = { ...o, geometry, source: file, simplification: undefined, paint: undefined };
+  const next = { ...o, geometry, source: file, simplification: undefined, paint: carryPaint(o, geometry, new THREE.Matrix4().makeTranslation(c.x, c.y, c.z)) };
   next.instances = o.instances.map((i) => {
     const was = geometry.boundingBox!.clone().applyMatrix4(instanceMatrix(o, i).multiply(new THREE.Matrix4().makeTranslation(c.x, c.y, c.z)));
     const now = instanceBox({ ...next, instances: [i] }, i);

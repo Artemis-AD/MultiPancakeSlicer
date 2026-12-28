@@ -1,7 +1,7 @@
 #pragma once
 #include "HeadEnvelope.hpp"
 #include "LayerFieldOpt.hpp"
-#include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/DynamicPrintConfig.hpp"
 
 #include <admesh/stl.h>
 

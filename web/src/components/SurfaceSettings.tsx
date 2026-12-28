@@ -10,6 +10,8 @@ import { toolArtifactManifest } from '../api/client';
 import type { ProfileFields } from './SettingsTab';
 import { Field } from './Field';
 import { GroupHead, isGroupOpen, markOf, setGroupOpen, useSettingsGroups } from './SettingsGroup';
+import { STRESS_FILE, STRESS_RATIO, STRESS_THRESHOLD } from '../stress';
+import { StressFile } from './StressFile';
 import './process-settings.css';
 
 const shortReason = (m: MethodAvailability) => m.recovery === 'update_engine' ? (toolArtifactManifest ? 'Not in this engine build' : 'Engine still starting')
@@ -21,7 +23,7 @@ const openMethodChoice = (key: string) => {
   trigger?.focus(); trigger?.click();
 };
 import { MODE_LABELS, MODE_HELP as BASE_MODE_HELP } from '../nonplanar-mode';
-const OFFERED_MODES = ['off', 'nonplanar_top', 'smooth_morph', 'slant', 'conformal_layers', 'auto'], ROTARY_MODES = ['multiplanar', 'field'];
+const OFFERED_MODES = ['off', 'nonplanar_top', 'smooth_morph', 'stress', 'slant', 'conformal_layers', 'auto'], ROTARY_MODES = ['multiplanar', 'field'];
 const MODE_HELP: Record<string, string> = {
   ...BASE_MODE_HELP,
   multiplanar: 'Multiplanar: splits the model into tilted flat-layer sections so overhangs need fewer supports.',
@@ -45,6 +47,7 @@ const ROTARY_AUTO_TUNING = ['nonplanar_full_conformal_max_thickness', 'nonplanar
   'nonplanar_top_finish_flow', 'nonplanar_top_order', 'nonplanar_top_speed_factor', 'nonplanar_top_fan_boost', 'nonplanar_road_cooling',
   'nonplanar_flow_mod', 'nonplanar_surface_spacing', 'nonplanar_strength_roads', 'nonplanar_surface_resolution', 'nonplanar_shell_layer_height',
   'nonplanar_max_patch_height', 'nonplanar_adaptive_bands', 'nonplanar_ironing'];
+export const STRESS_ROWS = [STRESS_THRESHOLD, STRESS_RATIO, 'nonplanar_stress_align_infill'];
 interface MethodRows { main: string[]; tuning: string[]; clearance: string[] }
 const METHOD_ROWS: Record<string, MethodRows> = {
   off: { main: [WAVE, ZAA, 'nonplanar_sublayer_walls'], tuning: [], clearance: [] },
@@ -54,6 +57,7 @@ const METHOD_ROWS: Record<string, MethodRows> = {
   smooth_morph: { main: [TOP_LAYERS, 'nonplanar_morph_layers', TOP_DIRECTION, GRAIN],
     tuning: ['nonplanar_top_finish_flow', 'nonplanar_top_order', 'nonplanar_top_speed_factor', 'nonplanar_top_fan_boost', 'nonplanar_road_cooling',
       'nonplanar_flow_mod', 'nonplanar_max_patch_height'], clearance: CLEARANCE },
+  stress: { main: [STRESS_FILE, ...STRESS_ROWS], tuning: [], clearance: CLEARANCE },
   conformal_layers: { main: [TOP_LAYERS, TOP_DIRECTION],
     tuning: ['nonplanar_conformal_ramp_layers', 'nonplanar_top_finish_flow', 'nonplanar_top_order', 'nonplanar_curved_min_area', 'nonplanar_conformal_rounding',
       'nonplanar_conformal_fallback_angle', 'nonplanar_road_cooling', 'nonplanar_flow_mod'], clearance: CLEARANCE },
@@ -122,6 +126,7 @@ export function SurfaceSettings({config,system,availability,editor,unsaved,uiMod
         onSet: (_, v) => write(MORPH, ['1', 'true'].includes(String(v)) ? '10' : '0')});
       return layers > 0 ? [toggle, row(MORPH)] : [toggle];
     },
+    [STRESS_FILE]: () => [<StressFile key={STRESS_FILE} config={config} onSet={write} disabled={readOnly}/>],
     [PLANE]: () => [<div key={PLANE} className="opt-line">
       <span className="opt-label"><span className="opt-label-text">Slant plane</span></span>
       <fieldset className="opt-field" disabled={readOnly || (!slantObject && !lone)}>

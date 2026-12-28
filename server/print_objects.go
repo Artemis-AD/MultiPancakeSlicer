@@ -178,7 +178,7 @@ func moonrakerSkipScript(names []string) (string, error) {
 func (s *Server) skipObjects(w http.ResponseWriter, r *http.Request) {
 	p := s.sends.printer(r.PathValue("printer"))
 	if p == nil || !p.capabilities().skipObjects {
-		fail(w, 404, "printer_cant_skip_objects")
+		s.noPrinter(w, r.PathValue("printer"), "printer_cant_skip_objects")
 		return
 	}
 	var in struct {

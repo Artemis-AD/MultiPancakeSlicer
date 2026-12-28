@@ -13,9 +13,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/OrcaSlicer/OrcaSlicer/server/cli"
 )
 
 type printerStore struct {
@@ -23,6 +26,8 @@ type printerStore struct {
 	resources string
 	hosts     *hostPolicy
 	printers  []*PrinterConfig
+
+	archiveQuota int64
 }
 
 type storedPrinter struct {
@@ -211,7 +216,7 @@ func (b *connectionEdit) secret() string {
 }
 
 func (s *Server) connectionBody(w http.ResponseWriter, r *http.Request) (*connectionEdit, bool) {
-	if s.sends.store == nil {
+	if !s.sends.enabled() {
 		fail(w, 403, "printer_network_connections_disabled")
 		return nil, false
 	}
@@ -249,7 +254,11 @@ func (s *Server) connectionBody(w http.ResponseWriter, r *http.Request) (*connec
 }
 
 func (s *Server) editConfig(ctx context.Context, body *connectionEdit, sp storedPrinter) (*PrinterConfig, error) {
-	st, driver := s.sends.store, printerDrivers[body.Kind]
+	hosts, driver := s.sends.hosts(), printerDrivers[body.Kind]
+	if hosts == nil {
+		return nil, errHostRefused
+	}
+	st := &printerStore{dir: s.sends.store.dir, resources: s.sends.store.resources, hosts: hosts}
 	sp.Kind, sp.Name = body.Kind, body.Name
 	if driver.capabilities().noWebUI {
 		sp.WebUI = ""
@@ -265,7 +274,7 @@ func (s *Server) editConfig(ctx context.Context, body *connectionEdit, sp stored
 		return nil, err
 	}
 	if u != nil {
-		if _, err := st.hosts.resolve(ctx, u); err != nil {
+		if _, err := hosts.resolve(ctx, u); err != nil {
 			var refused *hostRefusal
 			if errors.As(err, &refused) {
 				audit(map[string]any{"event": "printer_host_refused", "printer": body.Name, "reason": refused.reason})
@@ -282,7 +291,8 @@ func (s *Server) editConfig(ctx context.Context, body *connectionEdit, sp stored
 
 func (s *Server) listConnections(w http.ResponseWriter, r *http.Request) {
 	m := s.sends
-	if m.store == nil {
+	hosts := m.hosts()
+	if hosts == nil {
 		writeJSON(w, 200, map[string]any{"enabled": false, "kinds": connectionKinds(), "connections": []ConnectionView{}})
 		return
 	}
@@ -290,7 +300,46 @@ func (s *Server) listConnections(w http.ResponseWriter, r *http.Request) {
 	for _, p := range m.connections() {
 		list = append(list, p.view())
 	}
-	writeJSON(w, 200, map[string]any{"enabled": true, "kinds": connectionKinds(), "network": m.store.hosts.String(), "connections": list})
+	writeJSON(w, 200, map[string]any{"enabled": true, "kinds": connectionKinds(), "network": hosts.String(), "connections": list})
+}
+
+type unknownPrinter struct {
+	failure
+	Suggestions []string `json:"suggestions,omitempty"`
+	Known       []string `json:"known_printers,omitempty"`
+}
+
+func (s *Server) noPrinter(w http.ResponseWriter, key, code string, args ...any) {
+	out := unknownPrinter{failure: newFailure(code, args...)}
+	if s.sends.printer(key) == nil {
+		names := s.connectionNames()
+		out.Suggestions = cli.Closest(strings.TrimPrefix(key, "profile:"), names, 5)
+		if len(out.Suggestions) > 0 {
+			out.Error = strings.TrimSuffix(out.Error, ".") + cli.DidYouMean(out.Suggestions)
+		} else {
+			out.Known = names[:min(5, len(names))]
+		}
+	}
+	writeJSON(w, 404, out)
+}
+
+func (s *Server) connectionNames() []string {
+	labels := map[string]string{}
+	if lib, err := s.libraryDocument(); err == nil {
+		for _, p := range lib.Printers {
+			labels[p.ID] = p.Name
+		}
+	}
+	s.sends.mu.Lock()
+	defer s.sends.mu.Unlock()
+	names := []string{}
+	for _, p := range s.sends.conns {
+		if p.Printer != "" {
+			names = append(names, cmp.Or(labels[p.Printer], p.Name, p.Printer))
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 func (m *SendManager) connectionFor(key string) *PrinterConfig {
@@ -379,19 +428,19 @@ func (s *Server) putConnection(w http.ResponseWriter, r *http.Request) {
 	audit(map[string]any{"event": map[bool]string{true: "connection_edited", false: "connection_added"}[prev != nil], "printer": key, "kind": p.Kind, "client": s.clientIP(r)})
 	m.cameras.disconnect(key)
 	m.hub.changed()
-	writeJSON(w, map[bool]int{true: 200, false: 201}[prev == nil], p.view())
+	writeJSON(w, map[bool]int{true: 201, false: 200}[prev == nil], p.view())
 }
 
 func (s *Server) deleteConnection(w http.ResponseWriter, r *http.Request) {
 	m := s.sends
-	if m.store == nil {
+	if !m.enabled() {
 		fail(w, 403, "printer_network_connections_disabled")
 		return
 	}
 	key := r.PathValue("printer")
 	p := m.connectionFor(key)
 	if p == nil {
-		fail(w, 404, "printer_doesnt_have_network")
+		s.noPrinter(w, key, "printer_doesnt_have_network")
 		return
 	}
 	m.mu.Lock()
@@ -417,7 +466,7 @@ func (s *Server) deleteConnection(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) adoptConnection(w http.ResponseWriter, r *http.Request) {
 	m := s.sends
-	if m.store == nil {
+	if !m.enabled() {
 		fail(w, 403, "printer_network_connections_disabled")
 		return
 	}
@@ -461,7 +510,7 @@ func (s *Server) adoptConnection(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) importLegacyConnection(w http.ResponseWriter, r *http.Request) {
 	m := s.sends
-	if m.store == nil {
+	if !m.enabled() {
 		fail(w, 403, "printer_network_connections_disabled")
 		return
 	}
@@ -599,7 +648,7 @@ func (m *SendManager) setModel(p *PrinterConfig, model string) {
 func (s *Server) amsConnection(w http.ResponseWriter, r *http.Request) {
 	p := s.sends.printer(r.PathValue("printer"))
 	if p == nil || !p.capabilities().ams {
-		fail(w, 404, "printer_doesnt_have_bambu")
+		s.noPrinter(w, r.PathValue("printer"), "printer_doesnt_have_bambu")
 		return
 	}
 	secret, err := p.secret()
@@ -630,13 +679,13 @@ func (s *Server) amsConnection(w http.ResponseWriter, r *http.Request) {
 func (s *Server) controlConnection(w http.ResponseWriter, r *http.Request) {
 	p := s.sends.printer(r.PathValue("printer"))
 	if p == nil || p.capabilities().external {
-		fail(w, 404, "printer_doesnt_have_network_2")
+		s.noPrinter(w, r.PathValue("printer"), "printer_doesnt_have_network_2")
 		return
 	}
 	var body struct {
 		Action string `json:"action"`
 	}
-	if raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<10)); err != nil || json.Unmarshal(raw, &body) != nil || body.Action != "stop" && body.Action != "pause" && body.Action != "resume" {
+	if raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<10)); err != nil || json.Unmarshal(raw, &body) != nil || body.Action != "stop" && body.Action != "pause" && body.Action != "resume" && (body.Action != "clear_error" || !p.capabilities().ams) && (body.Action != "restart_firmware" || p.Kind != "moonraker") {
 		fail(w, 400, "expected_action_stop_pause")
 		return
 	}

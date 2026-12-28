@@ -36,7 +36,7 @@ func dialCC2(ctx context.Context, p *PrinterConfig, secret string) (*cc2Conn, er
 	if err != nil {
 		return nil, err
 	}
-	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", target.String())
+	conn, err := printerDialer().DialContext(ctx, "tcp", target.String())
 	if err != nil {
 		return nil, netError(err, "the printer (MQTT port 1883)")
 	}

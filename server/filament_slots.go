@@ -214,7 +214,7 @@ func (s *Server) printerSlotsFor(key string, lib *resolve.Library) (*printerSlot
 	return out, nil
 }
 
-func (s *Server) printerSlotRoutes(mux *http.ServeMux) {
+func (s *Server) printerSlotRoutes(mux router) {
 	mux.HandleFunc("GET /api/printer-slots", func(w http.ResponseWriter, r *http.Request) {
 		lib, err := s.libraryDocument()
 		if err != nil {
