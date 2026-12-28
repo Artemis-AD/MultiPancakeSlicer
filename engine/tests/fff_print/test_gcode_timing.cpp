@@ -7,6 +7,7 @@
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/MultiNozzleUtils.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/Utils.hpp"
 
 #include "test_utils.hpp"
 
@@ -21,6 +22,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 #include "libslic3r/Config.hpp"
 
@@ -45,9 +47,11 @@ FullPrintConfig make_config(double load_time, double unload_time, double tool_ch
     return config;
 }
 
-void run_processor(GCodeProcessor& proc, const FullPrintConfig& config, const char* gcode)
+void run_processor(GCodeProcessor& proc, const FullPrintConfig& config, const char* gcode, bool is_bbl_printer = true)
 {
-    GCodeProcessor::s_IsBBLPrinter = true;
+    const bool previous_is_bbl_printer = GCodeProcessor::s_IsBBLPrinter;
+    GCodeProcessor::s_IsBBLPrinter = is_bbl_printer;
+    const ScopeGuard restore_flag([previous_is_bbl_printer] { GCodeProcessor::s_IsBBLPrinter = previous_is_bbl_printer; });
     ScopedTemporaryFile temp(".gcode");
     {
         std::ofstream os(temp.string());
@@ -55,6 +59,32 @@ void run_processor(GCodeProcessor& proc, const FullPrintConfig& config, const ch
     }
     proc.apply_config(config);
     proc.process_file(temp.string());
+}
+
+const char* const CORE_ONE_G29_SEQUENCE =
+    "G29 G ; absorb heat\n"
+    "G29 P9 X208 Y-2.5 W32 H4 ; limited MBL\n"
+    "G29 P1 ; invalidate MBL and probe print area\n"
+    "G29 P1 X150 Y0 W100 H20 C ; probe near purge area\n"
+    "G29 P3.2 ; MBL interpolation\n"
+    "G29 P3.13 ; MBL extrapolation outside probe area\n"
+    "G29 A ; activate MBL\n";
+
+std::string g29_gcode(bool is_bbl_printer, const std::string& commands)
+{
+    std::string gcode = is_bbl_printer ? "; FEATURE: Custom\n" : ";TYPE:Custom\n";
+    gcode += "G1 X10 Y10 Z0.2 F600\nG1 X20 Y10 F600\n";
+    gcode += commands;
+    gcode += "G1 X20 Y20 F600\nG1 X10 Y20 F600\n";
+    return gcode;
+}
+
+std::pair<double, double> g29_estimate(const FullPrintConfig& config, bool is_bbl_printer, const std::string& commands)
+{
+    GCodeProcessor processor;
+    run_processor(processor, config, g29_gcode(is_bbl_printer, commands).c_str(), is_bbl_printer);
+    const auto mode = PrintEstimatedStatistics::ETimeMode::Normal;
+    return { processor.get_time(mode), processor.get_prepare_time(mode) };
 }
 
 std::map<ExtrusionRole, double> role_times(const GCodeProcessorResult& r)
@@ -81,6 +111,91 @@ double filament_change_delay(const GCodeProcessorResult& r)
     return s.total_filament_load_time + s.total_filament_unload_time + s.total_tool_change_time;
 }
 
+}
+
+TEST_CASE("Multi-G29 Marlin start G-code adds the preparation time only once", "[GCodeTiming][G29]")
+{
+    FullPrintConfig config = make_config(0.0, 0.0, 0.0);
+    config.printer_model.value = "Prusa CORE One HF";
+
+    const auto [baseline_time, baseline_prepare] = g29_estimate(config, false, "G4 S0\n");
+    const auto [one_time, one_prepare] = g29_estimate(config, false, "G29\n");
+    const auto [core_one_time, core_one_prepare] = g29_estimate(config, false, CORE_ONE_G29_SEQUENCE);
+
+    CHECK_THAT(one_time - baseline_time, WithinAbs(260.0, 1e-2));
+    CHECK_THAT(one_prepare - baseline_prepare, WithinAbs(260.0, 1e-2));
+    CHECK_THAT(core_one_time, WithinAbs(one_time, 1e-2));
+    CHECK_THAT(core_one_prepare, WithinAbs(one_prepare, 1e-2));
+}
+
+TEST_CASE("G29 preparation time follows machine_prepare_compensation_time", "[GCodeTiming][G29]")
+{
+    FullPrintConfig config = make_config(0.0, 0.0, 0.0);
+    const auto [baseline_time, baseline_prepare] = g29_estimate(config, false, "G4 S0\n");
+
+    config.machine_prepare_compensation_time.value = 30.0;
+    const auto [short_time, short_prepare] = g29_estimate(config, false, CORE_ONE_G29_SEQUENCE);
+    CHECK_THAT(short_time - baseline_time, WithinAbs(30.0, 1e-2));
+    CHECK_THAT(short_prepare - baseline_prepare, WithinAbs(30.0, 1e-2));
+
+    config.machine_prepare_compensation_time.value = 0.0;
+    const auto [zero_time, zero_prepare] = g29_estimate(config, false, CORE_ONE_G29_SEQUENCE);
+    CHECK_THAT(zero_time, WithinAbs(baseline_time, 1e-2));
+    CHECK_THAT(zero_prepare, WithinAbs(baseline_prepare, 1e-2));
+}
+
+TEST_CASE("Loaded G-code applies machine_prepare_compensation_time from its config block", "[GCodeTiming][G29]")
+{
+    const auto load_estimate = [](const std::string& commands, double compensation) {
+        const bool previous_is_bbl_printer = GCodeProcessor::s_IsBBLPrinter;
+        const ScopeGuard restore_flag([previous_is_bbl_printer] { GCodeProcessor::s_IsBBLPrinter = previous_is_bbl_printer; });
+        DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+        config.set_deserialize_strict({
+            { "gcode_flavor", "marlin2" },
+            { "printer_model", "Prusa CORE One HF" },
+            { "machine_prepare_compensation_time", compensation },
+        });
+        ScopedTemporaryFile temp(".gcode");
+        {
+            std::ofstream os(temp.string());
+            os << "; generated by " SLIC3R_APP_NAME "\n" << g29_gcode(false, commands) << "; CONFIG_BLOCK_START\n";
+            for (const std::string& key : config.keys())
+                os << "; " << key << " = " << config.opt_serialize(key) << "\n";
+            os << "; CONFIG_BLOCK_END\n";
+        }
+        GCodeProcessor processor;
+        processor.process_file(temp.string());
+        CHECK_FALSE(GCodeProcessor::s_IsBBLPrinter);
+        return processor.get_time(PrintEstimatedStatistics::ETimeMode::Normal);
+    };
+
+    const double baseline = load_estimate("G4 S0\n", 260.0);
+    CHECK_THAT(load_estimate(CORE_ONE_G29_SEQUENCE, 260.0) - baseline, WithinAbs(260.0, 1e-2));
+    CHECK_THAT(load_estimate(CORE_ONE_G29_SEQUENCE, 45.0) - baseline, WithinAbs(45.0, 1e-2));
+}
+
+TEST_CASE("Bambu G29 preparation time stays gated by M622 J1", "[GCodeTiming][G29][Regression]")
+{
+    FullPrintConfig config = make_config(0.0, 0.0, 0.0);
+    config.printer_model.value = "Bambu Lab X1 Carbon";
+
+    const auto [baseline_time, baseline_prepare] = g29_estimate(config, true, "G4 S0\n");
+    const auto [ungated_time, ungated_prepare] = g29_estimate(config, true, "G29\n");
+    const auto [gated_time, gated_prepare] = g29_estimate(config, true, "M622 J1\nG29 A1 X10 Y10 I20 J20\nM400\nM623\n");
+    const auto [skipped_time, skipped_prepare] = g29_estimate(config, true,
+        "M622 J1\nG29 A1 X10 Y10 I20 J20\nM400\nM623\nM622 J2\nG29 A2 X10 Y10 I20 J20\nM400\nM623\nM622 J0\nM623\n");
+
+    CHECK_THAT(ungated_time, WithinAbs(baseline_time, 1e-2));
+    CHECK_THAT(ungated_prepare, WithinAbs(baseline_prepare, 1e-2));
+    CHECK_THAT(gated_time - baseline_time, WithinAbs(260.0, 1e-2));
+    CHECK_THAT(gated_prepare - baseline_prepare, WithinAbs(260.0, 1e-2));
+    CHECK_THAT(skipped_time, WithinAbs(gated_time, 1e-2));
+    CHECK_THAT(skipped_prepare, WithinAbs(gated_prepare, 1e-2));
+
+    config.machine_prepare_compensation_time.value = 370.0;
+    const auto [p2s_time, p2s_prepare] = g29_estimate(config, true, "M622 J1\nG29 A1 X10 Y10 I20 J20\nM400\nM623\n");
+    CHECK_THAT(p2s_time - baseline_time, WithinAbs(370.0, 1e-2));
+    CHECK_THAT(p2s_prepare - baseline_prepare, WithinAbs(370.0, 1e-2));
 }
 
 TEST_CASE("Filament-change time is attributed to tool-change moves, not extrusion roles", "[GCodeTiming]")
