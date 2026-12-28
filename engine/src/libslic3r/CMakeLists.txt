@@ -613,10 +613,14 @@ if (APPLE)
     list(APPEND core_sources MacUtils.mm)
 endif ()
 
+set(asm_dispatch_sources
+    Arachne/WallToolPaths.cpp Fill/FillGyroid.cpp Fill/FillRectilinear.cpp Geometry/Voronoi.cpp ShortestPath.cpp
+    FlatFaces.cpp LayerGaps.cpp MultiPoint.cpp PackedOutline.cpp Polygon.cpp PrintApply.cpp TriangleMesh.cpp
+    TriangleMeshSlicer.cpp asm/MeshAsm.cpp GCodeWriter.cpp GCode/SeamPlacer.cpp GCode/ThreadSeams.cpp GCode/MoveArchive.cpp)
 if (PANCAKE_X86_ASM)
     list(APPEND core_sources Fill/asmfill.S asm/DouglasPeucker.S asm/DouglasPeucker3.S asm/OutlineClear.S asm/PointInPolygon.S asm/VoronoiCentres.S asm/VoronoiQueue.S asm/WallOrder.S asm/MeshAsm.cpp asm/MeshAsm.hpp asm/asmmesh.S asm/asmseams.S asm/asmvoronoi.S asm/asmvoronoi.h)
     list(APPEND libslic3r_sources asm/EmitXYE.S)
-    set_property(SOURCE Arachne/WallToolPaths.cpp Fill/FillGyroid.cpp Fill/FillRectilinear.cpp Geometry/Voronoi.cpp ShortestPath.cpp FlatFaces.cpp LayerGaps.cpp MultiPoint.cpp PackedOutline.cpp Polygon.cpp PrintApply.cpp TriangleMesh.cpp TriangleMeshSlicer.cpp asm/MeshAsm.cpp GCodeWriter.cpp GCode/SeamPlacer.cpp GCode/ThreadSeams.cpp GCode/MoveArchive.cpp APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
+    set_property(SOURCE ${asm_dispatch_sources} APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
     set_property(SOURCE GCode/MoveArchive.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 endif ()
 
@@ -629,20 +633,21 @@ set(libslic3r_modules libslic3r_core libslic3r_fill libslic3r_nonplanar libslic3
 if (SLIC3R_UNITY_BUILD)
     set_target_properties(${libslic3r_modules} PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 8)
     set_source_files_properties(
+        ${asm_dispatch_sources}
         AABBMesh.cpp AppConfig.cpp Arachne/SkeletalTrapezoidation.cpp ClipperUtils.cpp ClipperZUtils.cpp
         Config.cpp Emboss.cpp Feature/FuzzySkin/FuzzySkin.cpp FilamentGroup.cpp Format/AssimpImport.cpp
         Format/objparser.cpp Geometry.cpp Geometry/VoronoiOffset.cpp Geometry/VoronoiUtilsCgal.cpp IMEXHelpers.cpp MinAreaBoundingBox.cpp
-        miniz_extension.cpp MultiPoint.cpp PerimeterGenerator.cpp PlaceholderParser.cpp Polygon.cpp
-        Preset.cpp PresetBundle.cpp PrintConfig.cpp ShortestPath.cpp SLA/IndexedMesh.cpp
-        TriangleMesh.cpp TriangleMeshSlicer.cpp TriangleSelector.cpp utils.cpp WaveOverhangs/WaveOverhangs.cpp
-        Fill/FillAdaptive.cpp Fill/FillBase.cpp Fill/FillRectilinear.cpp Fill/FillStaggered.cpp Fill/FillTpmsAdaptive.cpp
+        miniz_extension.cpp PerimeterGenerator.cpp PlaceholderParser.cpp
+        Preset.cpp PresetBundle.cpp PrintConfig.cpp SLA/IndexedMesh.cpp
+        TriangleSelector.cpp utils.cpp WaveOverhangs/WaveOverhangs.cpp
+        Fill/FillAdaptive.cpp Fill/FillBase.cpp Fill/FillStaggered.cpp Fill/FillTpmsAdaptive.cpp
         Arrange.cpp ArrangeGrid.cpp Brim.cpp calib.cpp CutUtils.cpp Fill/Fill.cpp
         Format/3mf.cpp Format/AMF.cpp Format/bbs_3mf.cpp Format/DRC.cpp Format/OBJ.cpp Format/STEP.cpp Format/STL.cpp
         GCode.cpp GCode/AvoidCrossingPerimeters.cpp GCode/ClearanceRepair.cpp GCode/ClearanceVerifier.cpp
-        GCode/ConformalEmit.cpp GCode/CoolingBuffer.cpp GCode/GCodeProcessor.cpp GCode/MoveArchive.cpp
-        GCode/SeamPlacer.cpp GCode/ThreadSeams.cpp GCode/ToolOrdering.cpp GCode/WipeTower.cpp GCode/WipeTower2.cpp
-        GCodeWriter.cpp FlexFill.cpp FlexSolver.cpp LayerRegion.cpp SharedWalls.cpp Model.cpp MultiMaterialSegmentation.cpp Orient.cpp
-        Print.cpp PrintApply.cpp PrintObject.cpp PrintObjectSlice.cpp Support/SupportCommon.cpp
+        GCode/ConformalEmit.cpp GCode/CoolingBuffer.cpp GCode/GCodeProcessor.cpp
+        GCode/ToolOrdering.cpp GCode/WipeTower.cpp GCode/WipeTower2.cpp
+        FlexFill.cpp FlexSolver.cpp LayerRegion.cpp SharedWalls.cpp Model.cpp MultiMaterialSegmentation.cpp Orient.cpp
+        Print.cpp PrintObject.cpp PrintObjectSlice.cpp Support/SupportCommon.cpp
         Support/SupportMaterial.cpp Support/TreeModelVolumes.cpp Support/TreeSupport.cpp Support/TreeSupport3D.cpp
         Nonplanar/FieldOrder.cpp Nonplanar/LayerFieldOpt.cpp Nonplanar/NpField.cpp Nonplanar/AutoMode.cpp
         Nonplanar/Calibration.cpp Nonplanar/ConformalBottom.cpp Nonplanar/ConformalVolume.cpp
