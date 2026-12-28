@@ -37,7 +37,7 @@ var brotliSlot = make(chan struct{}, 1)
 
 func cacheResponse(b []byte) *cachedResponse { return precompressedResponse(b, nil, nil) }
 
-func precompressedResponse(b, gzipped, brotliEncoded []byte) *cachedResponse {
+func gzippedResponse(b, gzipped []byte) *cachedResponse {
 	if gzipped == nil {
 		var zipped bytes.Buffer
 		z := gzip.NewWriter(&zipped)
@@ -45,7 +45,11 @@ func precompressedResponse(b, gzipped, brotliEncoded []byte) *cachedResponse {
 		z.Close()
 		gzipped = zipped.Bytes()
 	}
-	c := &cachedResponse{plain: b, zipped: gzipped, etag: fmt.Sprintf(`"%x"`, sha256.Sum256(b))}
+	return &cachedResponse{plain: b, zipped: gzipped, etag: fmt.Sprintf(`"%x"`, sha256.Sum256(b))}
+}
+
+func precompressedResponse(b, gzipped, brotliEncoded []byte) *cachedResponse {
+	c := gzippedResponse(b, gzipped)
 	if brotliEncoded != nil {
 		c.brotli.Store(&brotliEncoded)
 		return c
@@ -116,7 +120,7 @@ func (c *cachedResponse) serve(w http.ResponseWriter, r *http.Request, name, con
 		data = *encoded
 		etag = strings.TrimSuffix(etag, `"`) + `-br"`
 		w.Header().Set("Content-Encoding", "br")
-	} else if acceptsGzip(r) {
+	} else if c.zipped != nil && acceptsGzip(r) {
 		data = c.zipped
 		etag = strings.TrimSuffix(etag, `"`) + `-gzip"`
 		w.Header().Set("Content-Encoding", "gzip")
@@ -165,8 +169,8 @@ func serveStream(w http.ResponseWriter, r *http.Request, f *os.File, st os.FileI
 	if r.Method == http.MethodHead {
 		return
 	}
-	z := gzip.NewWriter(w)
-	defer z.Close()
+	z := getGzipFast(w)
+	defer putGzipFast(z)
 	io.Copy(z, f)
 }
 
@@ -229,12 +233,15 @@ func servePacked(w http.ResponseWriter, r *http.Request, f *packedFile) {
 		h.Set("Content-Encoding", "br")
 		h.Set("Content-Length", fmt.Sprint(f.wire))
 		if r.Method != http.MethodHead {
-			copyOrAbort(w, io.NewSectionReader(f.f, 0, f.wire))
+			if _, err := f.f.Seek(0, io.SeekStart); err != nil {
+				panic(http.ErrAbortHandler)
+			}
+			copyOrAbort(w, f.f)
 		}
 	case acceptsGzip(r):
 		h.Set("Content-Encoding", "gzip")
 		if r.Method != http.MethodHead {
-			if err := gzipBlocks(w, f); err != nil {
+			if err := gzipPacked(w, f); err != nil {
 				panic(http.ErrAbortHandler)
 			}
 		}
@@ -246,55 +253,220 @@ func servePacked(w http.ResponseWriter, r *http.Request, f *packedFile) {
 	}
 }
 
-type gzipBlock struct {
-	raw []byte
-	out bytes.Buffer
-	z   *flate.Writer
+var flateLevel2Pool = sync.Pool{New: func() any {
+	z, _ := flate.NewWriter(io.Discard, 2)
+	return z
+}}
+
+func gf2MatrixTimes(mat *[32]uint32, vec uint32) uint32 {
+	var sum uint32
+	for i := 0; vec != 0; i++ {
+		if vec&1 != 0 {
+			sum ^= mat[i]
+		}
+		vec >>= 1
+	}
+	return sum
 }
 
-func gzipBlocks(w io.Writer, src io.Reader) error {
-	blocks := make([]gzipBlock, min(runtime.GOMAXPROCS(0), packWorkers))
-	sum, size := uint32(0), uint32(0)
+func gf2MatrixSquare(square, mat *[32]uint32) {
+	for n := range 32 {
+		square[n] = gf2MatrixTimes(mat, mat[n])
+	}
+}
+
+func crc32Combine(crc1, crc2 uint32, len2 int64) uint32 {
+	if len2 <= 0 {
+		return crc1
+	}
+	var odd, even [32]uint32
+	odd[0] = crc32.IEEE
+	row := uint32(1)
+	for n := 1; n < 32; n++ {
+		odd[n] = row
+		row <<= 1
+	}
+	gf2MatrixSquare(&even, &odd)
+	gf2MatrixSquare(&odd, &even)
+	for {
+		gf2MatrixSquare(&even, &odd)
+		if len2&1 != 0 {
+			crc1 = gf2MatrixTimes(&even, crc1)
+		}
+		len2 >>= 1
+		if len2 == 0 {
+			break
+		}
+		gf2MatrixSquare(&odd, &even)
+		if len2&1 != 0 {
+			crc1 = gf2MatrixTimes(&odd, crc1)
+		}
+		len2 >>= 1
+		if len2 == 0 {
+			break
+		}
+	}
+	return crc1 ^ crc2
+}
+
+func gzipPacked(w io.Writer, f *packedFile) error {
 	if _, err := io.WriteString(w, "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"); err != nil {
 		return err
 	}
-	var readErr error
-	for readErr == nil {
-		var running sync.WaitGroup
-		n := 0
-		for ; n < len(blocks) && readErr == nil; n++ {
-			b := &blocks[n]
-			if b.raw == nil {
-				b.raw = make([]byte, 512<<10)
-				b.z, _ = flate.NewWriter(io.Discard, flate.DefaultCompression)
+	nChunks := len(f.starts) - 1
+	var totalCRC uint32
+	for k := range nChunks {
+		totalCRC = crc32Combine(totalCRC, f.sums[k], int64(f.chunkLen(k)))
+	}
+	if nChunks == 1 {
+		raw, err := f.decodeChunk(0, nil)
+		if err != nil {
+			return err
+		}
+		if err := gzipRawBlocks(w, raw); err != nil {
+			return err
+		}
+	} else {
+		maxInFlight := max(1, packDecodeMem/int(f.chunk))
+		nWorkers := max(1, min(runtime.GOMAXPROCS(0), packWorkers, nChunks, maxInFlight))
+		type slot struct {
+			raw    []byte
+			out    bytes.Buffer
+			z      *flate.Writer
+			err    error
+			done   chan struct{}
+			active bool
+		}
+		slots := make([]slot, nWorkers)
+		for i := range slots {
+			slots[i] = slot{z: flateLevel2Pool.Get().(*flate.Writer), done: make(chan struct{}, 1)}
+		}
+		defer func() {
+			for i := range slots {
+				if slots[i].active {
+					<-slots[i].done
+				}
+				slots[i].z.Reset(io.Discard)
+				flateLevel2Pool.Put(slots[i].z)
 			}
-			var k int
-			k, readErr = io.ReadFull(src, b.raw[:cap(b.raw)])
-			b.raw = b.raw[:k]
-			sum = crc32.Update(sum, crc32.IEEETable, b.raw)
-			size += uint32(k)
-			running.Add(1)
+		}()
+		dispatch := func(s *slot, k int) {
+			s.active = true
 			go func() {
-				defer running.Done()
-				b.out.Reset()
-				b.z.Reset(&b.out)
-				b.z.Write(b.raw)
-				b.z.Flush()
+				var raw []byte
+				raw, s.err = f.decodeChunk(k, s.raw)
+				if s.err == nil {
+					s.raw = raw
+					s.out.Reset()
+					s.z.Reset(&s.out)
+					if _, err := s.z.Write(raw); err != nil {
+						s.err = err
+					} else {
+						s.err = s.z.Flush()
+					}
+				}
+				s.done <- struct{}{}
 			}()
 		}
-		running.Wait()
-		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
-			return readErr
+		for k := range nWorkers {
+			dispatch(&slots[k], k)
 		}
-		for i := range blocks[:n] {
-			if _, err := w.Write(blocks[i].out.Bytes()); err != nil {
-				return err
+		var firstErr error
+		for k := range nChunks {
+			s := &slots[k%nWorkers]
+			<-s.done
+			s.active = false
+			if firstErr == nil {
+				if s.err != nil {
+					firstErr = s.err
+				} else if _, err := w.Write(s.out.Bytes()); err != nil {
+					firstErr = err
+				}
 			}
+			if next := k + nWorkers; next < nChunks && firstErr == nil {
+				dispatch(s, next)
+			}
+		}
+		if firstErr != nil {
+			return firstErr
 		}
 	}
 	le := binary.LittleEndian
-	_, err := w.Write(le.AppendUint32(le.AppendUint32([]byte{3, 0}, sum), size))
+	_, err := w.Write(le.AppendUint32(le.AppendUint32([]byte{3, 0}, totalCRC), uint32(f.size)))
 	return err
+}
+
+func gzipRawBlocks(w io.Writer, raw []byte) error {
+	const blockLen = 512 << 10
+	nBlocks := (len(raw) + blockLen - 1) / blockLen
+	nWorkers := max(1, min(runtime.GOMAXPROCS(0), packWorkers, nBlocks))
+	if nWorkers == 1 {
+		z := flateLevel2Pool.Get().(*flate.Writer)
+		defer func() {
+			z.Reset(io.Discard)
+			flateLevel2Pool.Put(z)
+		}()
+		z.Reset(w)
+		if _, err := z.Write(raw); err != nil {
+			return err
+		}
+		return z.Flush()
+	}
+	type slot struct {
+		out    bytes.Buffer
+		z      *flate.Writer
+		err    error
+		done   chan struct{}
+		active bool
+	}
+	slots := make([]slot, nWorkers)
+	for i := range slots {
+		slots[i] = slot{z: flateLevel2Pool.Get().(*flate.Writer), done: make(chan struct{}, 1)}
+	}
+	defer func() {
+		for i := range slots {
+			if slots[i].active {
+				<-slots[i].done
+			}
+			slots[i].z.Reset(io.Discard)
+			flateLevel2Pool.Put(slots[i].z)
+		}
+	}()
+	dispatch := func(s *slot, k int) {
+		s.active = true
+		go func() {
+			from := k * blockLen
+			to := min(len(raw), from+blockLen)
+			s.out.Reset()
+			s.z.Reset(&s.out)
+			if _, err := s.z.Write(raw[from:to]); err != nil {
+				s.err = err
+			} else {
+				s.err = s.z.Flush()
+			}
+			s.done <- struct{}{}
+		}()
+	}
+	for k := range nWorkers {
+		dispatch(&slots[k], k)
+	}
+	var firstErr error
+	for k := range nBlocks {
+		s := &slots[k%nWorkers]
+		<-s.done
+		s.active = false
+		if firstErr == nil {
+			if s.err != nil {
+				firstErr = s.err
+			} else if _, err := w.Write(s.out.Bytes()); err != nil {
+				firstErr = err
+			}
+		}
+		if next := k + nWorkers; next < nBlocks && firstErr == nil {
+			dispatch(s, next)
+		}
+	}
+	return firstErr
 }
 
 func copyOrAbort(w io.Writer, src io.Reader) {
@@ -357,7 +529,7 @@ func (c *staticCache) serve(w http.ResponseWriter, r *http.Request, path string,
 	}
 	if entry.page != nil && page != nil {
 		if body := page(r, entry.page); body != nil {
-			precompressedResponse(body, nil, nil).serve(w, r, st.Name(), contentType, policy, st.ModTime())
+			gzippedResponse(body, nil).serve(w, r, st.Name(), contentType, policy, st.ModTime())
 			return
 		}
 	}
@@ -382,7 +554,12 @@ func (c *staticCache) entry(path string, st os.FileInfo) (staticEntry, bool) {
 		b = bytes.Replace(b, []byte("</head>"), []byte(`<meta name="orca-build" content="`+entry.build+`"></head>`), 1)
 		entry.page = b
 	}
-	entry.response = precompressedResponse(b, sibling(path+".gz", st), sibling(path+".br", st))
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".webp":
+		entry.response = &cachedResponse{plain: b, etag: fmt.Sprintf(`"%x"`, sha256.Sum256(b))}
+	default:
+		entry.response = precompressedResponse(b, sibling(path+".gz", st), sibling(path+".br", st))
+	}
 	c.files[path] = entry
 	return entry, true
 }

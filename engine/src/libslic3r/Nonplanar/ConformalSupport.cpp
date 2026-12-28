@@ -75,7 +75,7 @@ HeightField masked(const HeightField &field, const Mask &mask, int pad)
 
 bool conformal_support_configured(const PrintObject &object)
 {
-    if (object.config().nonplanar_mode.value == NonplanarMode::SmoothMorph)
+    if (morph_mode(object.config().nonplanar_mode.value))
         return false;
     return !object.auto_z_contouring() && object.config().nonplanar_mode.value != NonplanarMode::Off &&
            object.config().nonplanar_support_interface.value &&

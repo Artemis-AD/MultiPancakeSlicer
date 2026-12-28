@@ -22,8 +22,14 @@ type PrinterStatus struct {
 	Job            *deviceJob         `json:"job,omitempty"`
 	StartedAt      *time.Time         `json:"started_at,omitempty"`
 	SpeedMode      *int               `json:"speed_mode,omitempty"`
+	SpeedPercent   *int               `json:"speed_percent,omitempty"`
+	FlowPercent    *int               `json:"flow_percent,omitempty"`
+	ZOffset        *int               `json:"z_offset,omitempty"`
+	Macros         []string           `json:"macros,omitempty"`
 	Light          *bool              `json:"light,omitempty"`
 	Messages       []PrinterMessage   `json:"messages,omitempty"`
+	ErrorCode      int                `json:"error_code,omitempty"`
+	Options        map[string]bool    `json:"options,omitempty"`
 	Printer        string             `json:"printer"`
 	Link           LinkState          `json:"link"`
 	Online         bool               `json:"online"`
@@ -44,12 +50,18 @@ type PrinterStatus struct {
 	Fans           map[string]float64 `json:"fans,omitempty"`
 	Controls       *BambuControls     `json:"controls,omitempty"`
 	Trays          []AMSTray          `json:"trays,omitempty"`
-	CFSConnected   bool               `json:"cfs_connected,omitempty"`
+	AMS            []AMSUnit          `json:"ams_units,omitempty"`
+	AMSSettings    *AMSSettings       `json:"ams_settings,omitempty"`
+	CFSSlots       int                `json:"cfs_slots,omitempty"`
 	Objects        []PrintObject      `json:"objects,omitempty"`
 	SkippedObjects []string           `json:"skipped_objects,omitempty"`
 	CurrentObject  string             `json:"current_object,omitempty"`
 	At             time.Time          `json:"at"`
 	cannotSkip     bool
+	bambuNew       bool
+	bambuNewAMS    bool
+	failureLevel   string
+	subtask        string
 }
 
 type Temp struct {
@@ -160,11 +172,19 @@ func hostFailure(err error) PrinterTest {
 	return PrinterTest{Stage: stage, Message: err.Error()}
 }
 
+func (h *hostSession) persist() {
+	if t, ok := h.client.Transport.(*http.Transport); ok {
+		t.DisableKeepAlives, t.MaxIdleConnsPerHost, t.IdleConnTimeout = false, 1, time.Minute
+	}
+}
+
 func pollHTTP(ctx context.Context, mon *monitor, secret string, status func(context.Context, *hostSession, *url.URL) (PrinterStatus, error)) error {
 	h, base, err := httpSession(ctx, mon.cfg, secret)
 	if err != nil {
 		return err
 	}
+	h.persist()
+	defer h.client.CloseIdleConnections()
 	return mon.poll(ctx, 10*time.Second, func(ctx context.Context) (PrinterStatus, error) { return status(ctx, h, base) })
 }
 

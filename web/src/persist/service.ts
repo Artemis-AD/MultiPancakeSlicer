@@ -61,9 +61,11 @@ export function jsonWrite(method: 'PUT' | 'POST' | 'PATCH' | 'DELETE', value: un
 export const routeKey = (key: string) => encodeURIComponent(key);
 
 const assets = new Map<string, { sent: Promise<unknown>; at: number }>();
+const stored = new Set<string>();
+export const assetsStored = (keys: readonly string[]) => keys.every((key) => stored.has(key));
 const assetFresh = 24 * 60 * 60 * 1000;
 const immutableAsset = /^sha256-[0-9a-f]{64}$/;
-export const forgetAssets = (keys: readonly string[]) => keys.forEach((key) => assets.delete(key));
+export const forgetAssets = (keys: readonly string[]) => keys.forEach((key) => { assets.delete(key); stored.delete(key); });
 const assetPath = (key: string) => appUrl(`/api/assets/${routeKey(key)}`);
 async function assetStored(sum: string): Promise<boolean> {
   const answer = await serviceJson<{ missing: string[] }>(appUrl('/api/assets/missing'), jsonWrite('POST', { sha256: [sum] }), false, 'project');
@@ -84,7 +86,7 @@ export function putAsset(key: string, blob: Blob): Promise<unknown> {
   const known = assets.get(key);
   if (known && Date.now() - known.at < assetFresh) return known.sent;
   const at = Date.now();
-  const sent: Promise<unknown> = sendAsset(key, blob).catch((error) => { if (assets.get(key)?.sent === sent) assets.delete(key); throw error; });
+  const sent: Promise<unknown> = sendAsset(key, blob).then(() => { stored.add(key); }).catch((error) => { if (assets.get(key)?.sent === sent) assets.delete(key); throw error; });
   assets.set(key, { sent, at });
   return sent;
 }
@@ -94,7 +96,7 @@ export async function readAsset(key: string, signal?: AbortSignal): Promise<Blob
   if (!response) return null;
   try {
     const blob = await response.blob();
-    assets.set(key, { sent: Promise.resolve(), at });
+    assets.set(key, { sent: Promise.resolve(), at }); stored.add(key);
     return blob;
   } catch (error) { throw serviceError(error); }
 }

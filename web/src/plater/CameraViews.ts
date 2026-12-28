@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { autoPerspective, cameraPrefs, cameraProjection, perspective, subscribeCamera, VIEW_DIRECTIONS, type CameraCommand, type CameraView } from '../camera';
+import { autoPerspective, cameraMoved, cameraPrefs, wantedCamera, cameraProjection, perspective, subscribeCamera, VIEW_DIRECTIONS, type CameraCommand, type CameraView } from '../camera';
 import { getState, subscribeStore } from '../state/store';
 import { bedBounds } from './geometry';
 import { ownsKeys } from '../keys';
+import type { CameraPose } from '../persist/workspace';
 
 const registry = new Set<CameraViews>();
 export const activeCamera = () => [...registry].find((v) => v.isActive())?.camera ?? null;
@@ -39,6 +40,8 @@ export class CameraViews {
     this.unsubscribePrefs = subscribeCamera(this.applyPrefs);
     host.addEventListener('pointermove', this.onTouchpadMove);
     this.controls.addEventListener('change', this.onOrbit);
+    this.controls.addEventListener('end', this.moved);
+    window.addEventListener('camera-show', this.onShow);
     registry.add(this);
     window.addEventListener('camera-command', this.onCommand);
     window.addEventListener('keydown', this.onKey);
@@ -54,6 +57,37 @@ export class CameraViews {
       if (active) lastActive = this;
       wasActive = active;
     });
+  }
+
+  private moved = () => {
+    if (!this.active() || !this.area.length) return;
+    const { camera } = this, perspective = camera instanceof THREE.PerspectiveCamera;
+    cameraMoved({ position: camera.position.toArray(), target: this.controls.target.toArray(), zoom: camera.zoom, height: perspective ? 0 : camera.top, perspective });
+  };
+  private onShow = () => {
+    const pose = wantedCamera();
+    if (pose && this.active() && this.area.length) this.pose(pose);
+  };
+  private pose({ position, target, zoom, height, perspective }: CameraPose) {
+    if (![...position, ...target, zoom].every(Number.isFinite)) return;
+    const { min, max } = bedBounds(this.area);
+    this.projection(perspective);
+    this.camera.up.set(0, 0, 1);
+    this.camera.position.set(...position);
+    this.controls.target.set(...target);
+    this.axisView = !perspective;
+    this.axisDirection.copy(this.camera.position).sub(this.controls.target).normalize();
+    this.focus(this.controls.target, Math.max(max.x - min.x, max.y - min.y, 1));
+    if (this.camera instanceof THREE.OrthographicCamera && height > 0) {
+      this.camera.top = height;
+      this.camera.bottom = -height;
+      this.camera.zoom = zoom;
+      this.resize(this.width, this.height);
+      this.zoomLimits();
+    }
+    this.controls.update();
+    this.clip();
+    this.changed();
   }
 
   private applyPrefs = () => {
@@ -191,7 +225,7 @@ export class CameraViews {
     const command = (event as CustomEvent<CameraCommand>).detail;
     if (command === 'auto') return;
     if (command === 'perspective' || command === 'orthogonal') this.projection(perspective);
-    else if (this.active()) this.view(command);
+    else if (this.active()) { this.view(command); this.moved(); }
   };
   private onKey = (event: KeyboardEvent) => {
     if (!this.active() || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || ownsKeys(event) ||
@@ -199,6 +233,7 @@ export class CameraViews {
     if (event.key === 'i' || event.key === 'o') {
       event.preventDefault();
       this.zoom(event.key === 'i' ? 1.25 : 0.8);
+      this.moved();
       return;
     }
     if (event.key.toLowerCase() === 'z') {
@@ -210,11 +245,14 @@ export class CameraViews {
     if (!/^[0-6]$/.test(event.key) || !view || getState().gizmo === 'color' && event.key !== '0') return;
     event.preventDefault();
     this.view(view);
+    this.moved();
   };
 
   setBed(area: THREE.Vector2[]) {
     this.area = area;
-    if (this.handedOff) this.handedOff = false;
+    const pose = this.active() ? wantedCamera() : null;
+    if (pose && area.length) { this.handedOff = false; this.pose(pose); }
+    else if (this.handedOff) this.handedOff = false;
     else this.view('plate');
   }
 
@@ -223,7 +261,7 @@ export class CameraViews {
     this.handedOff = true;
   }
 
-  fit(box: THREE.Box3) {
+  fit(box: THREE.Box3, margin = 1.1) {
     if (box.isEmpty() || ![...box.min.toArray(), ...box.max.toArray()].every(Number.isFinite)) return this.view('plate');
     const sphere = box.getBoundingSphere(new THREE.Sphere());
     sphere.radius = Math.max(0.25, sphere.radius);
@@ -233,12 +271,31 @@ export class CameraViews {
     this.controls.target.copy(sphere.center);
     if (this.camera instanceof THREE.OrthographicCamera) {
       this.camera.position.copy(sphere.center).add(dir.multiplyScalar(Math.max(1000, sphere.radius * 4)));
-      this.camera.zoom = Math.min(this.camera.top, this.camera.right) / (sphere.radius * 1.1);
+      this.camera.zoom = Math.min(this.camera.top, this.camera.right) / (sphere.radius * margin);
       this.camera.updateProjectionMatrix();
     } else {
-      const half = THREE.MathUtils.degToRad(this.camera.fov / 2), fov = Math.min(half, Math.atan(Math.tan(half) * this.camera.aspect));
-      this.camera.position.copy(sphere.center).add(dir.multiplyScalar((sphere.radius * 1.1) / Math.sin(fov)));
+      const half = THREE.MathUtils.degToRad(this.camera.fov / 2), fov = Math.min(half, Math.atan(Math.tan(half) * this.clearWidth() / this.height));
+      this.camera.position.copy(sphere.center).add(dir.multiplyScalar((sphere.radius * margin) / Math.sin(fov)));
     }
+    this.controls.update();
+    this.changed();
+    this.moved();
+  }
+
+  private clearWidth() { return Math.max(this.width * 0.3, this.width - this.insets.left - this.insets.right); }
+
+  contain(box: THREE.Box3, margin = 1.08) {
+    if (box.isEmpty() || !(this.camera instanceof THREE.PerspectiveCamera)) return;
+    const tall = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)), wide = tall * this.clearWidth() / this.height;
+    const target = this.controls.target, back = this.camera.position.clone().sub(target), distance = back.length();
+    const turn = this.camera.quaternion.clone().invert(), corner = new THREE.Vector3();
+    let need = 0;
+    for (let i = 0; i < 8; i++) {
+      corner.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).sub(target).applyQuaternion(turn);
+      need = Math.max(need, corner.z + margin * Math.max(Math.abs(corner.x) / wide, Math.abs(corner.y) / tall));
+    }
+    if (need <= distance) return;
+    this.camera.position.copy(target).add(back.setLength(need));
     this.controls.update();
     this.changed();
   }
@@ -289,6 +346,7 @@ export class CameraViews {
     this.axisView = view !== 'plate';
     this.axisDirection.copy(this.camera.position).sub(this.controls.target).normalize();
     this.projection(autoPerspective ? view === 'plate' : perspective);
+    if (view === 'plate') this.contain(new THREE.Box3(new THREE.Vector3(min.x, min.y, 0), new THREE.Vector3(max.x, max.y, 0)), 1.12);
     this.changed();
   }
 
@@ -369,6 +427,7 @@ export class CameraViews {
     registry.delete(this);
     if (lastActive === this) lastActive = null;
     window.removeEventListener('camera-command', this.onCommand);
+    window.removeEventListener('camera-show', this.onShow);
     window.removeEventListener('keydown', this.onKey);
     this.unsubscribe();
     this.unsubscribePrefs();

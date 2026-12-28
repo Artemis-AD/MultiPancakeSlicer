@@ -8,27 +8,26 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
-	"math/bits"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/andybalholm/brotli"
-	"github.com/andybalholm/brotli/matchfinder"
 )
 
 const (
-	packSuffix  = ".br"
-	packMagic   = "PSGC"
-	packWindow  = 23
-	packChunk   = 1 << packWindow
-	packBlock   = 64 << 10
-	packWorkers = 4
-	packRow     = 12
-	packFixed   = 16
+	packSuffix     = ".br"
+	packMagic      = "PSGC"
+	packWorkers    = 8
+	packRow        = 12
+	packFixed      = 16
+	packMaxRows    = (1<<16 - packFixed) / packRow
+	packDecodeMem  = 16 << 20
+	packScratchLen = 64 << 10
 )
 
 var errPacked = errors.New("compressed file is damaged")
@@ -102,58 +101,64 @@ func plainPath(path, dir string) (string, func(), error) {
 	return out.Name(), func() { os.Remove(out.Name()) }, nil
 }
 
-type packer struct {
-	finder  matchfinder.Bargain1
-	encoder brotli.Encoder
-	matches []matchfinder.Match
-	block   [packBlock]byte
-	out     []byte
-	sum     uint32
-	lines   uint32
-	err     error
+func choosePackWindow(size int64) uint {
+	var win uint = 21
+	switch {
+	case size <= 4<<20:
+		win = 19
+	case size <= 24<<20:
+		win = 20
+	}
+	for win < 24 && (size+(int64(1)<<win)-1)/(int64(1)<<win) > packMaxRows {
+		win++
+	}
+	return win
 }
 
-func (p *packer) pack(src io.ReaderAt, at, size int64) (err error) {
+type packer struct {
+	enc   gcodeEncoder
+	raw   []byte
+	out   []byte
+	sum   uint32
+	lines uint32
+	err   error
+}
+
+var packerPool = sync.Pool{New: func() any { return &packer{} }}
+
+func (p *packer) pack(src io.ReaderAt, at, size int64, maxDist int) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("compress: %v", r)
 		}
 	}()
-	p.finder.MaxDistance = packChunk - 16
-	p.finder.Reset()
-	p.encoder.Reset()
-	p.encoder.Encode(nil, nil, nil, true)
-	p.out, p.sum, p.lines = p.out[:0], 0, 0
-	for end := at + size; at < end; {
-		block := p.block[:min(packBlock, end-at)]
-		if n, err := src.ReadAt(block, at); n < len(block) {
-			return err
-		}
-		at += int64(len(block))
-		p.matches = p.finder.FindMatches(p.matches[:0], block)
-		p.out = p.encoder.Encode(p.out, block, p.matches, at == end)
-		p.sum = crc32.Update(p.sum, crc32.IEEETable, block)
-		p.lines += uint32(bytes.Count(block, []byte{'\n'}))
+	n := int(size)
+	if cap(p.raw) < n {
+		p.raw = make([]byte, n)
+	} else {
+		p.raw = p.raw[:n]
 	}
-	p.out = continueStream(p.out)
+	if got, err := src.ReadAt(p.raw, at); got < n {
+		return err
+	}
+	p.sum = crc32.ChecksumIEEE(p.raw)
+	p.lines = uint32(bytes.Count(p.raw, []byte{'\n'}))
+	if cap(p.out) < n/3 {
+		p.out = make([]byte, 0, n/3)
+	} else {
+		p.out = p.out[:0]
+	}
+	p.out = p.enc.encodeChunk(p.out, p.raw, maxDist)
 	return nil
 }
 
-func continueStream(b []byte) []byte {
-	n := len(b) - 2
-	v := uint32(binary.LittleEndian.Uint16(b[n:]))
-	at := bits.Len32(v) - 2
-	v = v&^(3<<at) | 6<<at
-	return binary.LittleEndian.AppendUint32(b[:n], v)[:n+(at+6+7)/8]
-}
-
-func packHead(rows int) []byte {
+func packHead(win uint, rows int) []byte {
 	size := packFixed + packRow*rows
 	width := 1
 	if size > 256 {
 		width = 2
 	}
-	head := binary.LittleEndian.AppendUint32(nil, uint32(1|(packWindow-17)<<1|3<<5|width<<8|(size-1)<<10))
+	head := binary.LittleEndian.AppendUint32(nil, uint32(1|(win-17)<<1|3<<5|uint(width)<<8|uint(size-1)<<10))
 	return append(head[:2+width], make([]byte, size)...)
 }
 
@@ -191,8 +196,14 @@ func packFile(path string) error {
 }
 
 func pack(dst io.WriterAt, src io.ReaderAt, size int64) error {
-	chunks := int((size + packChunk - 1) / packChunk)
-	head := packHead(chunks)
+	if size <= 0 {
+		return fmt.Errorf("cannot compress %d bytes", size)
+	}
+	win := choosePackWindow(size)
+	chunk := int64(1) << win
+	maxDist := int(chunk) - 16
+	chunks := int((size + chunk - 1) / chunk)
+	head := packHead(win, chunks)
 	if chunks == 0 || len(head) > 1<<16 {
 		return fmt.Errorf("cannot compress %d bytes", size)
 	}
@@ -200,36 +211,83 @@ func pack(dst io.WriterAt, src io.ReaderAt, size int64) error {
 	index := head[len(head)-packFixed-packRow*chunks:]
 	copy(index, packMagic)
 	le.PutUint64(index[4:], uint64(size))
-	le.PutUint32(index[12:], packChunk)
+	le.PutUint32(index[12:], uint32(chunk))
 	at := int64(len(head))
-	packers := make([]packer, max(1, min(runtime.GOMAXPROCS(0), packWorkers, chunks)))
-	for first := 0; first < chunks; first += len(packers) {
-		round := packers[:min(len(packers), chunks-first)]
-		var running sync.WaitGroup
-		for i := range round {
-			running.Add(1)
-			go func() {
-				defer running.Done()
-				from := int64(first+i) * packChunk
-				round[i].err = round[i].pack(src, from, min(packChunk, size-from))
-			}()
-		}
-		running.Wait()
-		for i := range round {
-			p := &round[i]
-			if p.err != nil {
-				return p.err
+
+	nWorkers := max(1, min(runtime.GOMAXPROCS(0), packWorkers, chunks))
+	if nWorkers == 1 {
+		p := packerPool.Get().(*packer)
+		defer packerPool.Put(p)
+		for i := range chunks {
+			from := int64(i) * chunk
+			if err := p.pack(src, from, min(chunk, size-from), maxDist); err != nil {
+				return err
 			}
 			if _, err := dst.WriteAt(p.out, at); err != nil {
 				return err
 			}
-			row := index[packFixed+packRow*(first+i):]
+			row := index[packFixed+packRow*i:]
 			le.PutUint32(row, uint32(len(p.out)))
 			le.PutUint32(row[4:], p.sum)
 			le.PutUint32(row[8:], p.lines)
 			at += int64(len(p.out))
 		}
+	} else {
+		type slot struct {
+			p      *packer
+			done   chan struct{}
+			active bool
+		}
+		slots := make([]slot, nWorkers)
+		for i := range slots {
+			slots[i] = slot{p: packerPool.Get().(*packer), done: make(chan struct{}, 1)}
+		}
+		defer func() {
+			for i := range slots {
+				if slots[i].active {
+					<-slots[i].done
+				}
+				packerPool.Put(slots[i].p)
+			}
+		}()
+		dispatch := func(s *slot, idx int) {
+			s.active = true
+			go func() {
+				from := int64(idx) * chunk
+				s.p.err = s.p.pack(src, from, min(chunk, size-from), maxDist)
+				s.done <- struct{}{}
+			}()
+		}
+		for i := range nWorkers {
+			dispatch(&slots[i], i)
+		}
+		var firstErr error
+		for i := range chunks {
+			s := &slots[i%nWorkers]
+			<-s.done
+			s.active = false
+			if firstErr == nil {
+				if s.p.err != nil {
+					firstErr = s.p.err
+				} else if _, err := dst.WriteAt(s.p.out, at); err != nil {
+					firstErr = err
+				} else {
+					row := index[packFixed+packRow*i:]
+					le.PutUint32(row, uint32(len(s.p.out)))
+					le.PutUint32(row[4:], s.p.sum)
+					le.PutUint32(row[8:], s.p.lines)
+					at += int64(len(s.p.out))
+				}
+			}
+			if next := i + nWorkers; next < chunks && firstErr == nil {
+				dispatch(s, next)
+			}
+		}
+		if firstErr != nil {
+			return firstErr
+		}
 	}
+
 	if _, err := dst.WriteAt([]byte{3}, at); err != nil {
 		return err
 	}
@@ -239,6 +297,7 @@ func pack(dst io.WriterAt, src io.ReaderAt, size int64) error {
 
 type packedFile struct {
 	f           *os.File
+	path        string
 	size, chunk int64
 	wire        int64
 	start       string
@@ -262,9 +321,16 @@ func openPacked(path string) (*packedFile, error) {
 	p, err := readPacked(f)
 	if err != nil {
 		f.Close()
+		return nil, err
 	}
-	return p, err
+	p.path = path
+	return p, nil
 }
+
+var (
+	packStreams = sync.Pool{New: func() any { return brotli.NewReader(nil) }}
+	packBufPool = sync.Pool{New: func() any { b := make([]byte, packScratchLen); return &b }}
+)
 
 func verifyPacked(f *os.File) error {
 	p, err := readPacked(f)
@@ -272,11 +338,44 @@ func verifyPacked(f *os.File) error {
 		return err
 	}
 	defer p.release()
-	_, err = io.Copy(io.Discard, p)
-	return err
+	nChunks := len(p.starts) - 1
+	nWorkers := max(1, min(runtime.GOMAXPROCS(0), packWorkers, nChunks))
+	if nWorkers == 1 {
+		for k := range nChunks {
+			if err := p.verifyChunk(k); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	var next atomic.Int64
+	var firstErr atomic.Value
+	var wg sync.WaitGroup
+	for range nWorkers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if firstErr.Load() != nil {
+					return
+				}
+				k := int(next.Add(1) - 1)
+				if k >= nChunks {
+					return
+				}
+				if err := p.verifyChunk(k); err != nil {
+					firstErr.CompareAndSwap(nil, err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if err, _ := firstErr.Load().(error); err != nil {
+		return err
+	}
+	return nil
 }
-
-var packStreams = sync.Pool{New: func() any { return brotli.NewReader(nil) }}
 
 func readPacked(f *os.File) (*packedFile, error) {
 	p := &packedFile{f: f}
@@ -303,27 +402,40 @@ func (p *packedFile) readIndex() error {
 	}
 	p.wire, p.modified = st.Size(), st.ModTime()
 	le := binary.LittleEndian
-	head := make([]byte, 4)
-	if _, err := p.f.ReadAt(head, 0); err != nil {
+	var stack [512]byte
+	probe := stack[:min(int64(len(stack)), p.wire)]
+	if len(probe) < 4 {
 		return errPacked
 	}
-	v := le.Uint32(head)
+	if _, err := p.f.ReadAt(probe, 0); err != nil {
+		return errPacked
+	}
+	v := le.Uint32(probe[:4])
 	width := int(v >> 8 & 3)
 	size := int(v>>10&(1<<(8*width)-1)) + 1
 	if v&0xf1 != 1|3<<5 || width < 1 || width > 2 || size < packFixed+packRow || (size-packFixed)%packRow != 0 {
 		return errPacked
 	}
-	p.start = string([]byte{head[0], 0})
-	index := make([]byte, size)
-	if _, err := p.f.ReadAt(index, int64(2+width)); err != nil {
-		return errPacked
+	p.start = string([]byte{probe[0], 0})
+	var index []byte
+	headEnd := 2 + width + size
+	if headEnd <= len(probe) {
+		index = probe[2+width : headEnd]
+	} else {
+		index = make([]byte, size)
+		if _, err := p.f.ReadAt(index, int64(2+width)); err != nil {
+			return errPacked
+		}
 	}
 	rows := (size - packFixed) / packRow
 	p.size, p.chunk = int64(le.Uint64(index[4:])), int64(le.Uint32(index[12:]))
 	if string(index[:4]) != packMagic || p.chunk < 1 || p.size <= p.chunk*int64(rows-1) || p.size > p.chunk*int64(rows) {
 		return errPacked
 	}
-	at := int64(2 + width + size)
+	at := int64(headEnd)
+	p.starts = make([]int64, 0, rows+1)
+	p.sums = make([]uint32, 0, rows)
+	p.lines = make([]int, 0, rows+1)
 	p.starts, p.lines = append(p.starts, at), append(p.lines, 0)
 	for row := index[packFixed:]; len(row) > 0; row = row[packRow:] {
 		at += int64(le.Uint32(row))
@@ -342,6 +454,59 @@ func (p *packedFile) ModTime() time.Time { return p.modified }
 func (p *packedFile) Close() error {
 	p.release()
 	return p.f.Close()
+}
+
+func (p *packedFile) chunkLen(k int) int {
+	from := int64(k) * p.chunk
+	return int(min(p.chunk, p.size-from))
+}
+
+func (p *packedFile) verifyChunk(k int) error {
+	want := p.chunkLen(k)
+	r := packStreams.Get().(*brotli.Reader)
+	defer packStreams.Put(r)
+	bufp := packBufPool.Get().(*[]byte)
+	defer packBufPool.Put(bufp)
+	buf := *bufp
+	r.Reset(io.MultiReader(strings.NewReader(p.start), io.NewSectionReader(p.f, p.starts[k], p.starts[k+1]-p.starts[k])))
+	var sum uint32
+	rem := want
+	for rem > 0 {
+		n, err := r.Read(buf[:min(len(buf), rem)])
+		if n > 0 {
+			sum = crc32.Update(sum, crc32.IEEETable, buf[:n])
+			rem -= n
+		}
+		if err != nil {
+			if rem == 0 && err == io.EOF {
+				break
+			}
+			return errPacked
+		}
+	}
+	if sum != p.sums[k] {
+		return errPacked
+	}
+	return nil
+}
+
+func (p *packedFile) decodeChunk(k int, dst []byte) ([]byte, error) {
+	want := p.chunkLen(k)
+	if cap(dst) < want {
+		dst = make([]byte, want)
+	} else {
+		dst = dst[:want]
+	}
+	r := packStreams.Get().(*brotli.Reader)
+	defer packStreams.Put(r)
+	r.Reset(io.MultiReader(strings.NewReader(p.start), io.NewSectionReader(p.f, p.starts[k], p.starts[k+1]-p.starts[k])))
+	if _, err := io.ReadFull(r, dst); err != nil {
+		return nil, errPacked
+	}
+	if crc32.ChecksumIEEE(dst) != p.sums[k] {
+		return nil, errPacked
+	}
+	return dst, nil
 }
 
 func (p *packedFile) decode(b []byte) (int, error) {
@@ -377,12 +542,15 @@ func (p *packedFile) ReadAt(b []byte, off int64) (int, error) {
 		p.next = start
 	}
 	if p.next < off {
-		skip := make([]byte, 32<<10)
+		bufp := packBufPool.Get().(*[]byte)
+		skip := *bufp
 		for p.next < off {
 			if _, err := p.decode(skip[:min(int64(len(skip)), off-p.next)]); err != nil {
+				packBufPool.Put(bufp)
 				return 0, err
 			}
 		}
+		packBufPool.Put(bufp)
 	}
 	n := 0
 	for n < len(b) && p.next < p.size {
@@ -395,6 +563,106 @@ func (p *packedFile) ReadAt(b []byte, off int64) (int, error) {
 		return n, io.EOF
 	}
 	return n, nil
+}
+
+func (p *packedFile) WriteTo(w io.Writer) (int64, error) {
+	if p.at >= p.size {
+		return 0, nil
+	}
+	nChunks := len(p.starts) - 1
+	if p.at != 0 || nChunks <= 1 {
+		bufp := packBufPool.Get().(*[]byte)
+		defer packBufPool.Put(bufp)
+		buf := *bufp
+		var total int64
+		for p.at < p.size {
+			n, err := p.Read(buf)
+			if n > 0 {
+				nw, werr := w.Write(buf[:n])
+				total += int64(nw)
+				if werr != nil {
+					return total, werr
+				}
+			}
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return total, err
+			}
+		}
+		return total, nil
+	}
+	maxInFlight := max(1, packDecodeMem/int(p.chunk))
+	nWorkers := max(1, min(runtime.GOMAXPROCS(0), packWorkers, nChunks, maxInFlight))
+	if nWorkers == 1 {
+		var total int64
+		var buf []byte
+		for k := range nChunks {
+			var err error
+			buf, err = p.decodeChunk(k, buf)
+			if err != nil {
+				return total, err
+			}
+			nw, werr := w.Write(buf)
+			total += int64(nw)
+			p.at += int64(nw)
+			if werr != nil {
+				return total, werr
+			}
+		}
+		return total, nil
+	}
+	type decSlot struct {
+		buf    []byte
+		err    error
+		done   chan struct{}
+		active bool
+	}
+	slots := make([]decSlot, nWorkers)
+	for i := range slots {
+		slots[i].done = make(chan struct{}, 1)
+	}
+	defer func() {
+		for i := range slots {
+			if slots[i].active {
+				<-slots[i].done
+			}
+		}
+	}()
+	dispatch := func(s *decSlot, k int) {
+		s.active = true
+		go func() {
+			s.buf, s.err = p.decodeChunk(k, s.buf)
+			s.done <- struct{}{}
+		}()
+	}
+	for k := range nWorkers {
+		dispatch(&slots[k], k)
+	}
+	var total int64
+	var firstErr error
+	for k := range nChunks {
+		s := &slots[k%nWorkers]
+		<-s.done
+		s.active = false
+		if firstErr == nil {
+			if s.err != nil {
+				firstErr = s.err
+			} else {
+				nw, werr := w.Write(s.buf)
+				total += int64(nw)
+				p.at += int64(nw)
+				if werr != nil {
+					firstErr = werr
+				}
+			}
+		}
+		if next := k + nWorkers; next < nChunks && firstErr == nil {
+			dispatch(s, next)
+		}
+	}
+	return total, firstErr
 }
 
 func (p *packedFile) Read(b []byte) (int, error) {

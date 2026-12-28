@@ -12,7 +12,7 @@
 #include "libslic3r/Nonplanar/TopSurfaceGrid.hpp"
 #include "libslic3r/Point.hpp"
 #include "libslic3r/Print.hpp"
-#include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/DynamicPrintConfig.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/libslic3r.h"
 #include <boost/beast/core/detail/base64.hpp>
@@ -337,17 +337,15 @@ private:
     std::vector<std::vector<Ring>>       m_rings;
 };
 
-void slice_json_results(Json &record, const Args &args, const Print &print, const GCodeProcessorResult &result,
+void slice_json_results(Json &record, const Args &args, const Print &print, const GCodeProcessorResult &result, const MoveStats &stats,
                         const Model &model, const DynamicPrintConfig &config)
 {
     Json &tool = record["tool"], &totals = record["totals"];
-    size_t line = 0;
     const bool rotary = print.config().nonplanar_kinematics.value != RotaryLayout::None;
-    const auto vz = max_vz(result, &line, rotary);
     const auto &normal = result.print_statistics.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
     tool["estimated_time_s"] = text_number(normal.time);
-    tool["max_vz_commanded"] = text_number(vz.first);
-    tool["max_vz_planned"] = text_number(vz.second);
+    tool["max_vz_commanded"] = text_number(stats.vz.commanded);
+    tool["max_vz_planned"] = text_number(stats.vz.actual);
     tool["machine_max_speed_z"] = text_number(config.opt<ConfigOptionFloats>("machine_max_speed_z")->get_at(0));
     const auto &clearance = result.clearance_report;
     tool["clearance_checked"] = int(clearance.ran);
@@ -357,21 +355,20 @@ void slice_json_results(Json &record, const Args &args, const Print &print, cons
     }
     totals["estimated_time_s"] = normal.time;
     totals["gcode_bytes"] = fs::file_size(args.output);
-    totals["retractions"] = 0;
-    double travel = 0.;
+    totals["retractions"] = stats.travel.retractions;
     Json hits = Json::array();
-    size_t first_print = result.moves.size(), last_print = 0;
-    for (size_t i = 0; i < result.moves.size(); ++i)
-        if (result.moves[i].type == EMoveType::Extrude && result.moves[i].extrusion_role != erCustom && result.moves[i].extrusion_role != erNone) {
-            first_print = std::min(first_print, i); last_print = i;
-        }
-    for (size_t i = 0; i < result.moves.size(); ++i) {
-        const auto &m = result.moves[i];
-        if (m.type == EMoveType::Retract) totals["retractions"] = totals["retractions"].get<size_t>() + 1;
-        if (m.type == EMoveType::Travel && i > 0) travel += (emitted_tip(result, i, rotary) - emitted_tip(result, i - 1, rotary)).norm();
-        if (hits.size() < 10 && i < clearance.per_move.size() && clearance.per_move[i] < -1e-5 &&
-            !(m.extrusion_role == erCustom && (i < first_print || i > last_print))) {
-            const Vec3d tip = emitted_tip(result, i, rotary);
+    if (!clearance.per_move.empty()) {
+        MoveReader moves(result);
+        size_t first_print = moves.size(), last_print = 0;
+        for (size_t i = 0; i < moves.size(); ++i)
+            if (const auto &m = moves[i]; m.type == EMoveType::Extrude && m.extrusion_role != erCustom && m.extrusion_role != erNone) {
+                first_print = std::min(first_print, i); last_print = i;
+            }
+        for (size_t i = 0; i < moves.size() && i < clearance.per_move.size() && hits.size() < 10; ++i) {
+            const auto &m = moves[i];
+            if (!(clearance.per_move[i] < -1e-5) || (m.extrusion_role == erCustom && (i < first_print || i > last_print)))
+                continue;
+            const Vec3d tip = emitted_tip(moves, i, rotary);
             Json hit = {{"move_id", i}, {"gcode_line", m.gcode_id}, {"tip_mm", {tip.x(), tip.y(), tip.z()}},
                         {"penetration_mm", -clearance.per_move[i]}, {"component", nullptr}};
             for (const auto &worst : clearance.worst) if (worst.move_id == i) {
@@ -381,7 +378,7 @@ void slice_json_results(Json &record, const Args &args, const Print &print, cons
             hits.push_back(std::move(hit));
         }
     }
-    totals["travel_length_mm"] = travel;
+    totals["travel_length_mm"] = stats.travel.travel_mm;
     Json worst = Json::array();
     for (const ClearanceHit &hit : clearance.worst)
         worst.push_back({{"move_id", hit.move_id}, {"gcode_line", hit.gcode_line}, {"layer", hit.layer},
@@ -407,16 +404,11 @@ void slice_json_results(Json &record, const Args &args, const Print &print, cons
     std::optional<SliceGrid> plate_grid;
     Json surface_grid, quality;
     std::vector<Json> object_quality(print.objects().size() == 1 ? 0 : print.objects().size());
+    std::vector<std::optional<SliceGrid>> object_grids(object_quality.size());
     tbb::parallel_invoke(
+        [&]() { plate_grid.emplace(plate_mesh(model), face_owner); },
         [&]() {
-            plate_grid.emplace(plate_mesh(model), face_owner);
-            plate_grid->deposit(result);
-            if (args.surface_grid)
-                surface_grid = plate_grid->coarse(args.surface_grid_max_cells);
-            quality = plate_grid->measure([](const Vec2d &) { return true; });
-        },
-        [&]() {
-            tbb::parallel_for(size_t(0), object_quality.size(), [&](size_t i) {
+            tbb::parallel_for(size_t(0), object_grids.size(), [&](size_t i) {
                 const PrintObject *object = print.objects()[i];
                 const indexed_triangle_set its = object->model_object()->raw_indexed_triangle_set();
                 indexed_triangle_set object_mesh;
@@ -425,9 +417,23 @@ void slice_json_results(Json &record, const Args &args, const Print &print, cons
                     its_transform(copy, instance.model_instance->get_matrix(), true);
                     its_merge(object_mesh, copy);
                 }
-                SliceGrid object_grid(object_mesh);
-                object_grid.deposit(result);
-                object_quality[i] = object_grid.measure([](const Vec2d &) { return true; });
+                object_grids[i].emplace(object_mesh);
+            });
+        });
+    std::vector<Nonplanar::TopSurfaceGrid *> grids{ &*plate_grid };
+    for (std::optional<SliceGrid> &object_grid : object_grids)
+        grids.push_back(&*object_grid);
+    Nonplanar::TopSurfaceGrid::deposit(grids, result);
+    tbb::parallel_invoke(
+        [&]() {
+            if (args.surface_grid)
+                surface_grid = plate_grid->coarse(args.surface_grid_max_cells);
+        },
+        [&]() { quality = plate_grid->measure([](const Vec2d &) { return true; }); },
+        [&]() {
+            tbb::parallel_for(size_t(0), object_grids.size(), [&](size_t i) {
+                object_quality[i] = object_grids[i]->measure([](const Vec2d &) { return true; });
+                object_grids[i].reset();
             });
         });
     const SliceGrid &grid = *plate_grid;

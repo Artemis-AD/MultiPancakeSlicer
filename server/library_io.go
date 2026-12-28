@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"path"
 	"regexp"
@@ -1175,9 +1176,9 @@ func presetText(p orcaPreset) []byte {
 	return append(b, '\n')
 }
 
-func (s *Server) libraryIORoutes(mux *http.ServeMux) {
+func (s *Server) libraryIORoutes(mux router) {
 	mux.HandleFunc("POST /api/library/import", func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxUploadSize)
+		r.Body = http.MaxBytesReader(w, r.Body, s.cfg.live().MaxUploadSize)
 		if err := r.ParseMultipartForm(8 << 20); err != nil {
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
@@ -1189,10 +1190,11 @@ func (s *Server) libraryIORoutes(mux *http.ServeMux) {
 		}
 		defer r.MultipartForm.RemoveAll()
 		var presets []parsedPreset
-		var projects []string
-		var projectData [][]byte
+		var projects []*multipart.FileHeader
+		var projectFiles []multipart.File
 		for _, fh := range r.MultipartForm.File["file"] {
-			if fh.Size > importMaxFile {
+			isProject := strings.HasSuffix(strings.ToLower(fh.Filename), ".3mf")
+			if !isProject && fh.Size > importMaxFile {
 				presets = append(presets, parsedPreset{File: fh.Filename, Name: fh.Filename, Error: fmt.Sprintf("file is larger than %d MB", importMaxFile>>20)})
 				continue
 			}
@@ -1201,15 +1203,16 @@ func (s *Server) libraryIORoutes(mux *http.ServeMux) {
 				presets = append(presets, parsedPreset{File: fh.Filename, Name: fh.Filename, Error: err.Error()})
 				continue
 			}
+			if isProject {
+				defer f.Close()
+				projects = append(projects, fh)
+				projectFiles = append(projectFiles, f)
+				continue
+			}
 			data, err := io.ReadAll(io.LimitReader(f, importMaxFile+1))
 			f.Close()
 			if err != nil {
 				presets = append(presets, parsedPreset{File: fh.Filename, Name: fh.Filename, Error: err.Error()})
-				continue
-			}
-			if strings.HasSuffix(strings.ToLower(fh.Filename), ".3mf") {
-				projects = append(projects, fh.Filename)
-				projectData = append(projectData, data)
 				continue
 			}
 			presets = append(presets, readPresetFiles(fh.Filename, data)...)
@@ -1220,8 +1223,8 @@ func (s *Server) libraryIORoutes(mux *http.ServeMux) {
 			return
 		}
 		decoded := []projectImport{}
-		for i, name := range projects {
-			decoded = append(decoded, s.decodeProject(name, projectData[i], lib))
+		for i, fh := range projects {
+			decoded = append(decoded, s.decodeProject(fh.Filename, projectFiles[i], fh.Size, lib))
 		}
 		writeJSON(w, 200, map[string]any{"rows": s.planImport(presets, lib), "projects": decoded, "revision": lib.Revision})
 	})
@@ -1235,7 +1238,7 @@ func (s *Server) libraryIORoutes(mux *http.ServeMux) {
 			libraryFailure(w, 503, "library_unavailable", "Oops! Couldn't read profiles.", "retry_storage", 0)
 			return
 		}
-		var problems []string
+		problems := []string{}
 		if slices.Contains(remapImportedPrinters(records, lib), true) {
 			problems = append(problems, missingImportProfiles)
 		}
@@ -1586,10 +1589,10 @@ func archivePlate(data []byte) []byte {
 	return must(json.Marshal(doc))
 }
 
-func (s *Server) decodeProject(name string, data []byte, lib *resolve.Library) projectImport {
+func (s *Server) decodeProject(name string, data io.ReaderAt, size int64, lib *resolve.Library) projectImport {
 	out := projectImport{File: name, Machine: map[string]json.RawMessage{}, Process: map[string]json.RawMessage{}, Slots: []map[string]json.RawMessage{},
 		Objects: []projectObject{}, NotStored: []string{}, Filaments: []projectProfile{}}
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	zr, err := zip.NewReader(data, size)
 	if err != nil {
 		out.Error = "couldn't open the 3MF (" + err.Error() + ")"
 		return out

@@ -11,16 +11,20 @@ import (
 )
 
 type BambuControl struct {
-	Index  int  `json:"index"`
-	Min    int  `json:"min"`
-	Max    int  `json:"max"`
-	Modern bool `json:"modern,omitempty"`
-	script func(int) string
+	Index   int   `json:"index"`
+	Min     int   `json:"min"`
+	Max     int   `json:"max"`
+	Modern  bool  `json:"modern,omitempty"`
+	Choices []int `json:"choices,omitempty"`
+	script  func(int) string
 }
 
 type BambuControls struct {
 	Fans    map[string]BambuControl `json:"fans,omitempty"`
 	Chamber *BambuControl           `json:"chamber,omitempty"`
+	Speed   *BambuControl           `json:"speed_percent,omitempty"`
+	Flow    *BambuControl           `json:"flow_percent,omitempty"`
+	ZOffset *BambuControl           `json:"z_offset,omitempty"`
 }
 
 func bambuFanName(index int) string {
@@ -73,6 +77,7 @@ type bambuControlRequest struct {
 	Control  string `json:"control"`
 	Fan      string `json:"fan,omitempty"`
 	Extruder *int   `json:"extruder,omitempty"`
+	Option   string `json:"option,omitempty"`
 	Value    *int   `json:"value"`
 }
 
@@ -111,6 +116,8 @@ func bambuDeviceCommand(status PrinterStatus, in bambuControlRequest) (string, m
 	if in.Value != nil {
 		value := *in.Value
 		switch in.Control {
+		case "speed_percent", "flow_percent", "z_offset":
+			_, err = status.tune(in)
 		case "nozzle", "bed":
 			maxTemp, gcode := 120, "M140"
 			if in.Control == "nozzle" {
@@ -141,6 +148,14 @@ func bambuDeviceCommand(status PrinterStatus, in bambuControlRequest) (string, m
 			} else {
 				err = errors.New("Light setting must be 0 (off) or 1 (on).")
 			}
+		case "option":
+			scope, command, err = bambuOptionCommand(status, in.Option, value)
+		case "ams_auto_refill", "ams_read_insert", "ams_read_startup", "ams_remaining":
+			if value == 0 || value == 1 {
+				command, err = status.AMSSettings.command(in.Control, value == 1)
+			} else {
+				err = errors.New("AMS settings must be 0 (off) or 1 (on).")
+			}
 		}
 	}
 	return scope, command, err
@@ -149,7 +164,7 @@ func bambuDeviceCommand(status PrinterStatus, in bambuControlRequest) (string, m
 func (s *Server) deviceControl(w http.ResponseWriter, r *http.Request) {
 	p := s.sends.printer(r.PathValue("printer"))
 	if p == nil || p.capabilities().external {
-		fail(w, 404, "printer_doesnt_have_active")
+		s.noPrinter(w, r.PathValue("printer"), "printer_doesnt_have_active")
 		return
 	}
 	var in bambuControlRequest
@@ -181,11 +196,11 @@ func (s *Server) deviceControl(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	result, err := p.driver().controlDevice(ctx, s, p, secret, in, status)
 	if result != nil {
-		audit(map[string]any{"event": "printer_device_control", "printer": p.Printer, "control": in.Control, "fan": in.Fan, "value": *in.Value, "client": s.clientIP(r), "state": result.State, "error": result.Error})
+		audit(map[string]any{"event": "printer_device_control", "printer": p.Printer, "control": in.Control, "fan": in.Fan, "option": in.Option, "value": *in.Value, "client": s.clientIP(r), "state": result.State, "error": result.Error})
 		writeJSON(w, result.status(), result)
 		return
 	}
-	audit(map[string]any{"event": "printer_device_control", "printer": p.Printer, "control": in.Control, "fan": in.Fan, "value": *in.Value, "client": s.clientIP(r), "error": fmt.Sprint(err)})
+	audit(map[string]any{"event": "printer_device_control", "printer": p.Printer, "control": in.Control, "fan": in.Fan, "option": in.Option, "value": *in.Value, "client": s.clientIP(r), "error": fmt.Sprint(err)})
 	if err != nil {
 		fail(w, 502, "bambu_controls_upstream", redact(err.Error(), secret))
 		return
@@ -226,6 +241,11 @@ func (in bambuControlRequest) shownBy(st PrinterStatus) bool {
 		return st.SpeedMode != nil && float64(*st.SpeedMode) == value
 	case "light":
 		return st.Light != nil && *st.Light == (value == 1)
+	case "option":
+		on, ok := st.Options[in.Option]
+		return ok && on == (value == 1)
+	case "ams_auto_refill", "ams_read_insert", "ams_read_startup", "ams_remaining":
+		return st.AMSSettings.shows(in.Control, value == 1)
 	}
 	return false
 }

@@ -20,6 +20,7 @@
 #include "Polyline.hpp"
 #include "Print.hpp"
 #include "PrintConfig.hpp"
+#include "Support/SupportStrips.hpp"
 #include "libslic3r.h"
 
 #include <oneapi/tbb/parallel_for.h>
@@ -30,7 +31,7 @@ bool enabled(const PrintRegionConfig &region, const PrintObject &object)
 {
     const NonplanarMode mode = object.requested_nonplanar_mode();
     const NonplanarMode resolved = object.config().nonplanar_mode.value;
-    return region.wave_overhangs.value && mode != NonplanarMode::SmoothMorph && resolved != NonplanarMode::SmoothMorph &&
+    return region.wave_overhangs.value && support_span(object.config()) == 0. && !morph_mode(mode) && !morph_mode(resolved) &&
            object.print()->calib_mode() == CalibMode::Calib_None;
 }
 
@@ -305,11 +306,16 @@ bool inset_keeps_topology(const ExPolygon &outline, coord_t depth, size_t hole_c
     const float margin = scaled<float>(0.0005);
     if (float(depth) <= 2.f * margin)
         return false;
+    const Point size = get_extents(outline).size();
+    if (hole_count == 0 && float(std::min(size.x(), size.y())) < 2.f * (float(depth) - 2.f * margin))
+        return true;
     double lengths[2] = { 0., 0. };
     for (int side = 0; side < 2; ++side) {
         const ExPolygons inset = offset_ex(outline, -(float(depth) + (side == 0 ? -margin : margin)), jtRound, scaled<double>(0.0001));
         if (inset.size() > 1 || total_hole_count(inset) != hole_count)
             return false;
+        if (inset.empty() && side == 0)
+            return true;
         if (! inset.empty())
             lengths[side] = total_length(to_polygons(inset));
     }
@@ -460,10 +466,9 @@ static bool should_generate_waves_for_region(const Polygons &overhang_to_cover,
     const Polygons anchoring = intersection(expand(overhang_to_cover, 1.1 * overhang_flow.scaled_spacing(), jtRound, 0.), inset_anchors);
     const Polygon  anchoring_convex_hull = Geometry::convex_hull(anchoring);
     const double   unbridgeable_area = area(diff(real_overhang, Polygons{ anchoring_convex_hull }));
-    const double   unsupported_dist = std::get<1>(detect_bridging_direction(real_overhang, anchors));
 
     return unbridgeable_area >= 0.2 * area(real_overhang) ||
-           unsupported_dist >= total_length(real_overhang) * 0.2;
+           std::get<1>(detect_bridging_direction(real_overhang, anchors)) >= total_length(real_overhang) * 0.2;
 }
 
 void tag_wave_overhang_paths(std::vector<ExtrusionPaths> &wave_paths)
@@ -787,11 +792,12 @@ GenerateResult generate(const ExPolygons   &overhang_area,
 
             const Polygons  full_seed_cover_polygons = to_polygons(wave_cover);
             const ExPolygon &full_seed_boundary      = wave_cover;
-            Polygons full_anchoring = intersection(expand(full_seed_cover_polygons, 1.1 * base_spacing, jtRound, 0.), inset_anchors);
+            const Polygons  expanded_seed_cover      = expand(full_seed_cover_polygons, 1.1 * base_spacing, jtRound, 0.);
+            Polygons full_anchoring = intersection(expanded_seed_cover, inset_anchors);
             if (full_anchoring.empty())
-                full_anchoring = intersection(expand(full_seed_cover_polygons, 1.1 * base_spacing, jtRound, 0.), anchors);
+                full_anchoring = intersection(expanded_seed_cover, anchors);
             if (full_anchoring.empty())
-                full_anchoring = intersection(expand(full_seed_cover_polygons, 1.1 * base_spacing, jtRound, 0.), optimized_lower);
+                full_anchoring = intersection(expanded_seed_cover, optimized_lower);
             const Polylines base_seeds = generate_wave_overhang_seeds(full_seed_boundary, full_anchoring, seed_expansion);
 
             for (const ExPolygon &split_wave_cover : split_wave_covers) {

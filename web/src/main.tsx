@@ -1,15 +1,18 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App, { preloadProjects } from './App';
-import { urlRoute } from './flow/routes';
+import { urlRoute, writeRoute } from './flow/routes';
+import { planLanding } from './landing';
 import { importFiles, init } from './actions';
 import { project, startProjects } from './flow/project';
 import { lease, leaseWritable } from './flow/project-lease';
 import { versionView } from './flow/version-view';
 import { loadTab } from './options';
+import { bootTab } from './boot-shape';
 import { initialiseSavedPreferences } from './saved-preferences';
 import { preloadViews, whenIdle } from './preloadable';
 import { preloadCovers, preloadImages, printerCatalog } from './profiles/catalog-reads';
+import { hydrateConnections } from './printers/connections';
 import { printerCover } from './profiles/metadata';
 import { listProfiles } from './profiles/pickerSource';
 import { documentGeneration } from './state/history';
@@ -73,6 +76,7 @@ function startLaunchImports() {
 }
 
 export function start() {
+  hydrateConnections();
   void initialiseSavedPreferences().catch(() => {});
 
   void loadTab('process').catch(() => {});
@@ -87,11 +91,18 @@ export function start() {
     }).catch(() => {}));
   }).catch(() => {});
 
+  const tab = bootTab();
+  if (tab === 'preview' || tab === 'device' || tab === 'library') setState({ tab });
   const render = () => createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <App />
     </StrictMode>,
   );
+  if (urlRoute().kind === 'blank') {
+    const landing = planLanding();
+    if (landing === 'projects') writeRoute('/projects', true);
+    else setState({ tab: landing });
+  }
   if (urlRoute().kind === 'projects') { setState({ tab: 'projects' }); void preloadProjects().then(render, render); }
   else render();
   window.addEventListener('pagehide', () => { void import('./saved-preferences').then(m=>m.flushSavedPreferences()).catch(()=>{}); });

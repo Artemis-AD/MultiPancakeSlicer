@@ -19,6 +19,7 @@
 #include <memory>
 #include "libslic3r/Print.hpp"
 
+#include <boost/container/small_vector.hpp>
 #include <boost/functional/hash.hpp>
 #include <boost/log/trivial.hpp>
 #include <tbb/enumerable_thread_specific.h>
@@ -85,7 +86,7 @@ NonplanarClearanceModel NonplanarClearanceModel::for_object(const PrintObject &o
 {
     std::string warning;
     Nonplanar::resolve_head_envelope(object.print()->config(), &warning);
-    if (!warning.empty())
+    if (!warning.empty() && !object.nonplanar_surfaces().empty())
         throw Slic3r::SlicingError(object.model_object()->name + ": Curved tops needs this printer's print head model to plan head access. " + warning);
     return from_print(object.print()->config(), height);
 }
@@ -176,52 +177,95 @@ bool closer(double dx, double dy, double limit)
     return std::hypot(dx, dy) < limit;
 }
 
+struct SamplePos {
+    double x, y, z, half_width;
+};
+
 class Grid {
 public:
     Grid(double cell, double x_min, double y_min, double x_max, double y_max) :
-        m_cell(cell), m_x0(index(x_min)), m_y0(index(y_min)),
+        m_cell(cell),
+        m_pow2([](double v) { int e = 0; return std::frexp(v, &e) == 0.5; }(cell)),
+        m_inv_cell(m_pow2 ? 1. / cell : 0.),
+        m_x0(index(x_min)), m_y0(index(y_min)),
         m_nx(std::max(1, index(x_max) - m_x0 + 1)), m_ny(std::max(1, index(y_max) - m_y0 + 1)),
         m_cells(size_t(m_nx) * size_t(m_ny)) {}
     void insert(int idx, double x, double y) { m_cells[slot(index(x), index(y))].push_back(idx); }
     template<typename F> void visit(double x, double y, double radius, F &&f) const {
         const int ix0 = std::max(index(x - radius), m_x0), ix1 = std::min(index(x + radius), m_x0 + m_nx - 1);
         const int iy0 = std::max(index(y - radius), m_y0), iy1 = std::min(index(y + radius), m_y0 + m_ny - 1);
-        for (int ix = ix0; ix <= ix1; ++ ix)
+        for (int ix = ix0; ix <= ix1; ++ ix) {
+            const size_t base = size_t(ix - m_x0) * size_t(m_ny);
             for (int iy = iy0; iy <= iy1; ++ iy)
-                for (int idx : m_cells[slot(ix, iy)]) f(idx);
+                for (int idx : m_cells[base + size_t(iy - m_y0)]) f(idx);
+        }
     }
     template<typename Z> void sort_cells(Z &&z_of) {
         tbb::parallel_for(tbb::blocked_range<size_t>(0, m_cells.size(), 8), [&](const tbb::blocked_range<size_t> &range) {
-            for (size_t i = range.begin(); i < range.end(); ++i)
-                std::stable_sort(m_cells[i].begin(), m_cells[i].end(), [&z_of](int a, int b) { return z_of(a) < z_of(b); });
+            std::vector<std::pair<double, int>> keyed;
+            for (size_t i = range.begin(); i < range.end(); ++i) {
+                std::vector<int> &cell = m_cells[i];
+                if (cell.size() < 2)
+                    continue;
+                keyed.clear();
+                for (size_t k = 0; k < cell.size(); ++k)
+                    keyed.emplace_back(z_of(cell[k]), int(k));
+                std::sort(keyed.begin(), keyed.end());
+                std::vector<int> sorted(cell.size());
+                for (size_t k = 0; k < cell.size(); ++k)
+                    sorted[k] = cell[size_t(keyed[k].second)];
+                cell = std::move(sorted);
+            }
         });
     }
     template<typename Z, typename F> void visit_z(double x, double y, double radius, double z_lo, double z_hi, Z &&z_of, F &&f) const {
         const int ix0 = std::max(index(x - radius), m_x0), ix1 = std::min(index(x + radius), m_x0 + m_nx - 1);
         const int iy0 = std::max(index(y - radius), m_y0), iy1 = std::min(index(y + radius), m_y0 + m_ny - 1);
-        for (int ix = ix0; ix <= ix1; ++ ix)
+        for (int ix = ix0; ix <= ix1; ++ ix) {
+            const size_t base = size_t(ix - m_x0) * size_t(m_ny);
             for (int iy = iy0; iy <= iy1; ++ iy) {
-                const std::vector<int> &cell = m_cells[slot(ix, iy)];
+                const std::vector<int> &cell = m_cells[base + size_t(iy - m_y0)];
+                if (cell.empty() || z_of(cell.back()) <= z_lo) continue;
                 auto it = std::upper_bound(cell.begin(), cell.end(), z_lo, [&z_of](double z, int idx) { return z < z_of(idx); });
                 for (; it != cell.end() && z_of(*it) < z_hi; ++ it)
                     f(*it);
             }
+        }
+    }
+    template<typename Z, typename F> bool visit_z_until(double x, double y, double radius, double z_lo, double z_hi, Z &&z_of, F &&f) const {
+        const int ix0 = std::max(index(x - radius), m_x0), ix1 = std::min(index(x + radius), m_x0 + m_nx - 1);
+        const int iy0 = std::max(index(y - radius), m_y0), iy1 = std::min(index(y + radius), m_y0 + m_ny - 1);
+        for (int ix = ix0; ix <= ix1; ++ ix) {
+            const size_t base = size_t(ix - m_x0) * size_t(m_ny);
+            for (int iy = iy0; iy <= iy1; ++ iy) {
+                const std::vector<int> &cell = m_cells[base + size_t(iy - m_y0)];
+                if (cell.empty() || z_of(cell.back()) <= z_lo) continue;
+                auto it = std::upper_bound(cell.begin(), cell.end(), z_lo, [&z_of](double z, int idx) { return z < z_of(idx); });
+                for (; it != cell.end() && z_of(*it) < z_hi; ++ it)
+                    if (f(*it)) return true;
+            }
+        }
+        return false;
     }
     template<typename F> void visit_cells(double x, double y, double radius, F &&f) const {
         const int ix0 = std::max(index(x - radius), m_x0), ix1 = std::min(index(x + radius), m_x0 + m_nx - 1);
         const int iy0 = std::max(index(y - radius), m_y0), iy1 = std::min(index(y + radius), m_y0 + m_ny - 1);
-        for (int ix = ix0; ix <= ix1; ++ ix)
+        for (int ix = ix0; ix <= ix1; ++ ix) {
+            const size_t base = size_t(ix - m_x0) * size_t(m_ny);
             for (int iy = iy0; iy <= iy1; ++ iy)
-                f(slot(ix, iy));
+                f(base + size_t(iy - m_y0));
+        }
     }
     template<typename F> void visit_cells_in(double x_lo, double y_lo, double x_hi, double y_hi, F &&f) const {
         const int ix0 = std::max(index(x_lo), m_x0), ix1 = std::min(index(x_hi), m_x0 + m_nx - 1);
         const int iy0 = std::max(index(y_lo), m_y0), iy1 = std::min(index(y_hi), m_y0 + m_ny - 1);
-        for (int ix = ix0; ix <= ix1; ++ ix)
+        for (int ix = ix0; ix <= ix1; ++ ix) {
+            const size_t base = size_t(ix - m_x0) * size_t(m_ny);
             for (int iy = iy0; iy <= iy1; ++ iy)
-                f(slot(ix, iy));
+                f(base + size_t(iy - m_y0));
+        }
     }
-    int    index(double v) const { return int(std::floor(v / m_cell)); }
+    int    index(double v) const { return int(std::floor(m_pow2 ? v * m_inv_cell : v / m_cell)); }
     int    cell_slot(int ix, int iy) const {
         return ix < m_x0 || iy < m_y0 || ix >= m_x0 + m_nx || iy >= m_y0 + m_ny ? -1 : int(slot(ix, iy));
     }
@@ -233,6 +277,8 @@ public:
 private:
     size_t slot(int ix, int iy) const { return size_t(ix - m_x0) * size_t(m_ny) + size_t(iy - m_y0); }
     double m_cell;
+    bool   m_pow2;
+    double m_inv_cell;
     int    m_x0, m_y0, m_nx, m_ny;
     std::vector<std::vector<int>> m_cells;
 };
@@ -334,7 +380,7 @@ bool memo_from_bytes(const std::string &in, NonplanarPlanMemo &memo)
     bool   ok = true;
     const auto get = [&](auto &v) {
         if (!ok || in.size() - at < sizeof(v)) { ok = false; return; }
-        std::memcpy(&v, in.data() + at, sizeof(v));
+        std::memcpy(static_cast<void *>(&v), in.data() + at, sizeof(v));
         at += sizeof(v);
     };
     const auto count = [&](size_t each) {
@@ -509,23 +555,31 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
         box_reach = std::max({ box_reach, std::abs(b.x_min), std::abs(b.x_max), std::abs(b.y_min), std::abs(b.y_max) });
     }
     const double threshold = min_bottom - model.safety_mm + model.contact_tolerance;
-    auto blocks = [&m_model](const Sample &m, const Sample &t, bool tolerant = false) {
+    auto blocks_pos = [&m_model](const SamplePos &m, const SamplePos &t, bool tolerant = false) {
         const double dz = m.z - t.z - (tolerant ? m_model.safety_mm + 0.001 : 0.);
         const double grow = m.half_width + m_model.bead_margin + (tolerant ? 0. : m_model.safety_mm + m_model.sample_step);
         const double rx = m.x - t.x, ry = m.y - t.y;
-        const NonplanarClearanceModel::Ring *widest = nullptr;
-        for (const NonplanarClearanceModel::Ring &r : m_model.active) {
-            if (!(dz > r.bottom)) break;
-            widest = &r;
+        if (!m_model.active.empty() && dz > m_model.active.front().bottom) {
+            const double lim_max = m_model.active.back().radius + grow;
+            if (rx * rx + ry * ry <= lim_max * lim_max * (1. + 1e-11)) {
+                const NonplanarClearanceModel::Ring *widest = &m_model.active.front();
+                for (size_t i = 1; i < m_model.active.size(); ++i) {
+                    if (!(dz > m_model.active[i].bottom)) break;
+                    widest = &m_model.active[i];
+                }
+                if (closer(rx, ry, widest->radius + grow))
+                    return true;
+            }
         }
-        if (widest != nullptr && closer(rx, ry, widest->radius + grow))
-            return true;
         for (size_t i = 0; i < m_model.by_bottom.size() && dz > m_model.box_floors[i]; ++ i) {
             const NonplanarClearanceModel::Box &b = m_model.by_bottom[i];
             if (rx > b.x_min - grow && rx < b.x_max + grow && ry > b.y_min - grow && ry < b.y_max + grow)
                 return true;
         }
         return false;
+    };
+    auto blocks = [&blocks_pos](const Sample &m, const Sample &t, bool tolerant = false) {
+        return blocks_pos({ m.x, m.y, m.z, m.half_width }, { t.x, t.y, t.z, t.half_width }, tolerant);
     };
 
     double zmin = std::numeric_limits<double>::max();
@@ -562,10 +616,12 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
     std::vector<Sample> all = std::move(planar);
     const size_t first_conformal = all.size();
     all.insert(all.end(), conformal.begin(), conformal.end());
+    std::vector<SamplePos> pos(all.size());
     std::vector<int> base(all.size());
     int max_layer = 0;
     double max_half_width = 0.;
     for (size_t i = 0; i < all.size(); ++ i) {
+        pos[i] = { all[i].x, all[i].y, all[i].z, all[i].half_width };
         base[i] = all[i].slot;
         max_half_width = std::max(max_half_width, all[i].half_width);
         max_layer = std::max(max_layer, all[i].layer);
@@ -587,7 +643,7 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
         const size_t cell = size_t(grid.cell_slot(grid.index(all[i].x), grid.index(all[i].y)));
         fine_zmax[cell] = std::max(fine_zmax[cell], all[i].z);
     }
-    auto z_of = [&all](int i) { return all[size_t(i)].z; };
+    auto z_of = [&pos](int i) { return pos[size_t(i)].z; };
     grid.sort_cells(z_of);
     double block_dz_min = std::numeric_limits<double>::max();
     for (const NonplanarClearanceModel::Ring &r : m_model.ring_list)
@@ -614,13 +670,16 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
         [](const NonplanarClearanceModel::Box &a, const NonplanarClearanceModel::Box &b) { return a.bottom < b.bottom; });
     const double full_ring_reach = ring_reach + 0.5 + model.sample_step;
     std::vector<double> local_top(grid.cell_count(), -std::numeric_limits<double>::max());
-    for (int ix = grid.x0(); ix <= grid.x1(); ++ix)
+    tbb::parallel_for(grid.x0(), grid.x1() + 1, [&](int ix) {
         for (int iy = grid.y0(); iy <= grid.y1(); ++iy) {
             const size_t cell = size_t(grid.cell_slot(ix, iy));
             if (fine_zmax[cell] == -std::numeric_limits<double>::max()) continue;
+            double top = -std::numeric_limits<double>::max();
             grid.visit_cells((ix + 0.5) * fine_cell, (iy + 0.5) * fine_cell, full_ring_reach + 0.5 * fine_cell + 1e-6,
-                [&](size_t k) { local_top[cell] = std::max(local_top[cell], fine_zmax[k]); });
+                [&](size_t k) { top = std::max(top, fine_zmax[k]); });
+            local_top[cell] = top;
         }
+    });
     auto reach = [&](int t, double material_top = std::numeric_limits<double>::max()) {
         const Sample &tool = all[size_t(t)];
         if (std::min(zmax, material_top) - tool.z <= threshold) return 0.;
@@ -640,6 +699,24 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
         box_x_min = std::min(box_x_min, b.x_min); box_x_max = std::max(box_x_max, b.x_max);
         box_y_min = std::min(box_y_min, b.y_min); box_y_max = std::max(box_y_max, b.y_max);
     }
+    struct BoxReach { double floor; int x0, x1, y0, y1; };
+    auto boxes_around = [&](const Sample &s0) {
+        boost::container::small_vector<BoxReach, 16> out;
+        for (const NonplanarClearanceModel::Box &b : boxes_by_bottom)
+            out.push_back({ s0.z + b.bottom - model.safety_mm + model.contact_tolerance,
+                            coarse.index(s0.x + b.x_min - 0.5), coarse.index(s0.x + b.x_max + 0.5),
+                            coarse.index(s0.y + b.y_min - 0.5), coarse.index(s0.y + b.y_max + 0.5) });
+        return out;
+    };
+    auto covers = [](const auto &boxes, int cx, int cy, double top) {
+        for (const BoxReach &b : boxes) {
+            if (top <= b.floor)
+                break;
+            if (cx >= b.x0 && cx <= b.x1 && cy >= b.y0 && cy <= b.y1)
+                return true;
+        }
+        return false;
+    };
     auto visit_boxes = [&](int t, auto &&f) {
         if (model.boxes.empty())
             return;
@@ -649,27 +726,15 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
             lowest_floor = std::min(lowest_floor, s0.z + b.bottom - model.safety_mm + model.contact_tolerance);
         if (zmax <= lowest_floor)
             return;
-        for (double cx = std::max(std::floor((s0.x + box_x_min - 0.5) / coarse_cell), double(coarse.x0()));
-             cx <= std::min(std::floor((s0.x + box_x_max + 0.5) / coarse_cell), double(coarse.x1())); cx += 1.)
-            for (double cy = std::max(std::floor((s0.y + box_y_min - 0.5) / coarse_cell), double(coarse.y0()));
-                 cy <= std::min(std::floor((s0.y + box_y_max + 0.5) / coarse_cell), double(coarse.y1())); cy += 1.) {
-                const double x = (cx + 0.5) * coarse_cell, y = (cy + 0.5) * coarse_cell;
-                const int k = coarse_key(x, y);
-                if (k < 0 || ! coarse_used[size_t(k)] || coarse_zmax[size_t(k)] <= lowest_floor)
+        const auto boxes = boxes_around(s0);
+        const int cx_hi = std::min(coarse.index(s0.x + box_x_max + 0.5), coarse.x1()), cy_hi = std::min(coarse.index(s0.y + box_y_max + 0.5), coarse.y1());
+        for (int cx = std::max(coarse.index(s0.x + box_x_min - 0.5), coarse.x0()); cx <= cx_hi; ++ cx)
+            for (int cy = std::max(coarse.index(s0.y + box_y_min - 0.5), coarse.y0()); cy <= cy_hi; ++ cy) {
+                const int k = coarse.cell_slot(cx, cy);
+                if (! coarse_used[size_t(k)] || coarse_zmax[size_t(k)] <= lowest_floor)
                     continue;
-                const double cell_zmax = coarse_zmax[size_t(k)];
-                bool covered = false;
-                for (const NonplanarClearanceModel::Box &b : boxes_by_bottom) {
-                    if (cell_zmax <= s0.z + b.bottom - model.safety_mm + model.contact_tolerance)
-                        break;
-                    if (cx >= std::floor((s0.x + b.x_min - 0.5) / coarse_cell) && cx <= std::floor((s0.x + b.x_max + 0.5) / coarse_cell) &&
-                        cy >= std::floor((s0.y + b.y_min - 0.5) / coarse_cell) && cy <= std::floor((s0.y + b.y_max + 0.5) / coarse_cell)) {
-                        covered = true;
-                        break;
-                    }
-                }
-                if (covered)
-                    coarse.visit_z(x, y, 0., s0.z + block_dz_min, std::numeric_limits<double>::max(), z_of, f);
+                if (covers(boxes, cx, cy, coarse_zmax[size_t(k)]))
+                    coarse.visit_z((cx + 0.5) * coarse_cell, (cy + 0.5) * coarse_cell, 0., s0.z + block_dz_min, std::numeric_limits<double>::max(), z_of, f);
             }
     };
     auto i_is_conformal = [&](int i) { return size_t(i) >= first_conformal; };
@@ -760,7 +825,7 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
         });
     };
     std::vector<int> collected_for;
-    struct CellGroup { int front; double zmax; int begin, end; };
+    struct CellGroup { int front; double zmax, zmin; int begin, end; };
     struct CellIndex { std::vector<int> cell_of, begin; std::vector<char> touched; };
     std::vector<std::vector<CellGroup>> cell_groups(coarse.cell_count());
     std::vector<int> cell_samples;
@@ -769,55 +834,86 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
     CellIndex coarse_index, fine_index;
     std::vector<int> by_height(all.size());
     std::vector<uint32_t> height_rank(all.size());
-    std::iota(by_height.begin(), by_height.end(), 0);
-    tbb::parallel_sort(by_height.begin(), by_height.end(), [&all](int a, int b) {
-        return all[size_t(a)].z != all[size_t(b)].z ? all[size_t(a)].z > all[size_t(b)].z : a < b;
-    });
-    for (size_t i = 0; i < by_height.size(); ++ i)
-        height_rank[size_t(by_height[i])] = uint32_t(i);
+    {
+        std::vector<std::pair<double, int>> keyed(pos.size());
+        for (size_t i = 0; i < pos.size(); ++ i)
+            keyed[i] = { -pos[i].z, int(i) };
+        tbb::parallel_sort(keyed.begin(), keyed.end());
+        for (size_t i = 0; i < by_height.size(); ++ i) {
+            by_height[i] = keyed[i].second;
+            height_rank[size_t(by_height[i])] = uint32_t(i);
+        }
+    }
 
     auto collect_box_dependents = [&](int t, int u, std::vector<int> &out, const std::vector<char> *only, double material_top, std::vector<int> &marker, int call) {
-        if (model.boxes.empty())
+        if (boxes_by_bottom.empty())
             return;
-        const Sample &s0 = all[size_t(t)];
-        double lowest_floor = std::numeric_limits<double>::max();
-        for (const NonplanarClearanceModel::Box &b : model.boxes)
-            lowest_floor = std::min(lowest_floor, s0.z + b.bottom - model.safety_mm + model.contact_tolerance);
+        const SamplePos &s0 = pos[size_t(t)];
+        const double lowest_floor = s0.z + boxes_by_bottom.front().bottom - model.safety_mm + model.contact_tolerance;
         if (material_top <= lowest_floor)
             return;
-        for (double cx = std::max(std::floor((s0.x + box_x_min - 0.5) / coarse_cell), double(coarse.x0()));
-             cx <= std::min(std::floor((s0.x + box_x_max + 0.5) / coarse_cell), double(coarse.x1())); cx += 1.)
-            for (double cy = std::max(std::floor((s0.y + box_y_min - 0.5) / coarse_cell), double(coarse.y0()));
-                 cy <= std::min(std::floor((s0.y + box_y_max + 0.5) / coarse_cell), double(coarse.y1())); cy += 1.) {
-                const int key = coarse_key((cx + 0.5) * coarse_cell, (cy + 0.5) * coarse_cell);
-                if (key < 0 || cell_groups[size_t(key)].empty() || coarse_zmax[size_t(key)] <= lowest_floor)
+        const int cx_lo = std::max(coarse.index(s0.x + box_x_min - 0.5), coarse.x0());
+        const int cx_hi = std::min(coarse.index(s0.x + box_x_max + 0.5), coarse.x1());
+        const int cy_lo = std::max(coarse.index(s0.y + box_y_min - 0.5), coarse.y0());
+        const int cy_hi = std::min(coarse.index(s0.y + box_y_max + 0.5), coarse.y1());
+        if (cx_lo > cx_hi || cy_lo > cy_hi)
+            return;
+        struct BoxSpan { int x0, x1, y0, y1; double floor; };
+        const size_t nb = boxes_by_bottom.size();
+        std::array<BoxSpan, 64> stack_spans;
+        std::vector<BoxSpan> heap_spans;
+        BoxSpan *spans_ptr = nb <= stack_spans.size() ? stack_spans.data() : (heap_spans.resize(nb), heap_spans.data());
+        size_t active_nb = 0;
+        for (size_t i = 0; i < nb; ++i) {
+            const NonplanarClearanceModel::Box &b = boxes_by_bottom[i];
+            const double fl = s0.z + b.bottom - model.safety_mm + model.contact_tolerance;
+            if (material_top <= fl) break;
+            spans_ptr[active_nb++] = {
+                coarse.index(s0.x + b.x_min - 0.5), coarse.index(s0.x + b.x_max + 0.5),
+                coarse.index(s0.y + b.y_min - 0.5), coarse.index(s0.y + b.y_max + 0.5), fl
+            };
+        }
+        if (active_nb == 0)
+            return;
+        const double unit_floor = unit_zmin[size_t(u)] + boxes_by_bottom.front().bottom - model.safety_mm + model.contact_tolerance;
+        const double s0_z_block = s0.z + block_dz_min;
+        const size_t stamp_base = unit_zmin.size() + fine_groups.size();
+        for (int cx = cx_lo; cx <= cx_hi; ++cx)
+            for (int cy = cy_lo; cy <= cy_hi; ++cy) {
+                const int key = coarse.cell_slot(cx, cy);
+                if (key < 0) continue;
+                const auto &groups = cell_groups[size_t(key)];
+                if (groups.empty() || coarse_zmax[size_t(key)] <= lowest_floor)
                     continue;
-                const size_t stamp = unit_zmin.size() + fine_groups.size() + size_t(key);
+                const size_t stamp = stamp_base + size_t(key);
                 if (!verify_dependents && marker[stamp] == call) continue;
-                const double unit_floor = unit_zmin[size_t(u)] + boxes_by_bottom.front().bottom - model.safety_mm + model.contact_tolerance;
+                const double cell_zmax = coarse_zmax[size_t(key)];
+                double min_cover_floor = std::numeric_limits<double>::max();
+                for (size_t bi = 0; bi < active_nb; ++bi) {
+                    const BoxSpan &bs = spans_ptr[bi];
+                    if (cell_zmax <= bs.floor) break;
+                    if (cx >= bs.x0 && cx <= bs.x1 && cy >= bs.y0 && cy <= bs.y1) {
+                        min_cover_floor = bs.floor;
+                        break;
+                    }
+                }
+                if (min_cover_floor == std::numeric_limits<double>::max()) continue;
                 bool complete = true;
-                for (const CellGroup &g : cell_groups[size_t(key)]) {
+                for (const CellGroup &g : groups) {
                     if (g.zmax <= unit_floor) continue;
                     const int v = unit_of[size_t(g.front)];
-                    if (v == u || marker[size_t(v)] == u || (only != nullptr && ! (*only)[size_t(v)]))
+                    if (v == u || marker[size_t(v)] == u || (only != nullptr && !(*only)[size_t(v)]))
                         continue;
-                    bool covered = false;
-                    for (const NonplanarClearanceModel::Box &b : boxes_by_bottom) {
-                        if (g.zmax <= s0.z + b.bottom - model.safety_mm + model.contact_tolerance)
-                            break;
-                        if (cx >= std::floor((s0.x + b.x_min - 0.5) / coarse_cell) && cx <= std::floor((s0.x + b.x_max + 0.5) / coarse_cell) &&
-                            cy >= std::floor((s0.y + b.y_min - 0.5) / coarse_cell) && cy <= std::floor((s0.y + b.y_max + 0.5) / coarse_cell)) {
-                            covered = true;
-                            break;
-                        }
-                    }
-                    if (! covered) { complete = false; continue; }
-                    for (int k = g.begin; k < g.end && all[size_t(cell_samples[size_t(k)])].z > s0.z + block_dz_min; ++ k)
-                        if (cell_samples[size_t(k)] != t && blocks(all[size_t(cell_samples[size_t(k)])], s0)) {
+                    if (g.zmax <= min_cover_floor) { complete = false; continue; }
+                    for (int k = g.begin; k < g.end; ++k) {
+                        const int m = cell_samples[size_t(k)];
+                        if (pos[size_t(m)].z <= s0_z_block) break;
+                        if (m != t && blocks_pos(pos[size_t(m)], s0)) {
                             marker[size_t(v)] = u;
                             out.push_back(v);
                             break;
                         }
+                    }
                     complete &= marker[size_t(v)] == u;
                 }
                 if (complete && !verify_dependents) marker[stamp] = call;
@@ -831,85 +927,194 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
         BoundingBoxf3 &bounds = unit_bounds[size_t(unit)];
         if (!bounds.defined)
             for (int m : members[size_t(unit)])
-                bounds.merge(Vec3d(all[size_t(m)].x, all[size_t(m)].y, all[size_t(m)].z));
+                bounds.merge(Vec3d(pos[size_t(m)].x, pos[size_t(m)].y, pos[size_t(m)].z));
         return bounds;
     };
-    auto visit_unit_followers = [&](int t, int unit, auto &&extra, auto &&found) {
-        const Sample &s0 = all[size_t(t)];
+    struct UnitSlice { int begin = 0, end = 0; double zmax = -std::numeric_limits<double>::max(), zmin = std::numeric_limits<double>::max(); };
+    struct UnitGrid {
+        int fx0 = 0, fx1 = -1, fy0 = 0, fy1 = -1, fny = 0;
+        int cx0 = 0, cx1 = -1, cy0 = 0, cy1 = -1, cny = 0;
+        std::vector<UnitSlice> fine, coarse_u;
+        bool small = false;
+    };
+    auto build_unit_grid = [&](int unit, bool need_coarse) {
+        UnitGrid ug;
+        if (members[size_t(unit)].size() <= 32) {
+            ug.small = true;
+            return ug;
+        }
+        const BoundingBoxf3 &bounds = bound_unit(unit);
+        const int front = members[size_t(unit)].front();
+        ug.fx0 = std::max(grid.index(bounds.min.x()), grid.x0());
+        ug.fx1 = std::min(grid.index(bounds.max.x()), grid.x1());
+        ug.fy0 = std::max(grid.index(bounds.min.y()), grid.y0());
+        ug.fy1 = std::min(grid.index(bounds.max.y()), grid.y1());
+        ug.fny = std::max(0, ug.fy1 - ug.fy0 + 1);
+        if (ug.fx0 <= ug.fx1 && ug.fny > 0) {
+            ug.fine.resize(size_t(ug.fx1 - ug.fx0 + 1) * size_t(ug.fny));
+            for (int ix = ug.fx0; ix <= ug.fx1; ++ix)
+                for (int iy = ug.fy0; iy <= ug.fy1; ++iy) {
+                    const auto &groups = fine_groups[size_t(grid.cell_slot(ix, iy))];
+                    const auto g = std::lower_bound(groups.begin(), groups.end(), front,
+                        [](const CellGroup &a, int f) { return a.front < f; });
+                    if (g != groups.end() && g->front == front)
+                        ug.fine[size_t(ix - ug.fx0) * size_t(ug.fny) + size_t(iy - ug.fy0)] = { g->begin, g->end, g->zmax, g->zmin };
+                }
+        }
+        if (need_coarse && !boxes_by_bottom.empty()) {
+            ug.cx0 = std::max(coarse.index(bounds.min.x()), coarse.x0());
+            ug.cx1 = std::min(coarse.index(bounds.max.x()), coarse.x1());
+            ug.cy0 = std::max(coarse.index(bounds.min.y()), coarse.y0());
+            ug.cy1 = std::min(coarse.index(bounds.max.y()), coarse.y1());
+            ug.cny = std::max(0, ug.cy1 - ug.cy0 + 1);
+            if (ug.cx0 <= ug.cx1 && ug.cny > 0) {
+                ug.coarse_u.resize(size_t(ug.cx1 - ug.cx0 + 1) * size_t(ug.cny));
+                for (int ix = ug.cx0; ix <= ug.cx1; ++ix)
+                    for (int iy = ug.cy0; iy <= ug.cy1; ++iy) {
+                        const auto &groups = cell_groups[size_t(coarse.cell_slot(ix, iy))];
+                        const auto g = std::lower_bound(groups.begin(), groups.end(), front,
+                            [](const CellGroup &a, int f) { return a.front < f; });
+                        if (g != groups.end() && g->front == front)
+                            ug.coarse_u[size_t(ix - ug.cx0) * size_t(ug.cny) + size_t(iy - ug.cy0)] = { g->begin, g->end, g->zmax, g->zmin };
+                    }
+            }
+        }
+        return ug;
+    };
+    auto visit_unit_followers = [&](int t, int unit, const UnitGrid &ug, auto &&extra, auto &&found, bool stop_on_first = false) {
+        const SamplePos &s0 = pos[size_t(t)];
         const BoundingBoxf3 &bounds = unit_bounds[size_t(unit)];
         const double dx = std::max({bounds.min.x() - s0.x, s0.x - bounds.max.x(), 0.});
         const double dy = std::max({bounds.min.y() - s0.y, s0.y - bounds.max.y(), 0.});
+        const double d2_box = dx * dx + dy * dy;
         const double dz = bounds.max.z() - s0.z;
         const double grow = max_half_width + model.bead_margin + model.safety_mm + model.sample_step;
-        bool possible = dz > 0.1 && bounds.min.z() - s0.z < 0.35 && dx * dx + dy * dy < sqr(max_half_width + 1e-6);
-        for (const auto &ring : m_model.ring_list)
-            possible |= dz > ring.bottom - model.safety_mm + model.contact_tolerance && dx * dx + dy * dy < sqr(ring.radius + grow + 1e-6);
-        for (const auto &box : model.boxes)
-            possible |= dz > box.bottom - model.safety_mm + model.contact_tolerance &&
-                bounds.max.x() > s0.x + box.x_min - grow - 1e-6 && bounds.min.x() < s0.x + box.x_max + grow + 1e-6 &&
-                bounds.max.y() > s0.y + box.y_min - grow - 1e-6 && bounds.min.y() < s0.y + box.y_max + grow + 1e-6;
+        bool possible = dz > 0.1 && bounds.min.z() - s0.z < 0.35 && d2_box < sqr(max_half_width + 1e-6);
+        if (!possible) {
+            for (const auto &ring : m_model.ring_list)
+                if (dz > ring.bottom - model.safety_mm + model.contact_tolerance && d2_box < sqr(ring.radius + grow + 1e-6)) {
+                    possible = true;
+                    break;
+                }
+        }
+        if (!possible) {
+            for (const auto &box : model.boxes)
+                if (dz > box.bottom - model.safety_mm + model.contact_tolerance &&
+                    bounds.max.x() > s0.x + box.x_min - grow - 1e-6 && bounds.min.x() < s0.x + box.x_max + grow + 1e-6 &&
+                    bounds.max.y() > s0.y + box.y_min - grow - 1e-6 && bounds.min.y() < s0.y + box.y_max + grow + 1e-6) {
+                    possible = true;
+                    break;
+                }
+        }
         if (!possible) return;
-        auto check = [&](int m) {
-            if (m != t && unit_of[size_t(m)] == unit && extra(m) && blocks(all[size_t(m)], s0))
-                found(m);
-        };
-        auto visit_group = [&](const std::vector<CellGroup> &groups, const std::vector<int> &samples,
-                               double z_lo, double z_hi, auto &&f) {
-            const int front = members[size_t(unit)].front();
-            const auto g = std::lower_bound(groups.begin(), groups.end(), front,
-                [](const CellGroup &a, int f) { return a.front < f; });
-            if (g == groups.end() || g->front != front || g->zmax <= z_lo) return;
-            for (int k = g->begin; k < g->end; ++k) {
-                const int m = samples[size_t(k)];
-                if (all[size_t(m)].z <= z_lo) break;
-                if (all[size_t(m)].z < z_hi) f(m);
+        if (ug.small) {
+            for (int m : members[size_t(unit)]) {
+                if (m == t || !extra(m)) continue;
+                const SamplePos &s1 = pos[size_t(m)];
+                const double mdz = s1.z - s0.z;
+                if ((mdz > block_dz_min && blocks_pos(s1, s0)) ||
+                    (mdz > 0.1 && mdz < 0.35 && closer(s1.x - s0.x, s1.y - s0.y, 0.5 * (s1.half_width + s0.half_width)))) {
+                    found(m);
+                    if (stop_on_first) return;
+                }
             }
-        };
+            return;
+        }
+        bool stopped = false;
+        const double s0_z_block = s0.z + block_dz_min;
         const double r = reach(t);
-        if (r > 0.)
-            grid.visit_cells_in(std::max(s0.x - r, bounds.min.x()), std::max(s0.y - r, bounds.min.y()),
-                                std::min(s0.x + r, bounds.max.x()), std::min(s0.y + r, bounds.max.y()), [&](size_t cell) {
-                visit_group(fine_groups[cell], fine_samples, s0.z + block_dz_min, std::numeric_limits<double>::max(), check);
-            });
-        if (! model.boxes.empty()) {
-            double lowest_floor = std::numeric_limits<double>::max();
-            for (const NonplanarClearanceModel::Box &b : model.boxes)
-                lowest_floor = std::min(lowest_floor, s0.z + b.bottom - model.safety_mm + model.contact_tolerance);
-            const double cx_lo = std::max({ std::floor((s0.x + box_x_min - 0.5) / coarse_cell), double(coarse.x0()), double(coarse.index(bounds.min.x())) });
-            const double cx_hi = std::min({ std::floor((s0.x + box_x_max + 0.5) / coarse_cell), double(coarse.x1()), double(coarse.index(bounds.max.x())) });
-            const double cy_lo = std::max({ std::floor((s0.y + box_y_min - 0.5) / coarse_cell), double(coarse.y0()), double(coarse.index(bounds.min.y())) });
-            const double cy_hi = std::min({ std::floor((s0.y + box_y_max + 0.5) / coarse_cell), double(coarse.y1()), double(coarse.index(bounds.max.y())) });
-            if (zmax > lowest_floor)
-                for (double cx = cx_lo; cx <= cx_hi; cx += 1.)
-                    for (double cy = cy_lo; cy <= cy_hi; cy += 1.) {
-                        const int k = coarse_key((cx + 0.5) * coarse_cell, (cy + 0.5) * coarse_cell);
-                        if (k < 0 || ! coarse_used[size_t(k)] || coarse_zmax[size_t(k)] <= lowest_floor)
-                            continue;
-                        const double cell_zmax = coarse_zmax[size_t(k)];
-                        bool covered = false;
-                        for (const NonplanarClearanceModel::Box &b : boxes_by_bottom) {
-                            if (cell_zmax <= s0.z + b.bottom - model.safety_mm + model.contact_tolerance)
-                                break;
-                            if (cx >= std::floor((s0.x + b.x_min - 0.5) / coarse_cell) && cx <= std::floor((s0.x + b.x_max + 0.5) / coarse_cell) &&
-                                cy >= std::floor((s0.y + b.y_min - 0.5) / coarse_cell) && cy <= std::floor((s0.y + b.y_max + 0.5) / coarse_cell)) {
-                                covered = true;
-                                break;
+        if (r > 0. && !ug.fine.empty()) {
+            const int ix0 = std::max(grid.index(s0.x - r), ug.fx0), ix1 = std::min(grid.index(s0.x + r), ug.fx1);
+            const int iy0 = std::max(grid.index(s0.y - r), ug.fy0), iy1 = std::min(grid.index(s0.y + r), ug.fy1);
+            for (int ix = ix0; ix <= ix1 && !stopped; ++ix) {
+                const size_t base = size_t(ix - ug.fx0) * size_t(ug.fny);
+                for (int iy = iy0; iy <= iy1 && !stopped; ++iy) {
+                    const UnitSlice &sl = ug.fine[base + size_t(iy - ug.fy0)];
+                    if (sl.begin == sl.end || sl.zmax <= s0_z_block) continue;
+                    for (int k = sl.begin; k < sl.end; ++k) {
+                        const int m = fine_samples[size_t(k)];
+                        if (pos[size_t(m)].z <= s0_z_block) break;
+                        if (m != t && extra(m) && blocks_pos(pos[size_t(m)], s0)) {
+                            found(m);
+                            if (stop_on_first) { stopped = true; break; }
+                        }
+                    }
+                }
+            }
+        }
+        if (!stopped && !ug.coarse_u.empty()) {
+            const double z_shift = s0.z - model.safety_mm + model.contact_tolerance;
+            const double lowest_floor = z_shift + boxes_by_bottom.front().bottom;
+            if (bounds.max.z() > lowest_floor) {
+                const int cx_lo = std::max(coarse.index(s0.x + box_x_min - 0.5), ug.cx0);
+                const int cx_hi = std::min(coarse.index(s0.x + box_x_max + 0.5), ug.cx1);
+                const int cy_lo = std::max(coarse.index(s0.y + box_y_min - 0.5), ug.cy0);
+                const int cy_hi = std::min(coarse.index(s0.y + box_y_max + 0.5), ug.cy1);
+                if (cx_lo <= cx_hi && cy_lo <= cy_hi) {
+                    struct BoxSpan { int x0, x1, y0, y1; double floor; };
+                    const size_t nb = boxes_by_bottom.size();
+                    std::array<BoxSpan, 64> stack_spans;
+                    std::vector<BoxSpan> heap_spans;
+                    BoxSpan *spans_ptr = nb <= stack_spans.size() ? stack_spans.data() : (heap_spans.resize(nb), heap_spans.data());
+                    size_t active_nb = 0;
+                    for (size_t i = 0; i < nb; ++i) {
+                        const NonplanarClearanceModel::Box &b = boxes_by_bottom[i];
+                        const double fl = z_shift + b.bottom;
+                        if (bounds.max.z() <= fl) break;
+                        spans_ptr[active_nb++] = {
+                            coarse.index(s0.x + b.x_min - 0.5), coarse.index(s0.x + b.x_max + 0.5),
+                            coarse.index(s0.y + b.y_min - 0.5), coarse.index(s0.y + b.y_max + 0.5), fl
+                        };
+                    }
+                    for (int cx = cx_lo; cx <= cx_hi && !stopped; ++cx) {
+                        const size_t base = size_t(cx - ug.cx0) * size_t(ug.cny);
+                        for (int cy = cy_lo; cy <= cy_hi && !stopped; ++cy) {
+                            const UnitSlice &sl = ug.coarse_u[base + size_t(cy - ug.cy0)];
+                            if (sl.begin == sl.end || sl.zmax <= lowest_floor) continue;
+                            bool covered = false;
+                            for (size_t bi = 0; bi < active_nb; ++bi) {
+                                const BoxSpan &bs = spans_ptr[bi];
+                                if (sl.zmax <= bs.floor) break;
+                                if (cx >= bs.x0 && cx <= bs.x1 && cy >= bs.y0 && cy <= bs.y1) { covered = true; break; }
+                            }
+                            if (!covered) continue;
+                            for (int k = sl.begin; k < sl.end; ++k) {
+                                const int m = cell_samples[size_t(k)];
+                                if (pos[size_t(m)].z <= s0_z_block) break;
+                                if (m != t && extra(m) && blocks_pos(pos[size_t(m)], s0)) {
+                                    found(m);
+                                    if (stop_on_first) { stopped = true; break; }
+                                }
                             }
                         }
-                        if (! covered)
-                            continue;
-                        visit_group(cell_groups[size_t(k)], cell_samples, s0.z + block_dz_min,
-                                    std::numeric_limits<double>::max(), check);
                     }
+                }
+            }
         }
-        grid.visit_cells(s0.x, s0.y, 2. * s0.half_width, [&](size_t cell) {
-            visit_group(fine_groups[cell], fine_samples, s0.z + 0.1 - 1e-6, s0.z + 0.35 + 1e-6, [&](int m) {
-                const Sample &s1 = all[size_t(m)];
-                if (m != t && extra(m) && s1.z - s0.z > 0.1 && s1.z - s0.z < 0.35 &&
-                    closer(s1.x - s0.x, s1.y - s0.y, 0.5 * (s1.half_width + s0.half_width)))
-                    found(m);
-            });
-        });
+        if (!stopped && !ug.fine.empty()) {
+            const double sr = 2. * s0.half_width;
+            const double z_lo = s0.z + 0.1 - 1e-6, z_hi = s0.z + 0.35 + 1e-6;
+            const int ix0 = std::max(grid.index(s0.x - sr), ug.fx0), ix1 = std::min(grid.index(s0.x + sr), ug.fx1);
+            const int iy0 = std::max(grid.index(s0.y - sr), ug.fy0), iy1 = std::min(grid.index(s0.y + sr), ug.fy1);
+            for (int ix = ix0; ix <= ix1 && !stopped; ++ix) {
+                const size_t base = size_t(ix - ug.fx0) * size_t(ug.fny);
+                for (int iy = iy0; iy <= iy1 && !stopped; ++iy) {
+                    const UnitSlice &sl = ug.fine[base + size_t(iy - ug.fy0)];
+                    if (sl.begin == sl.end || sl.zmax <= z_lo || sl.zmin >= z_hi) continue;
+                    for (int k = sl.begin; k < sl.end; ++k) {
+                        const int m = fine_samples[size_t(k)];
+                        const SamplePos &s1 = pos[size_t(m)];
+                        if (s1.z <= z_lo) break;
+                        if (s1.z >= z_hi) continue;
+                        if (m != t && extra(m) && s1.z - s0.z > 0.1 && s1.z - s0.z < 0.35 &&
+                            closer(s1.x - s0.x, s1.y - s0.y, 0.5 * (s1.half_width + s0.half_width))) {
+                            found(m);
+                            if (stop_on_first) { stopped = true; break; }
+                        }
+                    }
+                }
+            }
+        }
     };
     std::vector<int> unit_slot, unit_base;
     std::vector<std::vector<int>> dependents;
@@ -1084,22 +1289,55 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                         const size_t cell = size_t(touched[i]);
                         std::vector<CellGroup> &groups = cells[cell];
                         const int begin = at.begin[cell], end = at.begin[cell + 1];
-                        keys.clear();
-                        for (int k = begin; k < end; ++ k)
-                            keys.push_back(uint64_t(uint32_t(unit_of[size_t(samples[size_t(k)])])) << 32 | height_rank[size_t(samples[size_t(k)])]);
-                        std::sort(keys.begin(), keys.end());
+                        const size_t n = size_t(end - begin);
+                        keys.resize(n);
+                        uint64_t *kp = keys.data();
+                        bool sorted = true;
+                        uint64_t prev_key = 0;
+                        for (size_t idx = 0; idx < n; ++idx) {
+                            const size_t sidx = size_t(samples[size_t(begin) + idx]);
+                            const uint64_t key = uint64_t(uint32_t(unit_of[sidx])) << 32 | height_rank[sidx];
+                            if (idx > 0 && key < prev_key) sorted = false;
+                            prev_key = key;
+                            kp[idx] = key;
+                        }
+                        if (!sorted) {
+                            if (n <= 24) {
+                                for (size_t a = 1; a < n; ++a) {
+                                    const uint64_t v = kp[a];
+                                    size_t b = a;
+                                    while (b > 0 && kp[b - 1] > v) {
+                                        kp[b] = kp[b - 1];
+                                        --b;
+                                    }
+                                    kp[b] = v;
+                                }
+                            } else {
+                                std::sort(kp, kp + n);
+                            }
+                        }
                         groups.clear();
-                        for (int k = begin, unit = -1; k < end; ++ k) {
-                            const uint64_t key = keys[size_t(k - begin)];
+                        int prev_m = -1;
+                        for (size_t idx = 0, unit = size_t(-1); idx < n; ++idx) {
+                            const uint64_t key = kp[idx];
                             const int m = by_height[size_t(uint32_t(key))];
+                            const int k = begin + int(idx);
                             samples[size_t(k)] = m;
-                            if (int(key >> 32) == unit) {
+                            const size_t ku = size_t(key >> 32);
+                            if (ku == unit) {
                                 groups.back().end = k + 1;
+                                prev_m = m;
                                 continue;
                             }
-                            unit = int(key >> 32);
-                            groups.push_back({members[size_t(unit)].front(), all[size_t(m)].z, k, k + 1});
+                            if (!groups.empty())
+                                groups.back().zmin = pos[size_t(prev_m)].z;
+                            unit = ku;
+                            prev_m = m;
+                            const double mz = pos[size_t(m)].z;
+                            groups.push_back({members[unit].front(), mz, mz, k, k + 1});
                         }
+                        if (!groups.empty())
+                            groups.back().zmin = pos[size_t(prev_m)].z;
                     }
                 });
             };
@@ -1133,6 +1371,8 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
         rebuild_units = false;
         const std::vector<int> unit_first = unit_slot;
         auto collect_samples = [&](int u, const std::vector<char> *only, double material_top, const int *first, const int *last, std::vector<int> &out, std::vector<int> &marker, int call) {
+            const double floor = unit_zmin[size_t(u)] + std::min(block_dz_min, 0.1 - 1e-6);
+            const size_t stamp_base = members.size();
             for (const int *t = first; t != last; ++ t) {
                 if (verify_dependents) {
                     visit_followers(*t,
@@ -1140,28 +1380,34 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                         [&](int m) { const int v = unit_of[size_t(m)]; if (marker[size_t(v)] != u) { marker[size_t(v)] = u; out.push_back(v); } },
                         false);
                 } else {
-                    const Sample &s0 = all[size_t(*t)];
+                    const SamplePos &s0 = pos[size_t(*t)];
                     auto collect = [&](double radius, double z_lo, double z_hi, bool stacked) {
                         if (radius <= 0.) return;
                         grid.visit_cells(s0.x, s0.y, radius, [&](size_t cell) {
-                            const size_t stamp = members.size() + cell;
+                            const size_t stamp = stamp_base + cell;
                             if (marker[stamp] == call) return;
+                            const double czmax = fine_zmax[cell];
+                            if (czmax <= floor) { marker[stamp] = call; return; }
+                            if (czmax <= z_lo) return;
                             bool complete = true;
-                            const double floor = unit_zmin[size_t(u)] + std::min(block_dz_min, 0.1 - 1e-6);
                             for (const CellGroup &g : fine_groups[cell]) {
                                 if (g.zmax <= floor) continue;
                                 const int v = unit_of[size_t(g.front)];
                                 if (v == u || marker[size_t(v)] == u || (only != nullptr && !(*only)[size_t(v)]))
                                     continue;
+                                if (g.zmax <= z_lo || g.zmin >= z_hi) {
+                                    complete = false;
+                                    continue;
+                                }
                                 for (int k = g.begin; k < g.end; ++k) {
                                     const int m = fine_samples[size_t(k)];
-                                    const Sample &s1 = all[size_t(m)];
+                                    const SamplePos &s1 = pos[size_t(m)];
                                     if (s1.z <= z_lo) break;
                                     if (s1.z >= z_hi) continue;
                                     const bool follows = stacked
                                         ? s1.z - s0.z > 0.1 && s1.z - s0.z < 0.35 &&
                                           closer(s1.x - s0.x, s1.y - s0.y, 0.5 * (s1.half_width + s0.half_width))
-                                        : blocks(s1, s0);
+                                        : blocks_pos(s1, s0);
                                     if (follows) {
                                         marker[size_t(v)] = u;
                                         out.push_back(v);
@@ -1228,8 +1474,8 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                         const std::vector<CellGroup> &groups = fine_groups[cell];
                         const int front = members[size_t(u)].front();
                         const auto g = std::lower_bound(groups.begin(), groups.end(), front, [](const CellGroup &a, int f) { return a.front < f; });
-                        if (g == groups.end() || g->front != front) return;
-                        for (int k = g->end; k-- > g->begin && all[size_t(fine_samples[size_t(k)])].z < top + 1e-6;)
+                        if (g == groups.end() || g->front != front || g->zmin >= top + 1e-6) return;
+                        for (int k = g->end; k-- > g->begin && pos[size_t(fine_samples[size_t(k)])].z < top + 1e-6;)
                             affects(fine_samples[size_t(k)]);
                     });
                 };
@@ -1322,7 +1568,7 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
         };
 
         if (attempt == 0) {
-            auto rests_on = [](const Sample &upper, const Sample &lower) {
+            auto rests_on = [](const SamplePos &upper, const SamplePos &lower) {
                 return upper.z - lower.z > 0.1 && upper.z - lower.z < 0.35 &&
                     closer(upper.x - lower.x, upper.y - lower.y, 0.5 * (upper.half_width + lower.half_width));
             };
@@ -1336,48 +1582,95 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
                 if (! (tp.nonplanar_source && tp.distance_to_top < 0.001f))
                     continue;
                 throw_if_canceled();
-                double top_zmax = -std::numeric_limits<double>::max();
-                for (int t : members[T])
-                    top_zmax = std::max(top_zmax, all[size_t(t)].z);
+                const BoundingBoxf3 &t_bounds = bound_unit(int(T));
+                const double top_zmax = t_bounds.max.z();
                 const double p_zmax = top_zmax - below_margin + 1e-6;
+                const UnitGrid t_grid = build_unit_grid(int(T), false);
                 for (std::atomic<char> &c : clear)
                     c.store(0, std::memory_order_relaxed);
                 auto obstructs = [&](int p) {
                     if (unit_after(unit_of[size_t(p)], int(T)))
                         return false;
-                    const Sample &sp = all[size_t(p)];
-                    bool back = false;
+                    const SamplePos &sp = pos[size_t(p)];
                     const double rp = reach(p);
-                    if (rp > 0)
-                        grid.visit_z(sp.x, sp.y, rp, sp.z + block_dz_min, std::numeric_limits<double>::max(), z_of, [&](int m) {
-                            back = back || (m != p && unit_of[size_t(m)] == int(T) && blocks(all[size_t(m)], sp, true));
-                        });
-                    if (! back)
-                        grid.visit_z(sp.x, sp.y, 2. * sp.half_width, sp.z + 0.1 - 1e-6, sp.z + 0.35 + 1e-6, z_of, [&](int m) {
-                            back = back || (m != p && unit_of[size_t(m)] == int(T) && rests_on(all[size_t(m)], sp));
-                        });
-                    return back;
+                    if (rp > 0. && top_zmax > sp.z + block_dz_min &&
+                        sp.x + rp >= t_bounds.min.x() && sp.x - rp <= t_bounds.max.x() &&
+                        sp.y + rp >= t_bounds.min.y() && sp.y - rp <= t_bounds.max.y()) {
+                        const double zlo = sp.z + block_dz_min;
+                        if (t_grid.small) {
+                            for (int m : members[T])
+                                if (m != p && pos[size_t(m)].z > zlo && blocks_pos(pos[size_t(m)], sp, true))
+                                    return true;
+                        } else if (!t_grid.fine.empty()) {
+                            const int ix0 = std::max(grid.index(sp.x - rp), t_grid.fx0), ix1 = std::min(grid.index(sp.x + rp), t_grid.fx1);
+                            const int iy0 = std::max(grid.index(sp.y - rp), t_grid.fy0), iy1 = std::min(grid.index(sp.y + rp), t_grid.fy1);
+                            for (int ix = ix0; ix <= ix1; ++ix) {
+                                const size_t base = size_t(ix - t_grid.fx0) * size_t(t_grid.fny);
+                                for (int iy = iy0; iy <= iy1; ++iy) {
+                                    const UnitSlice &sl = t_grid.fine[base + size_t(iy - t_grid.fy0)];
+                                    if (sl.begin == sl.end || sl.zmax <= zlo) continue;
+                                    for (int k = sl.begin; k < sl.end; ++k) {
+                                        const int m = fine_samples[size_t(k)];
+                                        if (pos[size_t(m)].z <= zlo) break;
+                                        if (m != p && blocks_pos(pos[size_t(m)], sp, true))
+                                            return true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    const double sr = 2. * sp.half_width;
+                    const double zlo = sp.z + 0.1 - 1e-6, zhi = sp.z + 0.35 + 1e-6;
+                    if (top_zmax > zlo && t_bounds.min.z() < zhi &&
+                        sp.x + sr >= t_bounds.min.x() && sp.x - sr <= t_bounds.max.x() &&
+                        sp.y + sr >= t_bounds.min.y() && sp.y - sr <= t_bounds.max.y()) {
+                        if (t_grid.small) {
+                            for (int m : members[T])
+                                if (m != p && pos[size_t(m)].z > zlo && pos[size_t(m)].z < zhi && rests_on(pos[size_t(m)], sp))
+                                    return true;
+                        } else if (!t_grid.fine.empty()) {
+                            const int ix0 = std::max(grid.index(sp.x - sr), t_grid.fx0), ix1 = std::min(grid.index(sp.x + sr), t_grid.fx1);
+                            const int iy0 = std::max(grid.index(sp.y - sr), t_grid.fy0), iy1 = std::min(grid.index(sp.y + sr), t_grid.fy1);
+                            for (int ix = ix0; ix <= ix1; ++ix) {
+                                const size_t base = size_t(ix - t_grid.fx0) * size_t(t_grid.fny);
+                                for (int iy = iy0; iy <= iy1; ++iy) {
+                                    const UnitSlice &sl = t_grid.fine[base + size_t(iy - t_grid.fy0)];
+                                    if (sl.begin == sl.end || sl.zmax <= zlo || sl.zmin >= zhi) continue;
+                                    for (int k = sl.begin; k < sl.end; ++k) {
+                                        const int m = fine_samples[size_t(k)];
+                                        const SamplePos &sm = pos[size_t(m)];
+                                        if (sm.z <= zlo) break;
+                                        if (sm.z >= zhi) continue;
+                                        if (m != p && rests_on(sm, sp))
+                                            return true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return false;
                 };
                 auto first_obstacle = [&](int t) {
-                    const Sample &st = all[size_t(t)];
+                    const SamplePos &st = pos[size_t(t)];
                     int hit = -1;
                     auto candidate = [&](int p) {
-                        if (obstructs(p))
+                        if (obstructs(p)) {
                             hit = p;
-                        else
-                            clear[size_t(p)].store(1, std::memory_order_relaxed);
+                            return true;
+                        }
+                        clear[size_t(p)].store(1, std::memory_order_relaxed);
+                        return false;
                     };
-                    auto open = [&](int p) { return hit < 0 && ! i_is_conformal(p) && ! clear[size_t(p)].load(std::memory_order_relaxed); };
+                    auto open = [&](int p) { return ! i_is_conformal(p) && ! clear[size_t(p)].load(std::memory_order_relaxed); };
                     const double r = reach(t);
                     if (r > 0)
-                        grid.visit_z(st.x, st.y, r, st.z + block_dz_min, p_zmax, z_of, [&](int p) {
-                            if (open(p) && blocks(all[size_t(p)], st, true))
-                                candidate(p);
+                        grid.visit_z_until(st.x, st.y, r, st.z + block_dz_min, p_zmax, z_of, [&](int p) {
+                            return open(p) && blocks_pos(pos[size_t(p)], st, true) && candidate(p);
                         });
-                    grid.visit_z(st.x, st.y, 2. * st.half_width, st.z + 0.1 - 1e-6, std::min(st.z + 0.35 + 1e-6, p_zmax), z_of, [&](int p) {
-                        if (open(p) && rests_on(all[size_t(p)], st))
-                            candidate(p);
-                    });
+                    if (hit < 0)
+                        grid.visit_z_until(st.x, st.y, 2. * st.half_width, st.z + 0.1 - 1e-6, std::min(st.z + 0.35 + 1e-6, p_zmax), z_of, [&](int p) {
+                            return open(p) && rests_on(pos[size_t(p)], st) && candidate(p);
+                        });
                     return hit;
                 };
                 const std::vector<int> &tops = members[T];
@@ -1484,16 +1777,18 @@ NonplanarDeferral plan_nonplanar_deferral(const PrintObject &object, const Nonpl
             const int follower = cycle[(k + cycle.size() - 1) % cycle.size()];
             bound_unit(c);
             bound_unit(follower);
+            const UnitGrid c_grid = build_unit_grid(c, true);
+            const UnitGrid f_grid = build_unit_grid(follower, true);
             const std::vector<int> &leads = members[size_t(leader)], &own = members[size_t(c)];
             tbb::parallel_for(tbb::blocked_range<size_t>(0, leads.size(), 64), [&](const tbb::blocked_range<size_t> &range) {
                 for (size_t i = range.begin(); i < range.end(); ++i)
-                    visit_unit_followers(leads[i], c, [&](int m) { return !entered[size_t(m)].load(std::memory_order_relaxed); },
-                                         [&](int m) { entered[size_t(m)].store(1, std::memory_order_relaxed); });
+                    visit_unit_followers(leads[i], c, c_grid, [&](int m) { return !entered[size_t(m)].load(std::memory_order_relaxed); },
+                                         [&](int m) { entered[size_t(m)].store(1, std::memory_order_relaxed); }, false);
             });
             std::vector<char> leaves(own.size(), 0);
             tbb::parallel_for(tbb::blocked_range<size_t>(0, own.size(), 64), [&](const tbb::blocked_range<size_t> &range) {
                 for (size_t i = range.begin(); i < range.end(); ++i)
-                    visit_unit_followers(own[i], follower, [&](int) { return !leaves[i]; }, [&](int) { leaves[i] = 1; });
+                    visit_unit_followers(own[i], follower, f_grid, [&](int) { return !leaves[i]; }, [&](int) { leaves[i] = 1; }, true);
             });
             std::vector<int> entering, leaving;
             for (size_t i = 0; i < own.size(); ++i) {
@@ -1728,19 +2023,33 @@ static bool past_segment(const Vec2d &p, const Vec2d &a, const Vec2d &b, double 
     return distance_to_segment(p, a, b) > reach;
 }
 
-static std::vector<std::pair<Vec2d, Vec2d>> pieces(const std::vector<Vec2d> &path, double step)
+template<typename Fn>
+static void for_segment_pieces(const Vec2d &a, const Vec2d &b, double step, Fn &&fn)
 {
-    std::vector<std::pair<Vec2d, Vec2d>> out;
-    out.reserve(path.size());
-    for (size_t i = 1; i < path.size(); ++ i) {
-        const Vec2d a = path[i - 1], b = path[i];
-        const int   n = std::max(1, int(std::ceil((b - a).norm() / step)));
-        for (int k = 0; k < n; ++ k)
-            out.emplace_back(a + (b - a) * (double(k) / n), a + (b - a) * (double(k + 1) / n));
+    const Vec2d d = b - a;
+    const int n = std::max(1, int(std::ceil(d.norm() / step)));
+    if (n == 1) {
+        fn(a, b);
+        return;
     }
-    if (path.size() == 1)
-        out.emplace_back(path.front(), path.front());
-    return out;
+    const double inv_n = 1. / double(n);
+    Vec2d pa = a;
+    for (int k = 1; k <= n; ++k) {
+        const Vec2d pb = a + d * (double(k) * inv_n);
+        fn(pa, pb);
+        pa = pb;
+    }
+}
+
+template<typename Fn>
+static void for_path_pieces(const std::vector<Vec2d> &path, double step, Fn &&fn)
+{
+    if (path.size() == 1) {
+        fn(path.front(), path.front());
+        return;
+    }
+    for (size_t i = 1; i < path.size(); ++i)
+        for_segment_pieces(path[i - 1], path[i], step, fn);
 }
 
 void NonplanarHeightMap::deposit(const Vec2d &a, const Vec2d &b, double z, double half_width)
@@ -1748,28 +2057,52 @@ void NonplanarHeightMap::deposit(const Vec2d &a, const Vec2d &b, double z, doubl
     if (m_fine.h.empty())
         this->allocate();
     m_max_z = std::max(m_max_z, z);
-    const double reach = half_width + m_fine.cell * std::sqrt(0.5);
-    for (const auto &[pa, pb] : pieces({ a, b }, 1.)) {
+    const float zf = float(z);
+    const double cell = m_fine.cell;
+    const double reach = half_width + cell * std::sqrt(0.5);
+    const double limit = reach * reach;
+    const double lim_lo = limit * (1. - 1e-9), lim_hi = limit * (1. + 1e-9);
+    const int fn = m_fine.n, mn = m_mid.n, cn = m_coarse.n;
+    for_segment_pieces(a, b, 1., [&](const Vec2d &pa, const Vec2d &pb) {
         int ix0, iy0, ix1, iy1;
         m_fine.index(std::min(pa.x(), pb.x()) - reach, std::min(pa.y(), pb.y()) - reach, ix0, iy0);
         m_fine.index(std::max(pa.x(), pb.x()) + reach, std::max(pa.y(), pb.y()) + reach, ix1, iy1);
         ix0 = std::max(ix0, 0); iy0 = std::max(iy0, 0);
-        ix1 = std::min(ix1, m_fine.n - 1); iy1 = std::min(iy1, m_fine.n - 1);
-        for (int iy = iy0; iy <= iy1; ++ iy)
+        ix1 = std::min(ix1, fn - 1); iy1 = std::min(iy1, fn - 1);
+        const Vec2d d = pb - pa;
+        const double l2 = d.squaredNorm();
+        for (int iy = iy0; iy <= iy1; ++ iy) {
+            float *fine_row = m_fine.h.data() + size_t(iy) * size_t(fn);
+            float *mid_row  = m_mid.h.data() + size_t(iy / 5) * size_t(mn);
+            float *crs_row  = m_coarse.h.data() + size_t(iy / 20) * size_t(cn);
+            const double cy = origin + (iy + 0.5) * cell;
+            const double from_y = cy - pa.y();
             for (int ix = ix0; ix <= ix1; ++ ix) {
-                float &fine = m_fine.h[size_t(iy) * size_t(m_fine.n) + size_t(ix)];
-                if (fine >= float(z))
+                if (fine_row[ix] >= zf)
                     continue;
-                const Vec2d c(origin + (ix + 0.5) * m_fine.cell, origin + (iy + 0.5) * m_fine.cell);
-                if (past_segment(c, pa, pb, reach))
-                    continue;
-                fine = float(z);
-                float &mid = m_mid.h[size_t(iy / 5) * size_t(m_mid.n) + size_t(ix / 5)];
-                mid = std::max(mid, float(z));
-                float &coarse = m_coarse.h[size_t(iy / 20) * size_t(m_coarse.n) + size_t(ix / 20)];
-                coarse = std::max(coarse, float(z));
+                const double cx = origin + (ix + 0.5) * cell;
+                const double from_x = cx - pa.x();
+                bool past;
+                if (l2 > 0.) {
+                    const double along = from_x * d.x() + from_y * d.y();
+                    const double d2 = along <= 0. ? (from_x * from_x + from_y * from_y)
+                                    : along >= l2 ? ((cx - pb.x()) * (cx - pb.x()) + (cy - pb.y()) * (cy - pb.y()))
+                                                  : sqr(from_x * d.y() - from_y * d.x()) / l2;
+                    if (d2 < lim_lo) past = false;
+                    else if (d2 > lim_hi) past = true;
+                    else past = distance_to_segment(Vec2d(cx, cy), pa, pb) > reach;
+                } else {
+                    past = distance_to_segment(Vec2d(cx, cy), pa, pb) > reach;
+                }
+                if (past) continue;
+                fine_row[ix] = zf;
+                float &mid = mid_row[ix / 5];
+                if (zf > mid) mid = zf;
+                float &coarse = crs_row[ix / 20];
+                if (zf > coarse) coarse = zf;
             }
-    }
+        }
+    });
 }
 
 double NonplanarHeightMap::max_in_rect(const Grid &grid, double x0, double y0, double x1, double y1) const
@@ -1779,11 +2112,15 @@ double NonplanarHeightMap::max_in_rect(const Grid &grid, double x0, double y0, d
     grid.index(x1, y1, ix1, iy1);
     ix0 = std::max(ix0, 0); iy0 = std::max(iy0, 0);
     ix1 = std::min(ix1, grid.n - 1); iy1 = std::min(iy1, grid.n - 1);
-    double out = -1e9;
-    for (int iy = iy0; iy <= iy1; ++ iy)
+    float out = -1e9f;
+    const int gn = grid.n;
+    const float *data = grid.h.data();
+    for (int iy = iy0; iy <= iy1; ++ iy) {
+        const float *row = data + size_t(iy) * size_t(gn);
         for (int ix = ix0; ix <= ix1; ++ ix)
-            out = std::max(out, double(grid.at(ix, iy)));
-    return out;
+            if (row[ix] > out) out = row[ix];
+    }
+    return double(out);
 }
 
 double NonplanarHeightMap::travel_height(const std::vector<Vec2d> &path, const NonplanarClearanceModel &model, double min_z) const
@@ -1792,45 +2129,90 @@ double NonplanarHeightMap::travel_height(const std::vector<Vec2d> &path, const N
     const double safety = model.safety_mm;
     if (m_fine.h.empty() || m_max_z + safety <= z)
         return z;
-    std::vector<NonplanarClearanceModel::Ring> rings = model.rings();
-    rings.front().bottom = 0.;
-    const double half_diagonal = m_fine.cell * std::sqrt(0.5);
-    const double reach         = rings.back().radius + half_diagonal;
-    for (const auto &[a, b] : pieces(path, 2.)) {
+    std::array<NonplanarClearanceModel::Ring, 32> ring_buf;
+    std::vector<NonplanarClearanceModel::Ring> ring_vec;
+    size_t n_rings = 0;
+    NonplanarClearanceModel::Ring *rings = nullptr;
+    if (model.nozzle.size() <= ring_buf.size()) {
+        n_rings = model.nozzle.size();
+        for (size_t i = 0; i < n_rings; ++i) ring_buf[i] = model.nozzle[i];
+        rings = ring_buf.data();
+    } else {
+        ring_vec = model.rings();
+        n_rings = ring_vec.size();
+        rings = ring_vec.data();
+    }
+    if (n_rings == 0) {
+        ring_buf[0] = { model.contact_allowance_mm, model.tip_radius_mm };
+        rings = ring_buf.data();
+        n_rings = 1;
+    }
+    rings[0].bottom = 0.;
+    const double cell = m_fine.cell;
+    const double half_diagonal = cell * std::sqrt(0.5);
+    const double reach         = rings[n_rings - 1].radius + half_diagonal;
+    const double reach2        = reach * reach;
+    const double reach2_hi     = reach2 * (1. + 1e-9);
+    const int fn = m_fine.n, mn = m_mid.n, cn = m_coarse.n;
+    for_path_pieces(path, 2., [&](const Vec2d &a, const Vec2d &b) {
         int ix0, iy0, ix1, iy1;
         m_fine.index(std::min(a.x(), b.x()) - reach, std::min(a.y(), b.y()) - reach, ix0, iy0);
         m_fine.index(std::max(a.x(), b.x()) + reach, std::max(a.y(), b.y()) + reach, ix1, iy1);
         ix0 = std::max(ix0, 0); iy0 = std::max(iy0, 0);
-        ix1 = std::min(ix1, m_fine.n - 1); iy1 = std::min(iy1, m_fine.n - 1);
-        for (int iy = iy0; iy <= iy1; ++ iy)
+        ix1 = std::min(ix1, fn - 1); iy1 = std::min(iy1, fn - 1);
+        const Vec2d d = b - a;
+        const double l2 = d.squaredNorm();
+        for (int iy = iy0; iy <= iy1; ++ iy) {
+            const float *fine_row = m_fine.h.data() + size_t(iy) * size_t(fn);
+            const float *mid_row  = m_mid.h.data() + size_t(iy / 5) * size_t(mn);
+            const float *crs_row  = m_coarse.h.data() + size_t(iy / 20) * size_t(cn);
+            const double cy = origin + (iy + 0.5) * cell;
+            const double from_y = cy - a.y();
             for (int ix = ix0; ix <= ix1; ++ ix) {
-                if (ix % 5 == 0 && double(m_mid.at(ix / 5, iy / 5)) + safety <= z) {
-                    ix += 4;
+                const int cx = ix / 20;
+                if (double(crs_row[cx]) + safety <= z) {
+                    ix = (cx + 1) * 20 - 1;
                     continue;
                 }
-                const double h = m_fine.at(ix, iy);
+                const int mx = ix / 5;
+                if (double(mid_row[mx]) + safety <= z) {
+                    ix = (mx + 1) * 5 - 1;
+                    continue;
+                }
+                const double h = double(fine_row[ix]);
                 if (h + safety <= z)
                     continue;
-                const Vec2d  c(origin + (ix + 0.5) * m_fine.cell, origin + (iy + 0.5) * m_fine.cell);
-                const double d = distance_to_segment(c, a, b);
-                for (const NonplanarClearanceModel::Ring &ring : rings)
-                    if (d <= ring.radius + half_diagonal) {
-                        z = std::max(z, h - ring.bottom + safety);
+                const double cx_mm = origin + (ix + 0.5) * cell;
+                const double from_x = cx_mm - a.x();
+                if (l2 > 0.) {
+                    const double along = from_x * d.x() + from_y * d.y();
+                    const double d2 = along <= 0. ? (from_x * from_x + from_y * from_y)
+                                    : along >= l2 ? ((cx_mm - b.x()) * (cx_mm - b.x()) + (cy - b.y()) * (cy - b.y()))
+                                                  : sqr(from_x * d.y() - from_y * d.x()) / l2;
+                    if (d2 > reach2_hi) continue;
+                } else if (from_x * from_x + from_y * from_y > reach2_hi) {
+                    continue;
+                }
+                const double dist = distance_to_segment(Vec2d(cx_mm, cy), a, b);
+                for (size_t ri = 0; ri < n_rings; ++ri)
+                    if (dist <= rings[ri].radius + half_diagonal) {
+                        z = std::max(z, h - rings[ri].bottom + safety);
                         break;
                     }
             }
-    }
+        }
+    });
     for (const NonplanarClearanceModel::Box &box : model.boxes) {
         if (m_max_z - box.bottom + safety <= z)
             continue;
         const bool  large = box.x_max - box.x_min > 20.;
         const Grid &grid  = large ? m_coarse : m_mid;
-        for (const auto &[a, b] : pieces(path, large ? 4. : 1.)) {
+        for_path_pieces(path, large ? 4. : 1., [&](const Vec2d &a, const Vec2d &b) {
             const double h = this->max_in_rect(grid,
                 std::min(a.x(), b.x()) + box.x_min, std::min(a.y(), b.y()) + box.y_min,
                 std::max(a.x(), b.x()) + box.x_max, std::max(a.y(), b.y()) + box.y_max);
             z = std::max(z, h - box.bottom + safety);
-        }
+        });
     }
     return z;
 }
@@ -1851,76 +2233,117 @@ bool NonplanarHeightMap::supports_travel(const Vec3d &from, const Vec3d &to, dou
 
 double NonplanarHeightMap::travel_lift(const Vec3d &from, const Vec3d &to, const NonplanarClearanceModel &model) const
 {
-    if (m_fine.h.empty() || m_max_z + model.safety_mm <= std::min(from.z(), to.z()))
+    const double min_z = std::min(from.z(), to.z());
+    if (m_fine.h.empty() || m_max_z + model.safety_mm <= min_z)
         return 0.;
     const Vec2d a = from.head<2>(), b = to.head<2>(), d = b - a;
     const double length2 = d.squaredNorm(), dz = to.z() - from.z();
     if (length2 < EPSILON * EPSILON)
-        return this->travel_height({a}, model, std::min(from.z(), to.z())) - std::min(from.z(), to.z());
+        return this->travel_height({a}, model, min_z) - min_z;
     double lift = 0.;
+    const double inv_length2 = 1. / length2;
     auto height = [&](double lo, double hi) { return from.z() + dz * (dz < 0. ? hi : lo); };
     auto require = [&](double material, double bottom, double tool_z) {
         lift = std::max(lift, material - bottom + model.safety_mm - tool_z);
     };
-    const double half_diagonal = m_fine.cell * std::sqrt(0.5);
+    const double cell = m_fine.cell;
+    const double half_diagonal = cell * std::sqrt(0.5);
     const double reach = model.nozzle.back().radius + half_diagonal;
-    for (const auto &[pa, pb] : pieces({a, b}, 2.)) {
+    const double safety = model.safety_mm;
+    const int fn = m_fine.n, mn = m_mid.n, cn = m_coarse.n;
+    for_segment_pieces(a, b, 2., [&](const Vec2d &pa, const Vec2d &pb) {
         int ix0, iy0, ix1, iy1;
         m_fine.index(std::min(pa.x(), pb.x()) - reach, std::min(pa.y(), pb.y()) - reach, ix0, iy0);
         m_fine.index(std::max(pa.x(), pb.x()) + reach, std::max(pa.y(), pb.y()) + reach, ix1, iy1);
-        for (int iy = std::max(iy0, 0); iy <= std::min(iy1, m_fine.n - 1); ++iy)
-            for (int ix = std::max(ix0, 0); ix <= std::min(ix1, m_fine.n - 1); ++ix) {
-                if (ix % 5 == 0 && double(m_mid.at(ix / 5, iy / 5)) + model.safety_mm <= std::min(from.z(), to.z()) + lift) {
-                    ix += 4;
+        ix0 = std::max(ix0, 0); iy0 = std::max(iy0, 0);
+        ix1 = std::min(ix1, fn - 1); iy1 = std::min(iy1, fn - 1);
+        for (int iy = iy0; iy <= iy1; ++iy) {
+            const float *fine_row = m_fine.h.data() + size_t(iy) * size_t(fn);
+            const float *mid_row  = m_mid.h.data() + size_t(iy / 5) * size_t(mn);
+            const float *crs_row  = m_coarse.h.data() + size_t(iy / 20) * size_t(cn);
+            const double cy = origin + (iy + 0.5) * cell;
+            for (int ix = ix0; ix <= ix1; ++ix) {
+                const double thresh = min_z + lift;
+                const int cx = ix / 20;
+                if (double(crs_row[cx]) + safety <= thresh) {
+                    ix = (cx + 1) * 20 - 1;
                     continue;
                 }
-                const double h = m_fine.at(ix, iy);
-                if (h + model.safety_mm <= std::min(from.z(), to.z()) + lift)
+                const int mx = ix / 5;
+                if (double(mid_row[mx]) + safety <= thresh) {
+                    ix = (mx + 1) * 5 - 1;
                     continue;
-                const Vec2d c(origin + (ix + 0.5) * m_fine.cell, origin + (iy + 0.5) * m_fine.cell);
-                const Vec2d delta = c - a;
-                const double centre = delta.dot(d) / length2;
-                const double perpendicular2 = std::max(0., delta.squaredNorm() - sqr(delta.dot(d)) / length2);
+                }
+                const double h = double(fine_row[ix]);
+                if (h + safety <= thresh)
+                    continue;
+                const Vec2d delta(origin + (ix + 0.5) * cell - a.x(), cy - a.y());
+                const double dot_d = delta.dot(d);
+                const double centre = dot_d * inv_length2;
+                const double perpendicular2 = std::max(0., delta.squaredNorm() - sqr(dot_d) * inv_length2);
+                if (perpendicular2 > reach * reach)
+                    continue;
                 for (size_t i = 0; i < model.nozzle.size(); ++i) {
                     const auto &ring = model.nozzle[i];
                     const double radius = ring.radius + half_diagonal;
                     if (perpendicular2 > radius * radius)
                         continue;
-                    const double span = std::sqrt((radius * radius - perpendicular2) / length2);
+                    const double span = std::sqrt((radius * radius - perpendicular2) * inv_length2);
                     const double lo = std::max(0., centre - span), hi = std::min(1., centre + span);
                     if (lo <= hi)
                         require(h, i == 0 ? 0. : ring.bottom, height(lo, hi));
                 }
             }
-    }
+        }
+    });
     for (const auto &box : model.boxes) {
-        if (m_max_z - box.bottom + model.safety_mm <= std::min(from.z(), to.z()) + lift)
+        if (m_max_z - box.bottom + safety <= min_z + lift)
             continue;
         const bool large = box.x_max - box.x_min > 20.;
         const Grid &grid = large ? m_coarse : m_mid;
-        for (const auto &[pa, pb] : pieces({a, b}, large ? 4. : 1.)) {
+        const int gn = grid.n;
+        const double gcell = grid.cell;
+        const float *gdata = grid.h.data();
+        const double inv_dx = std::abs(d.x()) >= EPSILON ? 1. / d.x() : 0.;
+        const double inv_dy = std::abs(d.y()) >= EPSILON ? 1. / d.y() : 0.;
+        for_segment_pieces(a, b, large ? 4. : 1., [&](const Vec2d &pa, const Vec2d &pb) {
             int ix0, iy0, ix1, iy1;
             grid.index(std::min(pa.x(), pb.x()) + box.x_min, std::min(pa.y(), pb.y()) + box.y_min, ix0, iy0);
             grid.index(std::max(pa.x(), pb.x()) + box.x_max, std::max(pa.y(), pb.y()) + box.y_max, ix1, iy1);
-            for (int iy = std::max(iy0, 0); iy <= std::min(iy1, grid.n - 1); ++iy)
-                for (int ix = std::max(ix0, 0); ix <= std::min(ix1, grid.n - 1); ++ix) {
-                    double lo = 0., hi = 1.;
-                    const Vec2d cell_min(origin + ix * grid.cell, origin + iy * grid.cell);
-                    const Vec2d lower = cell_min - Vec2d(box.x_max, box.y_max);
-                    const Vec2d upper = cell_min + Vec2d::Constant(grid.cell) - Vec2d(box.x_min, box.y_min);
-                    for (int axis = 0; axis < 2; ++axis) {
-                        if (std::abs(d[axis]) < EPSILON) {
-                            if (a[axis] < lower[axis] || a[axis] > upper[axis]) hi = -1.;
-                        } else {
-                            const double t0 = (lower[axis] - a[axis]) / d[axis], t1 = (upper[axis] - a[axis]) / d[axis];
-                            lo = std::max(lo, std::min(t0, t1));
-                            hi = std::min(hi, std::max(t0, t1));
-                        }
+            ix0 = std::max(ix0, 0); iy0 = std::max(iy0, 0);
+            ix1 = std::min(ix1, gn - 1); iy1 = std::min(iy1, gn - 1);
+            for (int iy = iy0; iy <= iy1; ++iy) {
+                const float *grow = gdata + size_t(iy) * size_t(gn);
+                const double cell_y = origin + iy * gcell;
+                const double lower_y = cell_y - box.y_max, upper_y = cell_y + gcell - box.y_min;
+                double lo_y = 0., hi_y = 1.;
+                if (inv_dy == 0.) {
+                    if (a.y() < lower_y || a.y() > upper_y) continue;
+                } else {
+                    const double t0 = (lower_y - a.y()) * inv_dy, t1 = (upper_y - a.y()) * inv_dy;
+                    lo_y = std::max(0., std::min(t0, t1));
+                    hi_y = std::min(1., std::max(t0, t1));
+                    if (lo_y > hi_y) continue;
+                }
+                for (int ix = ix0; ix <= ix1; ++ix) {
+                    const double h = double(grow[ix]);
+                    if (h - box.bottom + safety <= min_z + lift)
+                        continue;
+                    double lo = lo_y, hi = hi_y;
+                    const double cell_x = origin + ix * gcell;
+                    const double lower_x = cell_x - box.x_max, upper_x = cell_x + gcell - box.x_min;
+                    if (inv_dx == 0.) {
+                        if (a.x() < lower_x || a.x() > upper_x) continue;
+                    } else {
+                        const double t0 = (lower_x - a.x()) * inv_dx, t1 = (upper_x - a.x()) * inv_dx;
+                        lo = std::max(lo, std::min(t0, t1));
+                        hi = std::min(hi, std::max(t0, t1));
                     }
                     if (lo <= hi)
-                        require(grid.at(ix, iy), box.bottom, height(lo, hi));
+                        require(h, box.bottom, height(lo, hi));
                 }
-        }
+            }
+        });
     }
     return lift;
 }

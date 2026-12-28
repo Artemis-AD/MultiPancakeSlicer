@@ -14,6 +14,10 @@ let current: Pending | null = null;
 const listeners = new Set<() => void>();
 const show = (next: Pending | null) => { current = next; listeners.forEach((l) => l()); };
 
+export const savedStepOptions = (): StepImportOptions => {
+  const saved = preferenceJson<Partial<StepImportOptions>>(KEY, {});
+  return { linear: Number(start(saved.linear, LINEAR)), angle: Number(start(saved.angle, ANGLE)), split: saved.split === true };
+};
 export const stepImportDialog = (title: string) => new Promise<StepImportOptions | null>((resolve) => {
   current?.resolve(null);
   show({ title, resolve });

@@ -3,7 +3,8 @@ import { submissionHeaders } from '../flow/submission';
 import { accessNotice, bootstrapAccessToken, failureCode, mutation, responseError } from './access';
 import { attachFiles, postJob, type SliceInput } from './blobs';
 import { readHealth } from './health';
-import { followJobStream, type JobStreamEvent } from './job-stream';
+import { adoptJobStream, followJobStream, type JobStreamEvent } from './job-stream';
+import { sessionId } from './session';
 import { backoffDelay, OUTAGE_MS, unreachable, whenReachable } from './reconnect';
 import type { Config, JobRequest, JobStatus, ProgressEvent } from './types';
 import { DEMO, NO_ENGINE } from '../demo/config';
@@ -12,8 +13,9 @@ export interface Api {
   mock: boolean;
   submit(req: JobRequest, signal?: AbortSignal, onUpload?: (fraction: number) => void): Promise<string>;
   status(id: string): Promise<JobStatus>;
-  events(id: string, on: { progress(e: ProgressEvent): void; done(s: JobStatus): void; error(msg: string, code: string): void; log?(stream: string, line: string): void; result?(s: JobStatus): void }): () => void;
-  cancel(id: string): Promise<void>;
+  events(id: string, on: { progress(e: ProgressEvent): void; done(s: JobStatus): void; error(msg: string, code: string): void; log?(stream: string, line: string): void; result?(s: JobStatus): void; frame?(data: string): void }): () => void;
+  cancel(id: string, quiet?: boolean): Promise<void>;
+  claim(id: string): Promise<boolean>;
   downloadUrl(id: string, format?: 'gcode' | 'gcode.3mf'): string;
   movesUrl(id: string): string;
 }
@@ -47,14 +49,22 @@ const realApi: Api = {
   mock: false,
   async submit(req, signal, onUpload) {
     if (DEMO) throw new Error(NO_ENGINE);
-    const { files, library, project, preview_budget, plan_tops, ...settings } = req;
+    const { files, library, project, preview_budget, plan_tops, stress_preview, strength_orient, uploaded, ...settings } = req;
     if (!library.printer) throw refusal('slice_refused', 'Pick a printer first to get started.');
     if (!library.print) throw refusal('slice_refused', 'Pick a print profile first.');
+    if (uploaded) {
+      const ctl = new AbortController();
+      signal?.addEventListener('abort', () => ctl.abort(), { once: true });
+      const r = await fetch(appUrl('/api/jobs'), { method: 'POST', signal: ctl.signal, body: JSON.stringify({ ...settings, library: { ...library, project }, files: uploaded }),
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', 'X-Orca-Session': sessionId } });
+      if (!r.ok) throw await responseError(r);
+      return adoptJobStream(r, ctl);
+    }
     const fd: SliceInput = { ...settings, library: { ...library, project }, budget: preview_budget };
-    await attachFiles(fd, files, signal, onUpload);
-    const overlay = req.preview_budget !== undefined || !!req.plan_tops;
-    const url = req.plan_tops ? appUrl('/api/top-surfaces/plan') : req.preview_budget !== undefined ? appUrl('/api/patch-preview') : appUrl('/api/jobs');
-    const j = await json<{ id: string }>(await postJob(fd, url, { headers: submissionHeaders(req), retry: !overlay, signal, quiet: overlay }));
+    await attachFiles(fd, files, signal, onUpload, req.priority === 'speculative');
+    const quiet = req.preview_budget !== undefined || !!req.plan_tops || !!stress_preview || !!strength_orient || req.priority === 'speculative';
+    const url = strength_orient ? appUrl('/api/stress/orient') : stress_preview ? appUrl('/api/stress/preview') : req.plan_tops ? appUrl('/api/top-surfaces/plan') : req.preview_budget !== undefined ? appUrl('/api/patch-preview') : appUrl('/api/jobs');
+    const j = await json<{ id: string }>(await postJob(fd, url, { headers: submissionHeaders(req), retry: !quiet, signal, quiet }));
     return j.id;
   },
   status(id) {
@@ -97,6 +107,10 @@ const realApi: Api = {
     };
     const receive = (e: JobStreamEvent) => {
       if (finished) return;
+      if (e.type === 'frame') {
+        try { on.frame?.(String(JSON.parse(e.data).data)); } catch {}
+        return;
+      }
       last = e.seq;
       switch (e.type) {
         case 'message': case 'progress': case 'state': {
@@ -141,8 +155,12 @@ const realApi: Api = {
       close();
     };
   },
-  async cancel(id) {
-    await (await mutation(appUrl(`/api/jobs/${id}`), { method: 'DELETE' })).text();
+  async cancel(id, quiet = false) {
+    await (await mutation(appUrl(`/api/jobs/${id}`), { method: 'DELETE' }, false, undefined, undefined, quiet)).text();
+  },
+  async claim(id) {
+    try { await mutation(appUrl(`/api/jobs/${id}/claim`), { method: 'POST' }, false, undefined, undefined, true); return true; }
+    catch (e) { return unreachable(e); }
   },
   downloadUrl: (id, format) => appUrl(`/api/jobs/${id}/download${format ? `?format=${encodeURIComponent(format)}` : ''}`),
   movesUrl: (id) => appUrl(`/api/jobs/${id}/moves`),

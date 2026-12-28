@@ -66,17 +66,7 @@ double sample_clamped(const HeightField &f, const Vec2d &xy)
     return (1. - ty) * ((1. - tx) * f.at(ix, iy) + tx * f.at(jx, iy)) + ty * ((1. - tx) * f.at(ix, jy) + tx * f.at(jx, jy));
 }
 
-struct SourceParams
-{
-    double h, first, nozzle;
-    double z0;
-    double cap;
-    double min_ratio;
-    double max_ratio;
-    int    morph_layers;
-    double ka() const { return 1. / min_ratio - 1.; }
-    double kb() const { return 1. - 1. / max_ratio; }
-};
+}
 
 SourceParams source_params(const PrintObject &object)
 {
@@ -92,6 +82,8 @@ SourceParams source_params(const PrintObject &object)
     P.morph_layers = object.config().nonplanar_morph_layers.value;
     return P;
 }
+
+namespace {
 
 HeightField top_of(const indexed_triangle_set &mesh, double margin)
 {
@@ -665,6 +657,8 @@ void extend_surface(HeightField &surface, std::vector<int> &targets, const std::
     });
 }
 
+}
+
 HeadEnvelope morph_body(const HeadEnvelope &head, double inflation, bool mirror)
 {
     HeadEnvelope out = head;
@@ -681,6 +675,25 @@ HeadEnvelope morph_body(const HeadEnvelope &head, double inflation, bool mirror)
     out.lateral_margin += inflation;
     return out;
 }
+
+double banded_slope_cap(const HeadEnvelope &head, double inflation, double cap)
+{
+    for (const HeadBox &box : head.boxes) {
+        if (box.infinite_x || box.infinite_y) continue;
+        const double grow = box.nozzle ? 0. : head.lateral_margin;
+        const double radius = std::hypot(std::max(std::abs(box.min.x()), std::abs(box.max.x())) + grow,
+                                         std::max(std::abs(box.min.y()), std::abs(box.max.y())) + grow);
+        double floor = box.min.z();
+        if (box.nozzle && radius <= head.tip_allowance.radius) {
+            floor = std::max(floor, head.tip_allowance.height);
+            if (floor >= box.max.z()) continue;
+        }
+        cap = std::min(cap, std::max(0., floor + head.contact_tolerance - (box.nozzle ? 0. : head.margin)) / (radius + inflation));
+    }
+    return cap;
+}
+
+namespace {
 
 std::vector<MorphPatch> morph_patches(const indexed_triangle_set &mesh, const HeightField &grid,
                                      const SourceParams &P, double cap, const HeadEnvelope &body)
@@ -1154,18 +1167,7 @@ std::unique_ptr<LayerField> build_smooth_morph(const PrintObject &object, std::s
     const double inflation = 0.6 * P.nozzle + 0.25 + 0.3 + 0.5 * pitch;
     double cap = P.cap;
     const bool shared_plate = object.print()->objects().size() > 1 || object.instances().size() > 1;
-    for (const HeadBox &box : head.boxes) {
-        if (box.infinite_x || box.infinite_y) continue;
-        const double grow = box.nozzle ? 0. : head.lateral_margin;
-        const double radius = std::hypot(std::max(std::abs(box.min.x()), std::abs(box.max.x())) + grow,
-                                         std::max(std::abs(box.min.y()), std::abs(box.max.y())) + grow);
-        double floor = box.min.z();
-        if (box.nozzle && radius <= head.tip_allowance.radius) {
-            floor = std::max(floor, head.tip_allowance.height);
-            if (floor >= box.max.z()) continue;
-        }
-        cap = std::min(cap, std::max(0., floor + head.contact_tolerance - (box.nozzle ? 0. : head.margin)) / (radius + inflation));
-    }
+    cap = banded_slope_cap(head, inflation, cap);
     const std::optional<SupportLevels> support = shared_plate ? std::nullopt : support_levels(object, mesh, grid, P);
     if (!shared_plate && (!object.has_support() || support)) {
         auto field = morph_field(object, mesh, grid, P, head, inflation, P.cap, false, support ? &*support : nullptr, limit);
