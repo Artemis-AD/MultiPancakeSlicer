@@ -128,6 +128,7 @@ struct PatchDiagnostics
 };
 
 struct ObjectMesh;
+class StressLayerField;
 
 struct ConformalResult
 {
@@ -149,6 +150,7 @@ struct ConformalResult
     bool                          ordered_plan = false;
     std::string                   layer_source, layer_source_refused;
     bool                          morph_strips = false;
+    std::shared_ptr<const StressLayerField> stress;
     std::shared_ptr<ObjectMesh>   mesh;
 };
 

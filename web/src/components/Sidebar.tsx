@@ -42,17 +42,16 @@ import { ProjectNoticeRow } from './ProjectNotice';
 import { RecordProblem } from '../profiles/RecordProblem';
 import { messageDialog } from './Ask';
 const SettingsTab = preloadable(() => import('./SettingsTab').then(m => ({default: m.SettingsTab})));
+void SettingsTab.preload().catch(() => {});
 
 function RailSection({title, summary, meta, actions, className = '', children}: {title: string; summary?: ReactNode; meta?: ReactNode; actions?: ReactNode; className?: string; children: ReactNode}) {
   const folded = (usePreference('orca.rail_folded') ? preferenceText('orca.rail_folded')! : '').split(',').includes(title);
-  const [opening, setOpening] = useState(false);
   const fold = () => {
     const rest = (preferenceText('orca.rail_folded') ?? '').split(',').filter(t => t && t !== title);
     savePreferences({'orca.rail_folded': (folded ? rest : [...rest, title]).join(',')});
     void flushSavedPreferences().catch(() => {});
-    if (folded) { setOpening(true); setTimeout(() => setOpening(false), 150); }
   };
-  return <section className={`rail-section ${className}${folded ? ' folded' : ''}${opening ? ' opening' : ''}`} aria-label={title}>
+  return <section className={`rail-section ${className}${folded ? ' folded' : ''}`} aria-label={title}>
     <header className="rail-head">
       <h2 className="rail-title"><button type="button" className="rail-fold" aria-expanded={!folded} onClick={fold}>
         <Caret dir={folded ? 'right' : 'down'}/><span className="rail-title-text">{title}</span>{folded && summary && <span className="rail-summary">{summary}</span>}
@@ -97,12 +96,18 @@ function ProjectSlotsChoice() {
   return notice ? <ProjectNoticeRow notice={notice} actions={noticeActions}/> : null;
 }
 
+function crealitySlotCapacity(s: State) {
+  const status = s.printerConnections.status[s.printer];
+  return s.printerConnections.live && status?.online ? status.cfs_slots ?? 0 : 0;
+}
+
 function SlotRows() {
   const printer = useStore(printerRecord), slots = (printer?.slots ?? []).map((slot) => slot.filament);
+  const cfsSlots = useStore(crealitySlotCapacity);
   const unit = useStore(s => {
     const status = s.printerConnections.status[s.printer];
-    if (!s.printerConnections.live || status?.online !== true) return null;
-    return status.cfs_connected ? 'cfs' : status.qidi_box_connected ? 'qidi' : null;
+    if (!s.printerConnections.live || !status?.online) return null;
+    return cfsSlots > 0 ? 'cfs' : status.qidi_box_connected ? 'qidi' : null;
   });
   const unitName = unit === 'qidi' ? 'QIDI Box' : 'CFS';
   const [syncing, setSyncing] = useState(false);
@@ -136,7 +141,7 @@ function SlotRows() {
   }, [unknown, printer?.id, slots.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const groups = tileGroups(printer, physical, total), order = groups.flatMap((g) => g.slots), lanes = groups.some((g) => g.label);
   const name = slotName(printer, physical, at), feed = feedOf(printer?.model);
-  const machine = useStore(printerPreset), max = capacity(machine), addable = !feed && max > 1 && slots.length < max;
+  const machine = useStore(printerPreset), max = capacity(machine, cfsSlots), addable = !feed && max > 1 && slots.length < max;
   const removable = !!mix || (!feed && slots.length > 1);
   const loadedColour = (i: number) => { const r = reportOf(i); return r?.tray.type && /^#[\da-f]{6}/i.test(r.tray.colour) ? r.tray.colour.slice(0, 7).toUpperCase() : undefined; };
   const noteOf = (i: number) => {
@@ -206,7 +211,8 @@ function SlotRows() {
 function SlotMenu() {
   const machine = useStore(printerPreset), record = useStore(printerRecord), slots = record?.slots.length ?? 0, feed = feedOf(record?.model);
   const connected = useStore(s => s.printerConnections.connections.some(c => c.printer === s.printer && c.kind === 'bambu-lan'));
-  const max = capacity(machine), units = feed && record ? unitsOf(feed, record) : [];
+  const cfsSlots = useStore(crealitySlotCapacity);
+  const max = capacity(machine, cfsSlots), units = feed && record ? unitsOf(feed, record) : [];
   const attach = (next: { nozzle: number }[]) => record && feed && void import('../printers/device-slots').then(({ setUnits }) => setUnits(record.id, next, feed.unit)).catch((e: Error) => toast('sidebar_failed', { detail: e.message }));
   const items: MenuEntry[] = !feed ? [
     ...(max > 1 && slots < max ? [{label: 'Add slot', action: addFilament}] : []),

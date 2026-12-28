@@ -104,19 +104,6 @@ export const createJob = () => createMachine<JobLifecycle, JobEvent, JobContext>
   id: 'job', initial: 'idle', context: { job: null, seq: -1, pct: 0, stage: '', error: null, status: null }, states: jobStates,
 });
 export const job = createJob();
-type JobIdentity = { job: TrackedJob; seq: number; pct: number; stage: string };
-export type JobSnapshot = { value: 'idle' } | (JobIdentity & (
-  { value: 'failed' | 'interrupted'; error: string }
-  | { value: Exclude<JobLifecycle, 'idle' | 'failed' | 'interrupted'>; error: string | null }));
-export function jobSnapshot(machine = job): JobSnapshot {
-  const { value, context: c } = machine.get();
-  if (value === 'idle') return { value };
-  if (!c.job) throw new Error('Oops! Slice job state got out of sync.');
-  const identity = { job: c.job, seq: c.seq, pct: c.pct, stage: c.stage };
-  return value === 'failed' || value === 'interrupted'
-    ? { ...identity, value, error: c.error ?? `Job ${value}. Click Retry to try again.` }
-    : { ...identity, value, error: c.error };
-}
 
 export function readJobEvents(id: string, seq: number, signal: AbortSignal,
   receive: (data: Record<string, unknown>, seq: number) => void): Promise<void> {

@@ -42,12 +42,16 @@ class IslandLocator
 {
 public:
     IslandLocator(const ExPolygons &islands, coord_t margin);
+    void keep(const ExPolygons &islands, bool all);
     bool holds(size_t island, const Point &point, bool strict = false, IslandRows *rows = nullptr) const;
     std::pair<int, double> find(const Point &point, bool strict = false) const;
     const std::vector<BoundingBox> &boxes() const { return m_boxes; }
 
 private:
+    const ExPolygon &island(size_t i) const { return m_islands != nullptr ? (*m_islands)[i] : m_kept[i]; }
+
     const ExPolygons        *m_islands;
+    ExPolygons               m_kept;
     std::vector<BoundingBox> m_boxes;
     std::vector<bool>        m_alone;
 };

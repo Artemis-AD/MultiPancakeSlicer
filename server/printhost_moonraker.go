@@ -15,7 +15,7 @@ import (
 type moonrakerDriver struct{ baseDriver }
 
 func (moonrakerDriver) capabilities() printerCapabilities {
-	return printerCapabilities{label: "Klipper (Moonraker)", hostType: "moonraker", output: "gcode", skipObjects: true, qidiBox: true}
+	return printerCapabilities{label: "Klipper (Moonraker)", hostType: "moonraker", output: "gcode", skipObjects: true, macros: true, qidiBox: true}
 }
 
 func (moonrakerDriver) probe(ctx context.Context, p *PrinterConfig, u *url.URL) *url.URL {
@@ -67,11 +67,11 @@ func (moonrakerDriver) send(ctx context.Context, u *upload) (string, error) {
 		}
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		if err := decodeLoose(raw, &reply); err != nil || !reply.Started {
-			u.outcome = "unconfirmed"
+			message := u.unconfirmed()
 			if reply.Queued {
-				return u.placed() + " and queued the print.", nil
+				message = u.placed() + " and queued the print."
 			}
-			return u.placed() + ", though " + u.printer.Name + " hasn't said it started printing yet—check its screen before sending again.", nil
+			return message, nil
 		}
 	}
 	return u.done(), nil
@@ -86,6 +86,10 @@ func (moonrakerDriver) control(ctx context.Context, _ *Server, p *PrinterConfig,
 	if err != nil {
 		return nil, err
 	}
+	if action == "restart_firmware" {
+		_, err = h.call(ctx, "POST", base.JoinPath("/printer/firmware_restart").String(), []byte("{}"), nil)
+		return nil, err
+	}
 	verb := map[string]string{"stop": "cancel", "pause": "pause", "resume": "resume"}[action]
 	_, err = h.call(ctx, "POST", base.JoinPath("/printer/print", verb).String(), []byte("{}"), nil)
 	return nil, err
@@ -94,7 +98,12 @@ func (moonrakerDriver) control(ctx context.Context, _ *Server, p *PrinterConfig,
 func (moonrakerDriver) controlDevice(ctx context.Context, _ *Server, p *PrinterConfig, secret string, in bambuControlRequest, st PrinterStatus) (*commandResult, error) {
 	var script string
 	var err error
-	if in.Control == "chamber" || in.Control == "fan" {
+	if in.tuning() {
+		var c BambuControl
+		if c, err = st.tune(in); err == nil {
+			script = c.script(*in.Value)
+		}
+	} else if in.Control == "chamber" || in.Control == "fan" {
 		script, err = moonrakerControlScript(st, in)
 	} else {
 		script, err = heaterGcode(in)
@@ -159,6 +168,8 @@ func (moonrakerDriver) cameras(ctx context.Context, p *PrinterConfig) (cameraLis
 	if _, err = h.call(ctx, "GET", base.JoinPath("server/webcams/list").String(), nil, &response); err != nil {
 		return nil, err
 	}
+	web := *base
+	web.Host = strings.TrimSuffix(base.Host, ":7125")
 	list := cameraList{}
 	for _, cam := range response.Result.Webcams {
 		if cam.Enabled {
@@ -166,7 +177,7 @@ func (moonrakerDriver) cameras(ctx context.Context, p *PrinterConfig) (cameraLis
 			if strings.Contains(strings.ToLower(cam.Service), "webrtc") || strings.Contains(stream, "webrtc") {
 				stream = cam.Snapshot
 			}
-			list.addHTTP(ctx, p, base, cam.Name, stream)
+			list.addHTTP(ctx, p, &web, cam.Name, stream)
 		}
 	}
 	return list, nil

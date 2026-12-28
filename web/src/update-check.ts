@@ -56,7 +56,7 @@ async function latest(): Promise<Release | null> {
 }
 
 let timer = 0, generation = 0;
-async function check() {
+export async function checkForUpdates() {
   const mine = ++generation;
   const demo = read(DEMO);
   if (demo === '1') {
@@ -69,8 +69,8 @@ async function check() {
 }
 
 export function startUpdateChecks() {
-  void check();
-  if (!timer) timer = window.setInterval(() => void check(), EVERY_MS);
+  void checkForUpdates();
+  if (!timer) timer = window.setInterval(() => void checkForUpdates(), EVERY_MS);
 }
 
 export const openUpdate = (u: Update) => void window.open(u.url, '_blank', 'noopener');

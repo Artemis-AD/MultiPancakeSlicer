@@ -164,7 +164,7 @@ func readQidiBox(ctx context.Context, p *PrinterConfig) ([]spoolSlot, error) {
 func (s *Server) qidiFilaments(w http.ResponseWriter, r *http.Request) {
 	p := s.sends.printer(r.PathValue("printer"))
 	if p == nil || !p.capabilities().qidiBox {
-		fail(w, 404, "printer_doesnt_have_network")
+		s.noPrinter(w, r.PathValue("printer"), "printer_doesnt_have_network")
 		return
 	}
 	if ok, retry := s.sends.allowBurst("qidi-box "+s.clientIP(r), 10, sendRate); !ok {

@@ -21,7 +21,7 @@ type printerDriver interface {
 	controlDevice(ctx context.Context, s *Server, p *PrinterConfig, secret string, in bambuControlRequest, st PrinterStatus) (*commandResult, error)
 	skip(ctx context.Context, s *Server, p *PrinterConfig, secret string, ids []string) (*commandResult, error)
 	cameras(ctx context.Context, p *PrinterConfig) (cameraList, error)
-	stream(ctx context.Context, p *PrinterConfig, camera cameraSource, emit func([]byte, bool)) error
+	stream(ctx context.Context, p *PrinterConfig, camera cameraSource, tap cameraTap) error
 }
 
 type printerCapabilities struct {
@@ -43,6 +43,7 @@ type printerCapabilities struct {
 	cfs         bool
 	qidiBox     bool
 	skipObjects bool
+	macros      bool
 	limited     func(*PrinterConfig) bool
 }
 
@@ -133,8 +134,8 @@ func (baseDriver) cameras(context.Context, *PrinterConfig) (cameraList, error) {
 	return cameraList{}, nil
 }
 
-func (baseDriver) stream(ctx context.Context, p *PrinterConfig, camera cameraSource, emit func([]byte, bool)) error {
-	err := httpCamera(ctx, p, camera.upstream, emit)
+func (baseDriver) stream(ctx context.Context, p *PrinterConfig, camera cameraSource, tap cameraTap) error {
+	err := httpCamera(ctx, p, camera.upstream, tap)
 	var uerr *url.Error
 	if errors.As(err, &uerr) {
 		u, perr := url.Parse(uerr.URL)

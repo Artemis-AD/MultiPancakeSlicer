@@ -35,8 +35,8 @@ using LineWithIDs = std::vector<LineWithID>;
 struct ExtrusionLayer
 {
     ExtrusionPaths paths;
-    std::vector<const ExtrusionPath *> views;
-    const Layer *  layer;
+    std::vector<const ExtrusionEntityCollection *> sources;
+    const Layer *  layer { nullptr };
     float          bottom_z;
     float          height;
 };
@@ -95,19 +95,37 @@ public:
     friend bool operator==(const LinesBucket &left, const LinesBucket &right) { return left._curBottomZ == right._curBottomZ; }
 };
 
+template<class Fn> void for_each_extruded_path(const ExtrusionEntityCollection &collection, Fn &fn)
+{
+    const auto visit = [&fn](const ExtrusionPaths &paths) {
+        for (const ExtrusionPath &path : paths)
+            if (!path.is_force_no_extrusion()) fn(path);
+    };
+    for (const ExtrusionEntity *child : collection.entities) {
+        if (const auto *nested = dynamic_cast<const ExtrusionEntityCollection *>(child))
+            for_each_extruded_path(*nested, fn);
+        else if (const auto *path = dynamic_cast<const ExtrusionPath *>(child)) {
+            if (!path->is_force_no_extrusion()) fn(*path);
+        } else if (const auto *multipath = dynamic_cast<const ExtrusionMultiPath *>(child))
+            visit(multipath->paths);
+        else if (const auto *loop = dynamic_cast<const ExtrusionLoop *>(child)) {
+            visit(loop->paths);
+            visit(loop->pile);
+        }
+    }
+}
+
 struct LinesBucketSlice
 {
     const LinesBucket *bucket;
     int                begin, end;
 
-    template<class Fn> void for_each_path(Fn &&fn) const
+    template<class Fn> static void for_each_path(const ExtrusionLayer &pile, Fn &&fn)
     {
-        for (int i = begin; i < end; ++i) {
-            for (const ExtrusionPath &path : bucket->_piles[i].paths)
-                if (!path.is_force_no_extrusion()) fn(path);
-            for (const ExtrusionPath *path : bucket->_piles[i].views)
-                if (!path->is_force_no_extrusion()) fn(*path);
-        }
+        for (const ExtrusionPath &path : pile.paths)
+            if (!path.is_force_no_extrusion()) fn(path);
+        for (const ExtrusionEntityCollection *source : pile.sources)
+            for_each_extruded_path(*source, fn);
     }
 };
 
@@ -128,8 +146,6 @@ public:
     float       getCurrBottomZ();
     std::vector<LinesBucketSlice> getCurSlices() const;
 };
-
-void getExtrusionPathsFromEntity(const ExtrusionEntityCollection *entity, std::vector<const ExtrusionPath *> &paths);
 
 ExtrusionLayers getExtrusionPathsFromLayer(const LayerRegionPtrs layerRegionPtrs);
 

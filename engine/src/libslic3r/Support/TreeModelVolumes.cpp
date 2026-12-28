@@ -3,6 +3,7 @@
 // CuraEngine is released under the terms of the AGPLv3 or higher.
 
 #include "TreeModelVolumes.hpp"
+#include "SVG.hpp"
 #include "libslic3r/Polygon.hpp"
 #include "libslic3r/ExPolygon.hpp"
 #include "TreeSupportCommon.hpp"
@@ -16,7 +17,7 @@
 #include "../Utils.hpp"
 #include "../format.hpp"
 #include "libslic3r/libslic3r.h"
-#include "../PrintConfig.hpp"
+#include "../DynamicPrintConfig.hpp"
 
 #include <cstddef>
 #include <algorithm>

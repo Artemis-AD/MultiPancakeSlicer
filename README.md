@@ -4,7 +4,7 @@ PancakeSlicer is a Self-hostable and Non-planar 3D Printer Slicer with a native 
 
 Run it in a single Docker container (`linux/amd64` and `linux/arm64`, no VNC streaming) or as a desktop app on Windows, macOS, and Linux, with direct send to Bambu Lab (LAN), Klipper (Moonraker), OctoPrint, PrusaLink, Duet, Flashforge, Elegoo Link (Centauri), and Repetier Server. Licensed under AGPL-3.0.
 
-The latest development releaes is [0.6.2](https://github.com/ZimengXiong/PancakeSlicer/releases#release-v0.6.2-dev) which brings significant changes and [performance improvements](https://github.com/ZimengXiong/slicerBench/), you might be interested in that :)
+The latest development releaes is [0.6.2](https://github.com/ZimengXiong/PancakeSlicer/releases#release-v0.6.2-dev) which brings significant changes and [performance improvements](https://github.com/ZimengXiong/slicerBench/), you might be interested in that :). If you are submitting PRs or issues (feature requests or bugfixes), please check against that development branch first.
 
 > [!NOTE]
 > Heard us at FormNext? Check out the WIP [5-axis support branch](https://github.com/ZimengXiong/PancakeSlicer/tree/dev), view the gcode simulation [here](https://goethelab.pancake.cooking/?demo=floating_pour&size=large) and the PancakeSlicer Advanced demo [here](http://demo5x.pancake.cooking/) (if it's down, try checking back later, still spinning things up)

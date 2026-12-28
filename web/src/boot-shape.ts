@@ -1,4 +1,5 @@
-import { urlProject } from './flow/routes';
+import { urlProject, urlRoute, writeRoute } from './flow/routes';
+import type { ConnectionSnapshot } from './printers/connections';
 
 export interface BootNote { tray: string; name: string; type: string }
 export interface BootSlot { group?: boolean; report?: boolean; note?: BootNote }
@@ -9,7 +10,10 @@ export interface BootShape { network: boolean; project?: string; recovered?: 'in
   picker?: { vendor: string; model: string; variant: string; nozzle?: number; nozzles?: number[] };
   projects?: number;
   library?: string;
-  folders?: string[]; notice?: BootNotice }
+  landing?: string;
+  resume?: string; tab?: string;
+  theme?: string; canvas?: string; sidebar?: string; previewSidebar?: string;
+  folders?: string[]; notice?: BootNotice; connections?: ConnectionSnapshot }
 
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
 const offerValid = (o: SlotOfferWire | undefined) => !!o && !!o.strip && strings(o.strip.filaments) && Array.isArray(o.strip.colours) && typeof o.strip.mixes === 'object'
@@ -18,14 +22,21 @@ const valid = (v: unknown): v is BootShape => {
   const b = v as BootShape;
   return !!b && typeof b.network === 'boolean' && (b.project === undefined || typeof b.project === 'string') && (b.recovered === undefined || b.recovered === 'interrupted' || b.recovered === 'conflict') && typeof b.printer === 'string' && typeof b.connected === 'boolean' && Array.isArray(b.slots) && b.slots.length <= 64
     && b.slots.every((s) => !!s && typeof s === 'object' && (s.note === undefined || (!!s.note && ['tray', 'name', 'type'].every((k) => typeof s.note![k as keyof BootNote] === 'string')))) && (b.railWidth === undefined || (typeof b.railWidth === 'number' && Number.isFinite(b.railWidth)))
-    && (b.projects === undefined || (Number.isInteger(b.projects) && b.projects >= 0)) && (b.folders === undefined || strings(b.folders)) && (b.library === undefined || typeof b.library === 'string')
+    && (b.projects === undefined || (Number.isInteger(b.projects) && b.projects >= 0)) && (b.folders === undefined || strings(b.folders))
+    && (['library', 'landing', 'resume', 'tab', 'theme', 'canvas', 'sidebar', 'previewSidebar'] as const).every((k) => b[k] === undefined || typeof b[k] === 'string')
     && (b.picker === undefined || (!!b.picker && ['vendor', 'model', 'variant'].every((k) => typeof b.picker![k as 'vendor'] === 'string') && (b.picker.nozzle === undefined || typeof b.picker.nozzle === 'number') && (b.picker.nozzles === undefined || (Array.isArray(b.picker.nozzles) && b.picker.nozzles.length <= 16 && b.picker.nozzles.every((n) => typeof n === 'number')))))
+    && (b.connections === undefined || (!!b.connections && [b.connections.connections, b.connections.status, b.connections.transfers].every(Array.isArray)))
     && (b.notice === undefined || (!!b.notice && typeof b.notice.project === 'string' && offerValid(b.notice.offer)));
 };
 const shape: BootShape | null = (() => {
   try { const v: unknown = JSON.parse(document.getElementById('pancake-boot')?.textContent ?? 'null'); return valid(v) ? v : null; } catch { return null; }
 })();
 
+const unsavedPlate = () => !!(history.state as { unsavedProject?: unknown } | null)?.unsavedProject;
+if (shape?.resume && (!shape.landing || shape.landing === 'prepare') && urlRoute().kind === 'blank' && !location.search && !unsavedPlate() && !window.orcaDesktop) writeRoute(`/p/${encodeURIComponent(shape.resume)}`, true);
+
+export const bootProject = (): string | null => shape?.project && shape.project === urlProject() ? shape.project : null;
+export const bootTab = (): string | undefined => shape?.project && shape.project === urlProject() ? shape.tab : undefined;
 export const bootPagePrinter = (): string | null => shape?.project && shape.project === urlProject() ? shape.printer : null;
 export const bootShape = (printer?: string): BootShape | null => shape && (!printer || shape.printer === printer || !!bootPagePrinter()) ? shape : null;
 
@@ -33,7 +44,8 @@ export const statusLineShown = (enabled: boolean | null): boolean => enabled ?? 
 
 export const bootNotice = (project: string | null | undefined): BootNotice | null => project && shape?.notice?.project === project ? shape.notice : null;
 
-export const bootRecovered = (): BootShape['recovered'] => shape?.project && shape.project === urlProject() ? shape.recovered : undefined;
+export const bootConflict = (): boolean => !!shape?.project && shape.project === urlProject() && shape.recovered === 'conflict';
 
+export const bootConnections = (): ConnectionSnapshot | undefined => shape?.connections;
 export const bootProjects = (): number | undefined => shape?.projects;
 export const bootFolders = (): string[] => shape?.folders ?? [];

@@ -27,6 +27,9 @@ func (h *hostSession) upload(u *upload, build func(io.Reader) (*http.Request, er
 			return nil, err
 		}
 		if resp, err = h.do(req); err != nil {
+			if u.start && u.progress.Load() >= u.size && context.Cause(req.Context()) == nil {
+				return nil, errUnanswered
+			}
 			return nil, err
 		}
 		if resp.StatusCode != 401 || h.printer.Auth != "digest" || attempt > 0 {
@@ -40,9 +43,9 @@ func (h *hostSession) upload(u *upload, build func(io.Reader) (*http.Request, er
 	}
 	var err error
 	switch {
-	case resp.StatusCode == 401 || resp.StatusCode == 403:
+	case resp.StatusCode == 401 || resp.StatusCode == 403 && h.printer.Kind != "moonraker":
 		err = credentialsRejected(h.printer)
-	case resp.StatusCode == 409:
+	case resp.StatusCode == 409 || resp.StatusCode == 403:
 		err = &connError{"busy", fmt.Sprintf("Oops! The printer turned the file away — it's busy printing or the file is locked%s.", printerMessage(resp))}
 	case resp.StatusCode == 413:
 		err = &connError{"storage", "Oops! The print file is too large for the printer's onboard storage."}
@@ -61,7 +64,7 @@ func credentialsRejected(*PrinterConfig) error {
 }
 
 func hostClient(ctx context.Context, p *PrinterConfig, base *url.URL) (*http.Client, error) {
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	dialer := printerDialer()
 	target, err := p.hosts.resolve(ctx, base)
 	if err != nil {
 		var refused *hostRefusal

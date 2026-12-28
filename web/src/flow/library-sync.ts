@@ -13,7 +13,7 @@ function profileName(key: string): string {
 export type SyncState = 'live' | 'reconnecting';
 export type ProfileMoves = [string, SettingMove[]][];
 export type SyncEvent = { type: 'STREAM_LOST' } | { type: 'STREAM_BACK' } | { type: 'WAKE' }
-  | { type: 'SETUP_CHANGED_ELSEWHERE'; moves: ProfileMoves } | { type: 'RECORD_CHANGED_ELSEWHERE'; moves: ProfileMoves }
+  | { type: 'RECORD_CHANGED_ELSEWHERE'; moves: ProfileMoves }
   | { type: 'IN_USE_REMOVED_ELSEWHERE'; lines: string[] } | { type: 'CONFLICT_ELSEWHERE'; conflicts: ProfileMoves }
   | { type: 'EDITOR_SHOWN'; key: string; visible: () => boolean } | { type: 'EDITOR_HIDDEN'; key: string; visible: () => boolean }
   | { type: 'STREAM_OPENER'; open: () => void };
@@ -28,7 +28,6 @@ function say(c: SyncContext, moves: ProfileMoves) {
   if (told.length) toast('heads_up_updated_another', { value: told.map(([key, m]) => `${profileName(key)}: ${movesText(m)}`).join('; ') });
 }
 const elsewhere: Node['on'] = {
-  SETUP_CHANGED_ELSEWHERE: { action: (c, e) => { say(c, e.moves); } },
   RECORD_CHANGED_ELSEWHERE: { action: (c, e) => { say(c, e.moves); } },
   IN_USE_REMOVED_ELSEWHERE: { action: (_, e) => { if (e.lines.length) toast('in_use_removed_elsewhere', { lines: [...new Set(e.lines)].join('\n') }); } },
   CONFLICT_ELSEWHERE: { action: (_, e) => { remoteProfileWrites(e.conflicts); } },
@@ -43,7 +42,7 @@ export const librarySync = createMachine<SyncState, SyncEvent, SyncContext>({
   id: 'library-sync', initial: 'live', strict: true, context: { shown: {}, attempt: 0, opening: false, open: null },
   states: {
     live: { on: { ...elsewhere, STREAM_LOST: { target: 'reconnecting', action: () => ({ attempt: 0, opening: false }) }, STREAM_BACK: {}, WAKE: {} } },
-    reconnecting: { note: 'the live stream is down; the library shows "Reconnecting…"; the leader reopens it on a backoff',
+    reconnecting: { note: 'the live stream is down and reopens on a backoff',
       after: { ms: (c) => c.opening ? OPEN_TIMEOUT : backoffDelay(Math.max(0, c.attempt - 2)), target: 'reconnecting', action: reopen },
       on: { ...elsewhere, STREAM_BACK: 'live', WAKE: { target: 'reconnecting', guard: (c) => !c.opening, action: reopen },
         STREAM_LOST: [{ target: 'reconnecting', guard: (c) => c.opening, action: () => ({ opening: false }) }, {}] } },

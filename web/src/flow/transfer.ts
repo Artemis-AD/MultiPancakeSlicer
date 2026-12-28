@@ -7,7 +7,8 @@ export type Transfer = { id: string; job: string; printer: string; name: string;
   state: 'uploading' | 'starting' | 'done' | 'failed' | 'cancelled'; sent: number; total: number; message?: string; error?: string;
   outcome?: 'uploaded' | 'printing' | 'unconfirmed' | 'failed';
   reason?: string; recovery?: string; started: string; finished?: string;
-  job_end?: 'finished' | 'failed' | 'cancelled';
+  job_end?: 'finished' | 'failed' | 'cancelled'; layer?: number; project?: string; version?: number;
+  print?: string; running?: boolean;
   job_errors?: { code: string; message?: string }[] };
 export type TransferState = 'idle' | 'connecting' | 'sending' | 'sent' | 'failed';
 type TransferEvent = { type: 'START'; jobId: string; target: string } | { type: 'STATUS'; transfer: Transfer }
@@ -114,10 +115,3 @@ export function restorePrinterSend() {
 
 export const usePrinterSend = () => useMachine(printerSend.machine);
 
-export type SendSnapshot = { value: 'idle' } | { value: Exclude<TransferState, 'idle'>; jobId: string; target: string; transfer: Transfer | null; error: string };
-export function sendSnapshot(machine = printerSend.machine): SendSnapshot {
-  const { value, context: c } = machine.get();
-  if (value === 'idle') return { value };
-  if (!c.jobId || !c.target) throw new Error('Oops! Printer target details got out of sync.');
-  return { value, jobId: c.jobId, target: c.target, transfer: c.transfer, error: c.error };
-}

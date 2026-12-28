@@ -9,7 +9,7 @@ import { catalogList } from '../catalog/read';
 import { addCatalogProducts } from '../profiles/catalog-add';
 import { patchServiceSession, sessionDocument } from '../persist/service-session';
 import { jsonWrite, serviceJson } from '../persist/service';
-import { bootNotice, type SlotOfferWire } from '../boot-shape';
+import { bootNotice, bootProject, type SlotOfferWire } from '../boot-shape';
 import { routing, urlProject } from './routes';
 import { listed } from '../components/ProjectNotice';
 
@@ -100,11 +100,11 @@ async function use(o: SlotOffer) {
 }
 
 let waiting: (() => void) | null = null;
-let servedFor = served?.project ?? null;
+let servedFor = bootProject();
 
 export async function documentOffer(doc: { printer?: string; filamentEdits?: Record<string, Config>; projectSlotValues?: (Config | null)[] | null } & Parameters<typeof documentStrip>[0]): Promise<SlotOffer | Error | null> {
   const strip = documentStrip(doc);
-  if (!strip) return null;
+  if (!strip || servedFor && servedFor === openProject()) return null;
   return serviceJson<SlotOfferWire>(appUrl('/api/slot-offer'), jsonWrite('POST', { printer: doc.printer || getState().printer, strip,
     values: doc.projectSlotValues ?? [], edits: doc.filamentEdits ?? {} })).then(answered).catch((e: unknown) => e instanceof Error ? e : new Error(String(e)));
 }

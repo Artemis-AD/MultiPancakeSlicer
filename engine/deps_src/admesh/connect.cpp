@@ -466,6 +466,7 @@ static void connect_exact_in_shards(stl_file *stl)
 	};
 	tbb::parallel_for(tbb::blocked_range<uint32_t>(0, blocks, 1), [&](const tbb::blocked_range<uint32_t> &range) {
 		std::vector<uint64_t> hashes;
+		hashes.reserve(3 * facets_per_block);
 		for (uint32_t b = range.begin(); b != range.end(); ++ b) {
 			Block &block = split[b];
 			const uint32_t begin = b * facets_per_block, end = std::min(facets, begin + facets_per_block);
@@ -497,24 +498,31 @@ static void connect_exact_in_shards(stl_file *stl)
 			for (const Block &block : split)
 				count += block.starts[s + 1] - block.starts[s];
 			size_t slots = 16;
-			while (slots < count * 2)
+			while (slots < count + count / 2)
 				slots *= 2;
 			constexpr uint32_t empty = uint32_t(-1), taken = 3;
 			table.assign(slots, EdgeRef{ empty, 0, 0 });
-			connected[s] = 0;
+			int matches = 0;
 			for (const Block &block : split)
 				for (uint32_t k = block.starts[s]; k < block.starts[s + 1]; ++ k) {
+#if defined(__GNUC__) || defined(__clang__)
+					if (k + 16 < block.starts[s + 1]) {
+						const EdgeRef &next = block.edges[k + 16];
+						__builtin_prefetch(&table[next.hash & (slots - 1)]);
+						__builtin_prefetch(&stl->facet_start[next.facet]);
+					}
+#endif
 					const EdgeRef &ref = block.edges[k];
-					const HashEdge edge = load(ref.facet, ref.edge, ignored);
 					size_t slot = ref.hash & (slots - 1);
 					for (; table[slot].facet != empty; slot = (slot + 1) & (slots - 1)) {
 						EdgeRef &other_ref = table[slot];
 						if (other_ref.edge == taken || other_ref.hash != ref.hash || other_ref.facet == ref.facet)
 							continue;
+						const HashEdge edge = load(ref.facet, ref.edge, ignored);
 						const HashEdge other = load(other_ref.facet, other_ref.edge, ignored);
 						if (edge == other) {
 							HashTableEdges::link_neighbors(stl, edge, other);
-							connected[s] += 2;
+							matches += 2;
 							other_ref.edge = taken;
 							break;
 						}
@@ -522,6 +530,7 @@ static void connect_exact_in_shards(stl_file *stl)
 					if (table[slot].facet == empty)
 						table[slot] = ref;
 				}
+			connected[s] = matches;
 		}
 	});
 	for (int count : connected)
