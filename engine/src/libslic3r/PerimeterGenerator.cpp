@@ -1638,14 +1638,23 @@ static Flow smaller_outer_wall_flow(const Flow &flow)
     return flow.with_width(SCALING_FACTOR * (flow.scaled_width() - 0.5 * SMALLER_EXT_INSET_OVERLAP_TOLERANCE * flow.scaled_spacing()));
 }
 
-static void append_outer_wall_centers(const ExPolygon &island, const Flow &flow, ExPolygons &centers, ExPolygons &smaller_centers)
+static void append_outer_wall_centers(const ExPolygon &island, const Flow &flow, ExPolygons &centers, ExPolygons &smaller_centers, ThickPolylines *thin_walls = nullptr)
 {
     const coord_t width       = flow.scaled_width();
     const coord_t min_spacing = coord_t(flow.scaled_spacing() * (1 - SMALLER_EXT_INSET_OVERLAP_TOLERANCE));
     if (island.area() < (double)(width + min_spacing) * scale_(narrow_loop_length_threshold) &&
-        offset2_ex(ExPolygons{ island }, -float(width / 2. + min_spacing / 2.), +float(min_spacing / 2.)).empty())
-        append(smaller_centers, offset_ex(island, -float(smaller_outer_wall_flow(flow).scaled_width() / 2.)));
-    else
+        offset2_ex(ExPolygons{ island }, -float(width / 2. + min_spacing / 2.), +float(min_spacing / 2.)).empty()) {
+        const Flow smaller_flow = smaller_outer_wall_flow(flow);
+        ExPolygons offsets = offset_ex(island, -float(smaller_flow.scaled_width() / 2.));
+        const float min_separation = float(smaller_flow.scaled_spacing() * (1 - SMALLER_EXT_INSET_OVERLAP_TOLERANCE));
+        if (thin_walls && !offsets.empty() && offset_ex(offsets, -0.5f * min_separation).empty()) {
+            const size_t before = thin_walls->size();
+            island.medial_axis(scale_(flow.nozzle_diameter() / 3), width + min_spacing, thin_walls);
+            if (thin_walls->size() > before)
+                return;
+        }
+        append(smaller_centers, std::move(offsets));
+    } else
         append(centers, offset_ex(island, -float(width / 2.)));
 }
 
@@ -1766,7 +1775,8 @@ void PerimeterGenerator::process_classic()
                             ex.medial_axis(min_width, ext_perimeter_width + ext_perimeter_spacing2, &thin_walls);
                     } else {
                         for (const ExPolygon& expolygon : last)
-                            append_outer_wall_centers(expolygon, this->ext_perimeter_flow, offsets, offsets_with_smaller_width);
+                            append_outer_wall_centers(expolygon, this->ext_perimeter_flow, offsets, offsets_with_smaller_width,
+                                                      m_spiral_vase ? nullptr : &thin_walls);
                     }
                     if (m_spiral_vase && (offsets.size() > 1 || offsets_with_smaller_width.size() > 1)) {
                         keep_largest_contour_only(offsets);
