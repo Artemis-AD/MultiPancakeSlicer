@@ -2,7 +2,6 @@ import { appUrl } from '../app-url';
 import { mutation, responseError } from '../api/access';
 import { getState, subscribeStore } from '../state/store';
 import { assertNever, createMachine, useMachine } from './fsm';
-import { readRecovery, rememberRecovery } from './recovery';
 export type Transfer = { id: string; job: string; printer: string; name: string; kind: string; start: boolean; filename: string;
   state: 'uploading' | 'starting' | 'done' | 'failed' | 'cancelled'; sent: number; total: number; message?: string; error?: string;
   outcome?: 'uploaded' | 'printing' | 'unconfirmed' | 'failed';
@@ -60,7 +59,7 @@ export function createPrinterSend() {
       if (!t || JSON.stringify(t) === last) return;
       last = JSON.stringify(t);
       machine.send({ type: 'STATUS', transfer: t });
-      if (machine.get().value !== 'sending') { unfollow(); if (machine.get().value === 'sent') rememberRecovery({ send: undefined }); }
+      if (machine.get().value !== 'sending') unfollow();
     };
     unfollow = subscribeStore(observe);
     observe();
@@ -69,7 +68,6 @@ export function createPrinterSend() {
     if (body !== undefined && !machine.can({ type: 'START', jobId, target })) return;
     stop(); const mine = epoch;
     if (body !== undefined || machine.get().value !== 'sending') machine.send({ type: 'START', jobId, target });
-    rememberRecovery({ send: { jobId, target } });
     try {
       const path = appUrl(`/api/jobs/${encodeURIComponent(jobId)}/send`);
       const r = body !== undefined ? await mutation(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -80,7 +78,6 @@ export function createPrinterSend() {
       if (mine !== epoch) return;
       machine.send({ type: 'STATUS', transfer });
       if (machine.get().value === 'sending') follow(jobId, target, transfer.id);
-      else if (machine.get().value === 'sent') rememberRecovery({ send: undefined });
     } catch (e) {
       if (mine === epoch) machine.send({ type: 'FAIL', error: e instanceof Error ? e.message : 'Oops! The connection dropped while sending your print. Reconnect to check if it went through.' });
     }
@@ -93,7 +90,7 @@ export function createPrinterSend() {
         if ((e as { status?: number }).status !== 409 && mine === epoch) machine.send({ type: 'FAIL', error: e instanceof Error ? e.message : String(e) });
       });
     },
-    reset: () => { stop(); rememberRecovery({ send: undefined }); },
+    reset: stop,
     retry: () => {
       const { jobId, target } = machine.get().context;
       if (jobId && target) retryRequest = connect(jobId, target);
@@ -108,10 +105,5 @@ export function createPrinterSend() {
   };
 }
 export const printerSend = createPrinterSend();
-export function restorePrinterSend() {
-  const send = readRecovery().send;
-  if (send) void printerSend.reconnect(send.jobId, send.target);
-}
-
 export const usePrinterSend = () => useMachine(printerSend.machine);
 

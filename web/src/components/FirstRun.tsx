@@ -7,6 +7,7 @@ import { openFileDialog, openProjectDialog } from '../actions';
 import { importFetched } from '../plater/handy';
 import { getState, subscribeStore, toast, useStore } from '../state/store';
 import { project } from '../flow/project';
+import { DEMO } from '../demo/config';
 import { currentRoute } from '../flow/routes';
 import { recordOf } from '../profiles/view';
 import { openSetup } from '../onboarding/setup-flow';
@@ -170,7 +171,7 @@ export default function EmptyPlate() {
   const filament=useStore(hasFilament);
   const firstVisit=preferences.hydrated && library==='ready' && preferences.state!=='failed' && !setup && (!printer || !filament);
   useEffect(()=>{if(firstVisit)afterFirstVisit();},[firstVisit]);
-  useEffect(()=>{if(firstVisit && !setupOffered){setupOffered=true;openSetup();}},[firstVisit]);
+  useEffect(()=>{if((DEMO || window.orcaDesktop) && firstVisit && !setupOffered){setupOffered=true;openSetup();}},[firstVisit]);
   return (
     <div className="empty-plate">
       <div className="fr-card"><DropZone /></div>

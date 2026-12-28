@@ -329,7 +329,6 @@ function adopt(f: () => void) {
   generation = documentGeneration();
   observed = snapshot();
 }
-export const openingStep = (f: () => void) => project.get().value === 'saved' ? adopt(f) : f();
 
 const publish = () => dropPrefetched();
 function editedByAgent({ project: id, revision, meta }: AgentEdit) {
@@ -410,14 +409,7 @@ async function start(ready: Promise<unknown>) {
   recoveryCore = recovery; draftActivity = drafts;
   store = await listed ?? await projectStore(true);
   journal = createDraftJournal<Doc>(session.owner, draftStorage, codec, (id) => draftActivity!.beginProjectDraftMutation(id));
-  void (async () => {
-    const [{ watchBlankSetup, forgetBlankSetup }, { loadServiceSession }] = await Promise.all([import('../persist/blank-setup'), import('../persist/service-session')]);
-    await loadServiceSession();
-    await new Promise<void>((resolve) => { if (getState().profileLibraryLoad.state === 'ready') { resolve(); return; } const stop = subscribeStore(() => { if (getState().profileLibraryLoad.state === 'ready') { stop(); resolve(); } }); });
-    watchBlankSetup(() => project.get().value === 'blank');
-    let wasBlank = project.get().value === 'blank';
-    project.subscribe(({ value }) => { if (wasBlank && value === 'saving') forgetBlankSetup(); wasBlank = value === 'blank'; });
-  })().catch(() => {});
+  void import('../persist/service-session').then(({ loadServiceSession }) => loadServiceSession()).catch(() => {});
   observed = snapshot();
   const observe = () => {
     if (tools.get().value === 'dragging') return;

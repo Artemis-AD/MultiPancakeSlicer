@@ -1,6 +1,7 @@
 import { ownValues } from './profiles/view';
 import { failureCode, responseError, type ApiError } from './api/access';
-import { savePreferences } from './saved-preferences';
+import { preferenceText, savePreferences } from './saved-preferences';
+import { prepareProfileLibraryHydration } from './profiles/library-hydration';
 import { beginBusy, startupBusy, withBusy, type BusyToken } from './state/busy';
 import { beginSlicePreview, bindSlicePreview } from './flow/preview-navigation';
 import { project as projectFlow } from './flow/project';
@@ -49,7 +50,7 @@ import { calibrationRun, rememberCalibration } from './calibration-result';
 
 export async function init() {
   app.send({ type: 'BOOT' });
-  void import('./profiles/catalog-startup').then((m) => m.paintCachedLibrary()).catch(() => {});
+  try { indexedDB.deleteDatabase('pancake.library'); } catch {}
   const api = await connectService();
   setState({ api }); startupBusy.relabel('Loading presets');
   if (!api.mock) {
@@ -310,7 +311,20 @@ export async function openProject(file: File) {
 
 export function clearPlate(preserveProfiles = false) {
   clearPlateJobs();
-  setState(() => ({ objects: [], selected: null, gizmo: 'none', project: null, projectPlates: [], plateIndex: 1, wipeTowerPos: {}, projectName: null, projectMaterials: null, projectSlotValues: null, projectSlots: null, projectProfileContexts: {}, events: [], ...(preserveProfiles ? {} : { projectPresets: null }), job: IDLE_JOB }));
+  setState((s) => {
+    const cleared: Partial<State> = {
+      tab: 'prepare', objects: [], selected: null, gizmo: 'none', project: null, projectPlates: [], plateIndex: 1,
+      projectName: null, projectMaterials: null, projectSlotValues: null, projectSlots: null, projectProfileContexts: {},
+      events: [], job: IDLE_JOB, wipeTowerPos: {}, wipeTower: null, cut: null, slant: null, meshErrors: {}, orientPrompts: {},
+      orientDismissed: [], orientConfirm: null, recommendedStyle: {}, dialog: null, flushDialog: false, calibDialog: null,
+      appDialog: null, contextMenu: null, renaming: null, slideOut: null, settingsFocus: null,
+    };
+    if (preserveProfiles) return cleared;
+    const defaults = { printer: '', process: '', processVariant: null, profileSnapshots: null, projectPresets: null,
+      dirty: { machine: {}, process: {} }, filamentEdits: {} };
+    return { ...cleared, ...defaults, ...prepareProfileLibraryHydration({ ...s, ...cleared, ...defaults }, s.records,
+      { startup: true, remembered: preferenceText('orca.printer') }) };
+  });
 }
 
 let creatingProject:Promise<boolean>|null=null;
@@ -319,7 +333,9 @@ export function newProject(preserveProfiles = false):Promise<boolean> {
   creatingProject=(async()=>{
     const offerUndo=await replacePlate('New Project','Start a new project? Anything currently on the plate will be cleared.');
     if(!offerUndo)return false;
-    leaveDocument();clearPlate(preserveProfiles);newDocument(true);offerUndo();return true;
+    if (!preserveProfiles) await (await import('./profiles/transactions')).refreshLibrary();
+    leaveDocument(); clearPlate(preserveProfiles); newDocument(true); offerUndo();
+    return true;
   })().finally(()=>{creatingProject=null;});
   return creatingProject;
 }

@@ -11,7 +11,7 @@ type SyncEvent = { type: 'PATCH' } | { type: 'HYDRATED' } | { type: 'WRITE'; ret
 interface SyncContext { error: string | null; code: string | null; transient: boolean; retryDelay: number }
 export type KeyMerge = (remote: unknown, local: unknown) => unknown;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-export function createServiceDocument<D extends ServiceDocument>(path: string, method: 'PUT' | 'PATCH', owner: NoticeOwner, beforeWrite: (document: D) => Promise<unknown> = () => Promise.resolve(), merge: Partial<Record<keyof D & string, KeyMerge>> = {}) {
+export function createServiceDocument<D extends ServiceDocument>(path: string, method: 'PUT' | 'PATCH', owner: NoticeOwner, beforeWrite: (document: D) => Promise<unknown> = () => Promise.resolve(), merge: Partial<Record<keyof D & string, KeyMerge>> = {}, read: (document: D) => D = (document) => document) {
   let current: DocumentSnapshot<D> = { state: 'loading', revision: 0, document: {} as D, error: null, code: null };
   let hydrated = false, loading: Promise<DocumentSnapshot<D>> | null = null, running: Promise<void> | null = null;
   let serial = 0, savedSerial = 0;
@@ -56,8 +56,8 @@ export function createServiceDocument<D extends ServiceDocument>(path: string, m
     if (hydrated) return Promise.resolve(current);
     loading ??= serviceJson<{revision:number;document:D}>(path).then((remote) => {
       if (!remote || !Number.isSafeInteger(remote.revision) || remote.revision < 0 || !remote.document || typeof remote.document !== 'object' || Array.isArray(remote.document)) throw new Error('Oops! The saved project file on the server couldn\'t be read.');
-      hydrated = true; base = remote.document;
-      publish({ ...remote, document: { ...remote.document, ...beforeHydration } });
+      hydrated = true; base = read(remote.document);
+      publish({ ...remote, document: { ...base, ...beforeHydration } });
       beforeHydration = {};
       sync.send({ type: 'HYDRATED' });
       return current;
@@ -95,7 +95,7 @@ export function createServiceDocument<D extends ServiceDocument>(path: string, m
           const remote = carried.document && Number.isSafeInteger(carried.revision) ? { revision: carried.revision!, document: carried.document }
             : await serviceJson<{revision:number;document:D}>(path);
           if (!remote || !Number.isSafeInteger(remote.revision) || !remote.document || typeof remote.document !== 'object' || Array.isArray(remote.document)) throw error;
-          const next: Record<string, unknown> = { ...remote.document };
+          const next: Record<string, unknown> = { ...read(remote.document) };
           for (const key of [...unsaved.keys()]) {
             const theirs = remote.document[key], mine = current.document[key];
             if (same(theirs, base[key])) next[key] = mine;
