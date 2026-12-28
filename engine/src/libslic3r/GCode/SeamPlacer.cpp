@@ -169,6 +169,17 @@ Vec3f sample_power_cosine_hemisphere(const Vec2f &samples, float power) {
   return Vec3f(cos(term1) * term3, sin(term1) * term3, term2);
 }
 
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+struct SeamRay {
+  Vec3f direction;
+  int count;
+  int face[8], order[8];
+};
+
+extern "C" unsigned pancake_seam_weights(const float *, const void *, float, float *);
+extern "C" void pancake_seam_rays(const void *, const void *, const void *, const void *, SeamRay *, SeamRay *, const float *);
+#endif
+
 class FirstHitTree {
 public:
   FirstHitTree(const AABBTreeIndirect::Tree<3, float> &source, const indexed_triangle_set &its) : m_source(source), m_its(its) {
@@ -269,6 +280,33 @@ public:
     default: return trace<0, 1, 2, false>(view, dir);
     }
   }
+
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+  int occluded(const View &view, const Frame &frame, const std::vector<Vec3f> &directions) const {
+    static_assert(sizeof(Node) == 228 && offsetof(Node, child) == 192);
+    static_assert(sizeof(Leaf) == 420 && offsetof(Leaf, face) == 352 && offsetof(Leaf, count) == 416);
+    static_assert(sizeof(SeamRay) == 80 && offsetof(SeamRay, count) == 12);
+    if (view.groups.empty())
+      return 0;
+    SeamRay rays[SeamPlacer::sqr_rays_per_sample_point * SeamPlacer::sqr_rays_per_sample_point];
+    for (size_t i = 0; i < directions.size(); ++i)
+      rays[i].direction = frame.to_world(directions[i]);
+    pancake_seam_rays(m_nodes.data(), m_leaves.data(), view.groups.data(), view.groups.data() + view.groups.size(),
+                      rays, rays + directions.size(), view.origin.data());
+    int hits = 0;
+    for (const SeamRay &ray : rays) {
+      Best best;
+      if (ray.count < 0)
+        best.face = first_hit(view, ray.direction);
+      else
+        for (int i = 0; i < ray.count; ++i)
+          confirm(ray.face[i], ray.order[i], view.origin, ray.direction, best);
+      if (best.face >= 0 && its_face_normal(m_its, best.face).dot(ray.direction) <= 0)
+        ++hits;
+    }
+    return hits;
+  }
+#endif
 
 private:
   struct Leaf {
@@ -548,6 +586,14 @@ public:
     if (!model_contains_negative_parts)
       m_first_hit_tree.look_from(center + normal * 0.01f, normal, scratch.view);
 
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+    if (!model_contains_negative_parts && AABBTreeLines::PackedOutline::enabled()) {
+      const int hits = m_first_hit_tree.occluded(scratch.view, f, m_directions);
+      for (int i = 0; i < hits; ++i)
+        result -= decrease_step;
+      return result;
+    }
+#endif
     for (const Vec3f &dir : m_directions) {
       Vec3f final_ray_dir = (f.to_world(dir));
       if (!model_contains_negative_parts) {
@@ -647,6 +693,38 @@ struct CoordinateFunctor {
   }
 };
 
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+extern "C" size_t pancake_seam_closest(const size_t *, size_t, const float *, size_t, const float *);
+extern "C" int pancake_seam_nearby(const size_t *, size_t, const float *, size_t, const float *, size_t *, float);
+#endif
+
+static size_t closest_candidate(const PrintObjectSeamData::LayerSeams &layer, const Vec3f &point) {
+  const auto &tree = *layer.points_tree;
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+  if (AABBTreeLines::PackedOutline::enabled() && !tree.nodes().empty()) {
+    const bool compact = !layer.compact_points.empty();
+    const float *base = compact ? layer.compact_points.front().position.data() : layer.points.front().position.data();
+    const size_t stride = compact ? sizeof(CompactSeamPoint) : sizeof(SeamCandidate);
+    return pancake_seam_closest(tree.nodes().data(), tree.nodes().size(), base, stride, point.data());
+  }
+#endif
+  return find_closest_point(tree, point);
+}
+
+static std::vector<size_t> nearby_candidates(const PrintObjectSeamData::LayerSeams &layer, const Vec3f &point, float radius) {
+  const auto &tree = *layer.points_tree;
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+  if (AABBTreeLines::PackedOutline::enabled() && !layer.points.empty()) {
+    size_t found[64];
+    const int count = pancake_seam_nearby(tree.nodes().data(), tree.nodes().size(), layer.points.front().position.data(),
+                                         sizeof(SeamCandidate), point.data(), found, radius * radius);
+    if (count >= 0)
+      return {found, found + count};
+  }
+#endif
+  return find_nearby_points(tree, point, radius);
+}
+
 struct Occlusion {
   struct Sample {
     Vec3f position = Vec3f::Zero();
@@ -704,9 +782,9 @@ struct GlobalModelInfo {
   }
 
   struct NearbySamples {
-    struct Block {
-      FloatLanes position[3];
-      const Occlusion::Sample *samples[4];
+    struct alignas(64) Block {
+      float position[3][16], normal[3][16];
+      const Occlusion::Sample *samples[16];
     };
     struct Cell {
       size_t begin, end;
@@ -734,13 +812,15 @@ struct GlobalModelInfo {
       const Vec3f offset = center - sample.position;
       if (offset.squaredNorm() < search_radius) {
         if (lane == 0) {
-          const FloatLanes away = FloatLanes::Constant(std::numeric_limits<float>::infinity());
-          blocks.push_back({ { away, away, away }, {} });
+          blocks.emplace_back();
+          std::fill_n(blocks.back().position[0], 16, std::numeric_limits<float>::infinity());
         }
-        for (int dim = 0; dim < 3; ++dim)
+        for (int dim = 0; dim < 3; ++dim) {
           blocks.back().position[dim][lane] = sample.position[dim];
+          blocks.back().normal[dim][lane] = sample.normal[dim];
+        }
         blocks.back().samples[lane] = &sample;
-        lane = (lane + 1) % 4;
+        lane = (lane + 1) % 16;
       }
       const float along = offset[axis];
       const bool both = along * along < search_radius;
@@ -785,25 +865,40 @@ struct GlobalModelInfo {
     if (added)
       cell->second = collect_nearby_samples(center, radius + 0.88f * cell_size + 0.001f, nearby.blocks);
 
-    const FloatLanes limit = FloatLanes::Constant(radius_squared * 1.0001f);
-    const FloatLanes from[3] = { FloatLanes::Constant(position.x()), FloatLanes::Constant(position.y()), FloatLanes::Constant(position.z()) };
-    bool  found = false;
-    float total_weight = 0;
-    float total_visibility = 0;
+    bool found = false;
+    float total_weight = 0, total_visibility = 0;
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+    static_assert(offsetof(NearbySamples::Block, normal) == 192);
+    const bool packed = AABBTreeLines::PackedOutline::enabled();
+#endif
     for (size_t block_idx = cell->second.begin; block_idx < cell->second.end; ++block_idx) {
-      const typename NearbySamples::Block &block = nearby.blocks[block_idx];
-      const FloatLanes x = from[0] - block.position[0], y = from[1] - block.position[1], z = from[2] - block.position[2];
-      const unsigned close = lanes_below(x * x + y * y + z * z, limit).bits();
-      for (size_t lane = 0; close >> lane != 0; ++lane) {
-        if ((close >> lane & 1) == 0)
-          continue;
-        const Occlusion::Sample &sample = *block.samples[lane];
-        const Vec3f offset = position - sample.position;
-        const float distance = offset.x() * offset.x() + offset.y() * offset.y() + offset.z() * offset.z();
-        if (distance < radius_squared) {
+      const auto &block = nearby.blocks[block_idx];
+#if defined(PANCAKE_X86_ASM) && !defined(__FMA__)
+      if (packed) {
+        float weights[16];
+        for (unsigned open = pancake_seam_weights(position.data(), &block, radius, weights); open; open &= open - 1) {
+          const int lane = lowest_lane(open);
           found = true;
-          float weight = radius - std::abs(offset.dot(sample.normal));
-          weight += (radius - offset.norm());
+          total_visibility += weights[lane] * sample_visibility(*block.samples[lane], nearby.scratch);
+          total_weight += weights[lane];
+        }
+        continue;
+      }
+#endif
+      for (int base = 0; base < 16; base += 4) {
+        const auto offset = [&](int axis) -> FloatLanes {
+          return FloatLanes::Constant(position[axis]) - Eigen::Map<const FloatLanes>(block.position[axis] + base);
+        };
+        const FloatLanes x = offset(0), y = offset(1), z = offset(2);
+        const auto close = lanes_below(x * x + y * y + z * z, FloatLanes::Constant(radius_squared * 1.0001f)).bits();
+        for (unsigned open = close; open; open &= open - 1) {
+          const Occlusion::Sample &sample = *block.samples[base + lowest_lane(open)];
+          const Vec3f delta = position - sample.position;
+          if (!(delta.x() * delta.x() + delta.y() * delta.y() + delta.z() * delta.z() < radius_squared))
+            continue;
+          found = true;
+          float weight = radius - std::abs(delta.dot(sample.normal));
+          weight += radius - delta.norm();
           total_visibility += weight * sample_visibility(sample, nearby.scratch);
           total_weight += weight;
         }
@@ -1609,7 +1704,7 @@ static SeamPosition seam_order(const PrintObject &object) {
 
 static bool faces_wall_across_gap(const SeamPlacerImpl::SeamOutline &outline, const Vec2d &point, double half_width, double inset) {
   boost::container::small_vector<Vec2d, 4> own, opposite;
-  return outline.any_nearby(point, 0.7 + half_width + inset, [&](const Linef &line, double squared) {
+  return outline.faces_wall(point, half_width, inset, [&](const Linef &line, double squared) {
     const Vec2d along = (line.b - line.a).normalized();
     const double front = cross2(point - line.a, along);
     const bool on_wall = front <= 0. && std::sqrt(squared) <= 1.5 * half_width + inset;
@@ -1723,9 +1818,11 @@ void SeamPlacer::calculate_overhangs_and_layer_embedding(const PrintObject *po) 
     std::optional<SeamDistancer> bands;
 
     PerimeterDistancer(Linesf &&lines, bool strong) {
-      if (use_seam_bands && !strong)
+      if (AABBTreeLines::PackedOutline::enabled()) {
+        if (strong)
+          outline = OutlineDistancer<Linef>(Linesf(lines));
         bands.emplace(std::move(lines));
-      else
+      } else
         outline = OutlineDistancer<Linef>(std::move(lines));
     }
 
@@ -1793,8 +1890,7 @@ std::optional<std::pair<size_t, size_t>> SeamPlacer::find_next_seam_in_layer(
     const size_t layer_idx, const float max_distance,
     const SeamPlacerImpl::SeamComparator &comparator) const {
   using namespace SeamPlacerImpl;
-  std::vector<size_t> nearby_points_indices = find_nearby_points(*layers[layer_idx].points_tree, projected_position,
-                                                                 max_distance);
+  std::vector<size_t> nearby_points_indices = nearby_candidates(layers[layer_idx], projected_position, max_distance);
 
   if (nearby_points_indices.empty()) {
     return {};
@@ -2434,8 +2530,7 @@ void SeamPlacer::place_seam(const Layer *layer, ExtrusionLoop &loop,
     });
     for (size_t i = 0; i < points_count; ++i) {
       Vec2f unscaled_p = unscaled<float>(closest_point.foot_pt);
-      closest_perimeter_point_index = find_closest_point(*layer_perimeters.points_tree.get(),
-                                                         to_3d(unscaled_p, float(unscaled_z)));
+      closest_perimeter_point_index = closest_candidate(layer_perimeters, to_3d(unscaled_p, float(unscaled_z)));
       const Perimeter *cand_perimeter = use_compact
           ? &layer_perimeters.perimeters[layer_perimeters.compact_points[closest_perimeter_point_index].perimeter_idx]
           : &layer_perimeters.points[closest_perimeter_point_index].perimeter;
@@ -2546,7 +2641,7 @@ void SeamPlacer::place_seam(const Layer *layer, ExtrusionLoop &loop,
   if (reinforced && !in_thread && !enforced)
     if (const std::optional<Point> turned = turning_seam_around_hole(*layer, loop)) {
       const Point  beside  = loop.get_closest_path_and_point(*turned, false).foot_pt;
-      const size_t closest = find_closest_point(*layer_perimeters.points_tree, to_3d(unscaled<float>(beside), float(unscaled_z)));
+      const size_t closest = closest_candidate(layer_perimeters, to_3d(unscaled<float>(beside), float(unscaled_z)));
       const bool   blocked = use_compact ? bool(layer_perimeters.compact_points[closest].blocked) :
                                            layer_perimeters.points[closest].type == EnforcedBlockedSeamPoint::Blocked;
       if (!blocked)

@@ -19,6 +19,8 @@ set(core_sources
     AABBMesh.hpp
     AABBTreeIndirect.hpp
     AABBTreeLines.hpp
+    PackedOutline.hpp
+    PackedOutline.cpp
     Algorithm/LineSplit.cpp
     Algorithm/LineSplit.hpp
     Algorithm/RegionExpansion.cpp
@@ -610,9 +612,9 @@ if (APPLE)
 endif ()
 
 if (PANCAKE_X86_ASM)
-    list(APPEND core_sources asm/DouglasPeucker.S asm/DouglasPeucker3.S asm/PointInPolygon.S)
-    list(APPEND libslic3r_sources asm/EmitXYE.S asm/ThreadDistance.S)
-    set_property(SOURCE MultiPoint.cpp Polygon.cpp GCodeWriter.cpp GCode/SeamPlacer.cpp GCode/ThreadSeams.cpp GCode/MoveArchive.cpp APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
+    list(APPEND core_sources Fill/asmfill.S asm/DouglasPeucker.S asm/DouglasPeucker3.S asm/OutlineClear.S asm/PointInPolygon.S asm/VoronoiCentres.S asm/VoronoiQueue.S asm/WallOrder.S asm/MeshAsm.cpp asm/MeshAsm.hpp asm/asmmesh.S asm/asmseams.S asm/asmvoronoi.S asm/asmvoronoi.h)
+    list(APPEND libslic3r_sources asm/EmitXYE.S)
+    set_property(SOURCE Arachne/WallToolPaths.cpp Fill/FillGyroid.cpp Fill/FillRectilinear.cpp Geometry/Voronoi.cpp ShortestPath.cpp FlatFaces.cpp LayerGaps.cpp MultiPoint.cpp PackedOutline.cpp Polygon.cpp PrintApply.cpp TriangleMesh.cpp TriangleMeshSlicer.cpp asm/MeshAsm.cpp GCodeWriter.cpp GCode/SeamPlacer.cpp GCode/ThreadSeams.cpp GCode/MoveArchive.cpp APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
     set_property(SOURCE GCode/MoveArchive.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 endif ()
 

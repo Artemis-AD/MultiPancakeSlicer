@@ -27,8 +27,9 @@ public:
     edge_t* prev = nullptr;
     node_t* from = nullptr;
     node_t* to = nullptr;
-    HalfEdge(edge_data_t data)
-    : data(std::move(data))
+    template<typename Kind>
+    explicit HalfEdge(const Kind& kind)
+    : data(kind)
     {}
     bool operator==(const edge_t& other)
     {

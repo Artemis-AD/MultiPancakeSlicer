@@ -5,6 +5,7 @@
 #include "Print.hpp"
 #include "PrintConfig.hpp"
 #include "TriangleMesh.hpp"
+#include "asm/MeshAsm.hpp"
 #include "libslic3r.h"
 
 #include <algorithm>
@@ -29,24 +30,30 @@ void settle_flat_faces(PrintObject &object)
             continue;
         const Transform3f trafo = (object.trafo_centered() * volume->get_matrix()).cast<float>();
         const indexed_triangle_set &its = volume->mesh().its;
-        const size_t count = its.indices.size();
-        struct Found { std::vector<Face> faces; float top = 0.f; };
-        std::vector<Found> pieces(std::clamp<size_t>(count / 16384, 1, 32));
-        tbb::parallel_for(size_t(0), pieces.size(), [&](size_t piece) {
-            for (size_t i = count * piece / pieces.size(); i < count * (piece + 1) / pieces.size(); ++i) {
+        std::vector<stl_vertex> vertices;
+        if (!mesh_asm::transform(its.vertices, trafo, vertices)) {
+            vertices.reserve(its.vertices.size());
+            for (const stl_vertex &v : its.vertices)
+                vertices.push_back(trafo * v);
+        }
+        constexpr size_t Block = 16384;
+        struct Part { std::vector<Face> faces; float top = 0.f; };
+        std::vector<Part> parts((its.indices.size() + Block - 1) / Block);
+        tbb::parallel_for(size_t(0), parts.size(), [&](size_t part) {
+            for (size_t i = part * Block, end = std::min(i + Block, its.indices.size()); i < end; ++i) {
                 const stl_triangle_vertex_indices &f = its.indices[i];
-                const Vec3f a = trafo * its.vertices[f[0]], b = trafo * its.vertices[f[1]], c = trafo * its.vertices[f[2]];
+                const Vec3f &a = vertices[f[0]], &b = vertices[f[1]], &c = vertices[f[2]];
                 const float lo = std::min({ a.z(), b.z(), c.z() }), hi = std::max({ a.z(), b.z(), c.z() });
-                pieces[piece].top = std::max(pieces[piece].top, hi);
+                parts[part].top = std::max(parts[part].top, hi);
                 if (hi - lo < 2.f * Reach)
                     if (const Vec3f n = (b - a).cross(c - a); std::abs(n.z()) > 0.9999f * n.norm())
-                        pieces[piece].faces.push_back({ lo, hi, 0.5f * n.norm(), n.z() > 0.f });
+                        parts[part].faces.push_back({ lo, hi, 0.5f * n.norm(), n.z() > 0.f });
             }
         });
-        for (const Found &found : pieces) {
-            faces.insert(faces.end(), found.faces.begin(), found.faces.end());
+        for (const Part &part : parts) {
             if (volume->is_model_part())
-                top = std::max(top, found.top);
+                top = std::max(top, part.top);
+            faces.insert(faces.end(), part.faces.begin(), part.faces.end());
         }
     }
     std::sort(faces.begin(), faces.end(), [](const Face &a, const Face &b) { return a.lo < b.lo; });

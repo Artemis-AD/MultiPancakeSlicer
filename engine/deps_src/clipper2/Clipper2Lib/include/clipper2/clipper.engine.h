@@ -280,6 +280,17 @@ namespace Clipper2Lib {
 
 	// ClipperBase -------------------------------------------------------------
 
+#ifndef USINGZ
+	class PolyPath64;
+	bool FlatSweepReady();
+	void FlatSweepResult(const void* sweep, Paths64& closed, Paths64* open);
+	void FlatSweepResult(const void* sweep, PolyPath64& tree);
+	void FlatSweepResult(const void* sweep, void* ctx, int64_t* (*alloc_fn)(void*, size_t, bool),
+		void (*finish_fn)(void*, size_t, bool), bool include_open);
+	bool FlatSweepOffset(const Paths64& paths, double delta, double miter_limit, bool preserve_collinear,
+		bool reverse_solution, Paths64* solution, PolyPath64* solution_tree);
+#endif
+
 	class ClipperBase {
 	private:
 		ClipType cliptype_ = ClipType::NoClip;
@@ -409,6 +420,19 @@ namespace Clipper2Lib {
 		int error_code_ = 0;
 		bool has_open_paths_ = false;
 		bool succeeded_ = true;
+#ifndef USINGZ
+		void* sweep_ = nullptr;
+		unsigned sweep_types_ = 0;
+		bool sweep_off_ = false;
+		bool sweep_allowed_ = true;
+		bool sweep_done_ = false;
+		bool SweepAdd(const PathView64* paths, size_t path_count, PathType polytype, bool is_open);
+		bool SweepAdd(const Paths64& paths, PathType polytype, bool is_open);
+		bool SweepExecute(ClipType ct, FillRule fr, bool tree);
+		void SweepToLists();
+		bool ExecuteOnLists();
+		void SweepRelease();
+#endif
 		OutRecList outrec_list_; //pointers in case list memory reallocated
 		bool ExecuteInternal(ClipType ct, FillRule ft, bool use_polytrees);
 		bool ExecuteNearInternal(ClipType ct, FillRule ft, bool use_polytrees, PathIndex64& subject, PathIndex64& clip);
@@ -779,6 +803,9 @@ namespace Clipper2Lib {
 	public:
 		explicit ClipperD(int precision = 2) : ClipperBase()
 		{
+#ifndef USINGZ
+			sweep_allowed_ = false;
+#endif
 			CheckPrecisionRange(precision, error_code_);
 			// to optimize scaling / descaling precision
 			// set the scale to a power of double's radix (2) (#25)

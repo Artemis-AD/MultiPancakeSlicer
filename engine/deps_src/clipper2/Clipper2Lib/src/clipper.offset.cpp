@@ -142,30 +142,15 @@ inline void NegatePath(PathD& path)
 //------------------------------------------------------------------------------
 
 ClipperOffset::Group::Group(const Paths64& _paths, JoinType _join_type, EndType _end_type):
-	paths_in(_paths), join_type(_join_type), end_type(_end_type)
-{
-	bool is_joined =
-		(end_type == EndType::Polygon) ||
-		(end_type == EndType::Joined);
-	for (Path64& p: paths_in)
-	  StripDuplicates(p, is_joined);
-
-	if (end_type == EndType::Polygon)
-	{
-		bool is_neg_area;
-		GetLowestClosedPathInfo(paths_in, lowest_path_idx, is_neg_area);
-		is_reversed = lowest_path_idx.has_value() && is_neg_area;
-	}
-	else
-	{
-		lowest_path_idx.reset();
-		is_reversed = false;
-	}
-}
+	paths_in(_paths), join_type(_join_type), end_type(_end_type) {}
 
 ClipperOffset::Group::Group(Paths64&& _paths, JoinType _join_type, EndType _end_type):
-	paths_in(std::move(_paths)), join_type(_join_type), end_type(_end_type)
+	paths_in(std::move(_paths)), join_type(_join_type), end_type(_end_type) {}
+
+void ClipperOffset::Group::Prepare()
 {
+	if (is_prepared) return;
+	is_prepared = true;
 	bool is_joined =
 		(end_type == EndType::Polygon) ||
 		(end_type == EndType::Joined);
@@ -790,6 +775,13 @@ void ClipperOffset::ExecuteInternal(double delta)
 {
 	error_code_ = 0;
 	if (groups_.size() == 0) return;
+#ifndef USINGZ
+	if (groups_.size() == 1 && !deltaCallback64_ && groups_[0].end_type == EndType::Polygon &&
+		(groups_[0].join_type == JoinType::Miter || groups_[0].join_type == JoinType::Square) &&
+		FlatSweepOffset(groups_[0].paths_in, delta, groups_[0].join_type == JoinType::Square ? 1.0 : miter_limit_,
+			preserve_collinear_, reverse_solution_, solution, solution_tree)) return;
+#endif
+	for (Group& group : groups_) group.Prepare();
 	solution->reserve(CalcSolutionCapacity());
 
 	if (std::abs(delta) < 0.5) // ie: offset is insignificant
