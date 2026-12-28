@@ -1192,6 +1192,8 @@ static RepairedMeshErrors repair_pass(indexed_triangle_set &its, float max_hole_
         const int          nfaces = int(its.indices.size());
         std::vector<int>   patch(nfaces, -1);
         std::vector<char>  flip(nfaces, 0);
+        std::vector<char>  remove;
+        std::vector<int>   junction;
         std::vector<int>   queue;
         std::optional<AABBTreeIndirect::Tree3f> tree;
         std::vector<igl::Hit<float>>            hits;
@@ -1221,18 +1223,57 @@ static RepairedMeshErrors repair_pass(indexed_triangle_set &its, float max_hole_
             }
             return inward > outward;
         };
+        auto internal_divider = [&its, &edges, &junction, &patch](const std::vector<int> &faces) {
+            const int seed = faces.front();
+            bool splits_plane = false;
+            for (int f : faces) {
+                const auto &face = its.indices[f];
+                for (int i = 0; i < 3; ++i) {
+                    if (junction[face(i)] != seed)
+                        return false;
+                    const int fe = f * 3 + i;
+                    if (edges.valence[fe] == 2)
+                        continue;
+                    if (edges.valence[fe] != 3)
+                        return false;
+                    const auto *seam = &edges.entries[edges.first[fe]];
+                    const int a = seam[seam[0].face_edge == fe ? 1 : 0].face_edge;
+                    const int b = seam[seam[2].face_edge == fe ? 1 : 2].face_edge;
+                    if (patch[a / 3] == seed || patch[b / 3] == seed || its.indices[a / 3](a % 3) == its.indices[b / 3](b % 3))
+                        return false;
+                    const Vec3d na = its_unnormalized_normal(its, a / 3).cast<double>().normalized();
+                    const Vec3d nb = its_unnormalized_normal(its, b / 3).cast<double>().normalized();
+                    const Vec3d into = (its.vertices[face((i + 2) % 3)] - its.vertices[face(i)]).cast<double>();
+                    if (na.dot(into) > EPSILON || nb.dot(into) > EPSILON)
+                        return false;
+                    if (na.dot(nb) > 1. - EPSILON && na.dot(into) < -EPSILON && nb.dot(into) < -EPSILON)
+                        splits_plane = true;
+                }
+            }
+            return splits_plane;
+        };
         for (int seed = 0; seed < nfaces; ++ seed) {
             if (patch[seed] >= 0)
                 continue;
             queue.assign(1, seed);
             patch[seed]  = seed;
             size_t flips = 0;
+            bool open = false, junction_edge = false;
             for (size_t q = 0; q < queue.size(); ++ q) {
                 const int f = queue[q];
                 for (int i = 0; i < 3; ++ i) {
-                    if (edges.valence[f * 3 + i] != 2)
+                    const int fe = f * 3 + i;
+                    if (edges.valence[fe] != 2) {
+                        if (edges.valence[fe] == 3) {
+                            if (junction.empty())
+                                junction.resize(its.vertices.size(), -1);
+                            junction[its.indices[f](i)] = junction[its.indices[f]((i + 1) % 3)] = seed;
+                            junction_edge = true;
+                        }
+                        open |= edges.valence[fe] == 1;
                         continue;
-                    const int tw = edges.twin(f * 3 + i), g = tw / 3;
+                    }
+                    const int tw = edges.twin(fe), g = tw / 3;
                     if (patch[g] >= 0)
                         continue;
                     const bool same = its.indices[f](i) == its.indices[g](tw % 3);
@@ -1242,9 +1283,15 @@ static RepairedMeshErrors repair_pass(indexed_triangle_set &its, float max_hole_
                     queue.push_back(g);
                 }
             }
-            const bool open = std::any_of(queue.begin(), queue.end(), [&edges](int f) {
-                return edges.valence[f * 3] != 2 || edges.valence[f * 3 + 1] != 2 || edges.valence[f * 3 + 2] != 2;
-            });
+            if (!open && junction_edge && internal_divider(queue)) {
+                if (remove.empty())
+                    remove.resize(nfaces);
+                for (int f : queue) {
+                    remove[f] = 1;
+                    flip[f] = 0;
+                }
+                continue;
+            }
             if (open ? faces_inward(queue) : 2 * flips > queue.size())
                 for (int f : queue)
                     flip[f] = ! flip[f];
@@ -1255,6 +1302,10 @@ static RepairedMeshErrors repair_pass(indexed_triangle_set &its, float max_hole_
                 ++ out.facets_reversed;
                 table.reset();
             }
+        if (!remove.empty()) {
+            out.facets_removed += remove_faces(its, remove);
+            table.reset();
+        }
     }
 
     {
