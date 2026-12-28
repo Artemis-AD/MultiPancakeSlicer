@@ -60,6 +60,8 @@ export const SECTIONS: readonly Section[] = [
     server('slice_threads', 'Threads per slice', 'cpu cores limit cap', { zero: 'All' }),
     server('low_memory', 'Low-memory mode', 'ram memory small server'),
     server('job_memory_mb', 'Memory limit per slice', 'ram cap oom', { ...GB, zero: 'None' }),
+    server('live_engines', 'Engines kept ready', 'live preview warm instant reslice speed ram', { zero: 'Off' }),
+    server('live_memory_mb', 'Memory per ready engine', 'live warm ram cap', { ...GB, zero: 'No limit', needs: 'live_engines' }),
     server('job_timeout_s', 'Time limit per slice', 'timeout stop long', { unit: 'minutes', scale: 60, zero: 'None' }),
     hosted(server('max_queue', 'Slices waiting at most', 'queue length limit')),
   ] },

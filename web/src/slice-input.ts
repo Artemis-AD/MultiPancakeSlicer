@@ -106,7 +106,14 @@ export function aloneOnBed(o: PlateObject, s: State): PlateObject {
     y: inst.y + (Math.min(...ys) + Math.max(...ys)) / 2 - (box.min.y + box.max.y) / 2 }] };
 }
 
+const signatures = new WeakMap<State, string>();
 export function plateSignature(s: State): string {
+  let known = signatures.get(s);
+  if (known === undefined) signatures.set(s, known = describePlate(s));
+  return known;
+}
+
+function describePlate(s: State): string {
   return JSON.stringify({
     ...jobFields(s),
     resolved: [effectiveConfig(s, 'machine'), effectiveConfig(s, 'process'), ...slotFilaments(s).map((_, i) => effectiveConfig(s, 'filament', i))],

@@ -84,6 +84,8 @@ type JobRequest struct {
 	Session                string           `json:"session,omitempty"`
 	SliceGroup             string           `json:"slice_group,omitempty"`
 	PreviewBudget          float64          `json:"preview_budget,omitempty"`
+	Live                   bool             `json:"live,omitempty"`
+	Focus                  *float64         `json:"focus,omitempty"`
 }
 
 type Event struct {
@@ -134,7 +136,12 @@ type Job struct {
 	printMu sync.Mutex
 	print   *printRecord
 
+	inputs  map[string]string
+	movesMu sync.Mutex
+
 	mu            sync.Mutex
+	frame         *liveFrame
+	frameSeq      uint64
 	transitions   []JobTransition
 	transitionSeq uint64
 	state         JobState
@@ -362,6 +369,15 @@ func (j *Job) PiecePath(side string) string {
 
 func (j *Job) MovesPath() string { return filepath.Join(j.Dir, "moves.bin") }
 
+func (j *Job) plainMoves() error {
+	j.movesMu.Lock()
+	defer j.movesMu.Unlock()
+	if _, err := os.Stat(j.MovesPath()); err == nil {
+		return nil
+	}
+	return stripExtendedMoves(j.ExtendedMovesPath(), j.MovesPath())
+}
+
 func (j *Job) ExplodedDir() string { return filepath.Join(j.Dir, "exploded") }
 
 func (j *Job) ExtendedMovesPath() string { return filepath.Join(j.Dir, "moves-extended.bin") }
@@ -417,6 +433,7 @@ type JobManager struct {
 	pending       []*queuedJob
 	active        int
 	stages        *stageHistory
+	warm          liveEngines
 	wg            sync.WaitGroup
 	mu            sync.Mutex
 	jobs          map[string]*Job
@@ -664,6 +681,7 @@ func (m *JobManager) Shutdown() {
 	m.mu.Unlock()
 	<-m.reaped
 	m.wg.Wait()
+	m.closeLive()
 }
 
 func (m *JobManager) Cleanup() {}
@@ -852,8 +870,12 @@ func (m *JobManager) toolArgs(j *Job) []string {
 	if r.WipeTower {
 		return append(args, "--wipe-tower-only", j.OutputPath("json"), "--plate", filepath.Join(in, "plate.json"))
 	}
-	if r.Output == "plan-tops" || r.Output == "stress-preview" {
-		args = append(args, "--"+r.Output, j.OutputPath("json"))
+	if r.Output == "plan-tops" || r.Output == "stress-preview" || r.Output == "strength-orient" {
+		flag := "--" + r.Output
+		if r.Output == "strength-orient" {
+			flag = "--orient-for-strength"
+		}
+		args = append(args, flag, j.OutputPath("json"))
 		if r.Plate {
 			return append(args, "--plate", filepath.Join(in, "plate.json"))
 		}
@@ -872,6 +894,9 @@ func (m *JobManager) toolArgs(j *Job) []string {
 	} else {
 		args = append(args, "--json", j.OutputPath("json"), "-o", j.OutputPath("gcode"))
 		args = append(args, "--surface-grid")
+		if r.Calib == "" && engineOffers(m.cfg.Tool, "--preflight-json") {
+			args = append(args, "--preflight-json", j.OutputPath("preflight.json"))
+		}
 	}
 	if r.Output == "gcode.3mf" {
 		args = append(args, "--gcode-3mf", j.OutputPath("gcode.3mf"))
@@ -944,121 +969,94 @@ func (m *JobManager) run(ctx context.Context, j *Job) {
 		j.failWith("slice_setup_failed", "cannot copy the user heads: "+err.Error())
 		return
 	}
-	cmd, commandErr := lineBufferedCommand(ctx, m.cfg.Tool, args)
-	if commandErr != nil {
-		j.failWith("slice_setup_failed", sanitizeToolError(commandErr))
-		return
-	}
-	cmd.Dir = j.Dir
-	cmd.Env = engineEnv(filepath.Join(j.Dir, "tmp"))
-	if err := m.cfg.limitJobMemory(cmd); err != nil {
-		j.failWith("slice_setup_failed", err.Error())
-		return
-	}
-	configureJobProcess(cmd)
-	cmd.WaitDelay = 5 * time.Second
-	stdout, stderr := newSpool(), newSpool()
-	defer stdout.Close()
-	defer stderr.Close()
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	if !j.setState(StateSlicing, "") {
-		return
-	}
-	if err := withThreads(live.SliceThreads, cmd.Start); err != nil {
-		switch {
-		case errors.Is(ctx.Err(), context.Canceled):
-			j.setState(StateCancelled, "cancelled before the slicer started")
-		case errors.Is(ctx.Err(), context.DeadlineExceeded):
-			j.failWith("slice_timeout", "slicing exceeded the time limit")
-		default:
-			j.failWith("slice_setup_failed", "cannot start the slicer: "+sanitizeToolError(err))
-		}
-		return
-	}
-	if j.speculative() {
-		lowerPriority(cmd)
-	}
 	var rotation []float64
 	var scores []map[string]any
 	var pieces []map[string]any
 	var meshRecord []byte
 	var lastErr lastLines
-	var readers, published sync.WaitGroup
+	var published sync.WaitGroup
 	var previewStarted bool
-	readers.Add(2)
-	go func() {
-		defer readers.Done()
-		scanLines(stdout, func(l string) {
-			j.log("stdout", l)
-			if l == "progress json 100" && !previewStarted && previewableRequest(j.Request) {
-				previewStarted = true
-				published.Add(1)
-				go func() {
-					defer published.Done()
-					m.publishResult(j)
-				}()
+	onOutput := func(l string) {
+		j.log("stdout", l)
+		if l == "progress json 100" && !previewStarted && previewableRequest(j.Request) {
+			previewStarted = true
+			published.Add(1)
+			go func() {
+				defer published.Done()
+				m.publishResult(j)
+			}()
+		}
+		if j.Request.MeshOp != "" && strings.HasPrefix(l, "{") && json.Valid([]byte(l)) {
+			meshRecord = []byte(l)
+		}
+		if j.Request.OrientScores {
+			if score := orientScoreLine(l); score != nil {
+				scores = append(scores, score)
 			}
-			if j.Request.MeshOp != "" && strings.HasPrefix(l, "{") && json.Valid([]byte(l)) {
-				meshRecord = []byte(l)
-			}
-			if j.Request.OrientScores {
-				if score := orientScoreLine(l); score != nil {
-					scores = append(scores, score)
-				}
-			}
-			if j.Request.Orient && strings.HasPrefix(l, "auto_orient_rotation ") {
-				fields := strings.Fields(l)[1:]
-				if len(fields) == 9 {
-					values := make([]float64, 9)
-					for i, field := range fields {
-						value, err := strconv.ParseFloat(field, 64)
-						if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
-							return
-						}
-						values[i] = value
-					}
-					rotation = values
-				}
-			}
-			if f := strings.Fields(l); j.Request.Cut != "" && len(f) == 8 && f[0] == "cut_piece" && f[2] == "triangles" && f[4] == "open_edges" && f[6] == "volume_mm3" {
-				triangles, e1 := strconv.Atoi(f[3])
-				open, e2 := strconv.Atoi(f[5])
-				volume, e3 := strconv.ParseFloat(f[7], 64)
-				if e1 == nil && e2 == nil && e3 == nil && validPiece(f[1]) && !math.IsNaN(volume) && !math.IsInf(volume, 0) {
-					pieces = append(pieces, map[string]any{"side": f[1], "triangles": triangles, "open_edges": open, "volume_mm3": volume})
-				}
-			} else if j.Request.Cut != "" && len(f) == 14 && f[0] == "cut_frame" {
-				frame := make([]float64, 12)
-				for i := range frame {
-					value, err := strconv.ParseFloat(f[i+2], 64)
+		}
+		if j.Request.Orient && strings.HasPrefix(l, "auto_orient_rotation ") {
+			fields := strings.Fields(l)[1:]
+			if len(fields) == 9 {
+				values := make([]float64, 9)
+				for i, field := range fields {
+					value, err := strconv.ParseFloat(field, 64)
 					if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
 						return
 					}
-					frame[i] = value
+					values[i] = value
 				}
-				for _, p := range pieces {
-					if p["side"] == f[1] {
-						p["frame"] = frame
-					}
+				rotation = values
+			}
+		}
+		if f := strings.Fields(l); j.Request.Cut != "" && len(f) == 8 && f[0] == "cut_piece" && f[2] == "triangles" && f[4] == "open_edges" && f[6] == "volume_mm3" {
+			triangles, e1 := strconv.Atoi(f[3])
+			open, e2 := strconv.Atoi(f[5])
+			volume, e3 := strconv.ParseFloat(f[7], 64)
+			if e1 == nil && e2 == nil && e3 == nil && validPiece(f[1]) && !math.IsNaN(volume) && !math.IsInf(volume, 0) {
+				pieces = append(pieces, map[string]any{"side": f[1], "triangles": triangles, "open_edges": open, "volume_mm3": volume})
+			}
+		} else if j.Request.Cut != "" && len(f) == 14 && f[0] == "cut_frame" {
+			frame := make([]float64, 12)
+			for i := range frame {
+				value, err := strconv.ParseFloat(f[i+2], 64)
+				if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+					return
+				}
+				frame[i] = value
+			}
+			for _, p := range pieces {
+				if p["side"] == f[1] {
+					p["frame"] = frame
 				}
 			}
-		})
-	}()
-	go func() {
-		defer readers.Done()
-		scanLines(stderr, func(l string) { lastErr.add(l); j.log("stderr", l) })
-	}()
-	waitErr := cmd.Wait()
-	if cmd.Cancel != nil {
-		cmd.Cancel()
+		}
 	}
-	stdout.Close()
-	stderr.Close()
-	readers.Wait()
+	onError := func(l string) { lastErr.add(l); j.log("stderr", l) }
+	if !j.setState(StateSlicing, "") {
+		return
+	}
+	code, served := 0, false
+	var waitErr error
+	if m.liveJob(j) {
+		code, served = m.runLive(ctx, j, args, func(stream, l string) {
+			if stream == "stdout" {
+				onOutput(l)
+			} else {
+				onError(l)
+			}
+		})
+		if served && code != 0 {
+			waitErr = fmt.Errorf("exit status %d", code)
+		}
+	}
+	if !served {
+		lastErr = lastLines{}
+		if code, waitErr = m.runEngine(ctx, j, args, onOutput, onError); code == engineNotStarted {
+			return
+		}
+	}
 	published.Wait()
 
-	code := cmd.ProcessState.ExitCode()
 	j.mu.Lock()
 	j.exitCode = &code
 	j.mu.Unlock()
@@ -1150,15 +1148,6 @@ func (m *JobManager) run(ctx context.Context, j *Job) {
 		if !j.setState(StateStoring, "") {
 			return
 		}
-		j.mu.Lock()
-		stripped := j.resultReady
-		j.mu.Unlock()
-		if _, err := os.Stat(j.ExtendedMovesPath()); err == nil && !stripped {
-			if err := stripExtendedMoves(j.ExtendedMovesPath(), j.MovesPath()); err != nil {
-				j.failWith("slice_output_unreadable", "the preview stream could not be written: "+sanitizeToolError(err))
-				return
-			}
-		}
 		if previewableRequest(j.Request) {
 			if err := packFile(j.OutputPath("gcode")); err != nil {
 				log.Printf("job %s G-code left uncompressed: %v", j.ID, err)
@@ -1172,8 +1161,57 @@ func (m *JobManager) run(ctx context.Context, j *Job) {
 	log.Printf("job %s %s (exit %d)", j.ID, j.State(), code)
 }
 
+const engineNotStarted = -1000
+
+func (m *JobManager) runEngine(ctx context.Context, j *Job, args []string, onOutput, onError func(string)) (int, error) {
+	cmd, commandErr := lineBufferedCommand(ctx, m.cfg.Tool, args)
+	if commandErr != nil {
+		j.failWith("slice_setup_failed", sanitizeToolError(commandErr))
+		return engineNotStarted, commandErr
+	}
+	cmd.Dir = j.Dir
+	cmd.Env = engineEnv(filepath.Join(j.Dir, "tmp"))
+	if err := m.cfg.limitJobMemory(cmd); err != nil {
+		j.failWith("slice_setup_failed", err.Error())
+		return engineNotStarted, err
+	}
+	configureJobProcess(cmd)
+	cmd.WaitDelay = 5 * time.Second
+	stdout, stderr := newSpool(), newSpool()
+	defer stdout.Close()
+	defer stderr.Close()
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := withThreads(m.cfg.live().SliceThreads, cmd.Start); err != nil {
+		switch {
+		case errors.Is(ctx.Err(), context.Canceled):
+			j.setState(StateCancelled, "cancelled before the slicer started")
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			j.failWith("slice_timeout", "slicing exceeded the time limit")
+		default:
+			j.failWith("slice_setup_failed", "cannot start the slicer: "+sanitizeToolError(err))
+		}
+		return engineNotStarted, err
+	}
+	if j.speculative() {
+		lowerPriority(cmd)
+	}
+	var readers sync.WaitGroup
+	readers.Add(2)
+	go func() { defer readers.Done(); scanLines(stdout, onOutput) }()
+	go func() { defer readers.Done(); scanLines(stderr, onError) }()
+	waitErr := cmd.Wait()
+	if cmd.Cancel != nil {
+		cmd.Cancel()
+	}
+	stdout.Close()
+	stderr.Close()
+	readers.Wait()
+	return cmd.ProcessState.ExitCode(), waitErr
+}
+
 func overlayOutput(output string) bool {
-	return output == "patch-preview" || output == "plan-tops" || output == "stress-preview"
+	return output == "patch-preview" || output == "plan-tops" || output == "stress-preview" || output == "strength-orient"
 }
 
 func previewableRequest(r JobRequest) bool {
@@ -1186,7 +1224,7 @@ func (m *JobManager) publishResult(j *Job) {
 	if err != nil || !json.Valid(raw) {
 		return
 	}
-	if stripExtendedMoves(j.ExtendedMovesPath(), j.MovesPath()) != nil {
+	if _, err := os.Stat(j.ExtendedMovesPath()); err != nil {
 		return
 	}
 	raw = bindNativeRecord(raw, m.cfg, j)

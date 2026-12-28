@@ -75,6 +75,18 @@ target_link_libraries(${_TEST_NAME}_tests test_common libslic3r draco::draco Cat
 target_include_directories(${_TEST_NAME}_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
 set_property(TARGET ${_TEST_NAME}_tests PROPERTY FOLDER "tests")
 
+if (TARGET pancake_assimp)
+    set(codec_dir "${CMAKE_CURRENT_BINARY_DIR}")
+    if (CMAKE_CONFIGURATION_TYPES)
+        string(APPEND codec_dir "/$<CONFIG>")
+    endif ()
+    add_custom_target(libslic3r_test_codecs
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${codec_dir}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:pancake_assimp>" "${codec_dir}/"
+        DEPENDS pancake_assimp)
+    add_dependencies(${_TEST_NAME}_tests libslic3r_test_codecs)
+endif ()
+
 orcaslicer_copy_test_dlls()
 
 orcaslicer_discover_tests(${_TEST_NAME}_tests)

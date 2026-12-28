@@ -88,6 +88,8 @@ type SliceSpec struct {
 	Plate                  json.RawMessage            `json:"plate,omitempty"`
 	ProjectEdits           json.RawMessage            `json:"project_edits,omitempty"`
 	ProjectSettings        json.RawMessage            `json:"project_settings,omitempty"`
+	Live                   bool                       `json:"live,omitempty" doc:"Keep an engine warm for this session so the next slice with other settings is faster"`
+	Focus                  *float64                   `json:"focus,omitempty" doc:"Height in mm of the layer on screen. A live slice sends that layer first, as a frame event"`
 }
 
 type SpecFile struct {
@@ -151,6 +153,10 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 	}
 	controller.SetReadDeadline(time.Time{})
 	if j := s.submitSpec(w, r, &spec); j != nil {
+		if r.Header.Get("Accept") == "text/event-stream" {
+			s.followJob(w, r, j, 0, false, true)
+			return
+		}
 		s.writeSliceAccepted(w, r, j)
 	}
 }
@@ -303,7 +309,7 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 		}
 	}
 	spec.Plate, spec.ProjectEdits = cleanNames(spec.Plate, 3), cleanNames(spec.ProjectEdits, 3)
-	req := JobRequest{Orient: spec.Operation == "orient" || spec.Operation == "orient-scores", AutoOrient: spec.Orient, LowMemory: spec.LowMemory, Output: spec.Output, Filename: spec.Filename}
+	req := JobRequest{Orient: spec.Operation == "orient" || spec.Operation == "orient-scores", AutoOrient: spec.Orient, LowMemory: spec.LowMemory, Output: spec.Output, Filename: spec.Filename, Live: spec.Live, Focus: spec.Focus}
 	if v := r.Header.Get(sessionHeader); len(v) <= 256 {
 		req.Session = v
 	}
@@ -506,6 +512,12 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 			return nil
 		}
 		req.Output, req.Priority = "stress-preview", "low"
+	} else if r.URL.Path == "/api/stress/orient" {
+		if !engineOffers(s.cfg.Tool, "--orient-for-strength") {
+			fail(w, 501, "strength_orient_unsupported")
+			return nil
+		}
+		req.Output = "strength-orient"
 	} else if req.Output != "gcode" && req.Output != "gcode.3mf" && req.Output != "3mf" && !(req.SupportFins && req.Output == "stl") {
 		fail(w, 400, "output_must_gcode_gcode")
 		return nil
@@ -587,6 +599,10 @@ func (s *Server) submitSpec(w http.ResponseWriter, r *http.Request, spec *SliceS
 		}
 		names[name] = true
 		req.Files = append(req.Files, name)
+		if j.inputs == nil {
+			j.inputs = map[string]string{}
+		}
+		j.inputs[name] = f.SHA256
 		writable := i == 0 && ext == ".3mf" && editProject
 		if err := s.blobs.stage(f.SHA256, filepath.Join(j.Dir, "input", name), writable); errors.Is(err, fs.ErrNotExist) {
 			missing = append(missing, f.SHA256)

@@ -19,6 +19,8 @@ set(core_sources
     AABBMesh.hpp
     AABBTreeIndirect.hpp
     AABBTreeLines.hpp
+    PackedOutline.hpp
+    PackedOutline.cpp
     Algorithm/LineSplit.cpp
     Algorithm/LineSplit.hpp
     Algorithm/RegionExpansion.cpp
@@ -140,7 +142,7 @@ set(core_sources
     FlushVolPredictor.cpp
     FlushVolPredictor.hpp
     format.hpp
-    Format/AssimpImport.cpp
+    Format/MeshCodecs.hpp
     Format/AssimpImport.hpp
     Format/objparser.cpp
     Format/objparser.hpp
@@ -219,6 +221,7 @@ set(core_sources
     MarchingSquares.hpp
     MaterialType.cpp
     MaterialType.hpp
+    MeshEdges.hpp
     MeshSplitImpl.hpp
     MinAreaBoundingBox.cpp
     MinAreaBoundingBox.hpp
@@ -262,6 +265,8 @@ set(core_sources
     Polyline.hpp
     Preset.cpp
     Preset.hpp
+    PreFlightProver.cpp
+    PreFlightProver.hpp
     PresetBundle.cpp
     PresetBundle.hpp
     PresetCacheFormat.cpp
@@ -422,6 +427,8 @@ set(libslic3r_sources
     Format/OBJ.hpp
     Format/ResourcePathUtils.hpp
     Format/STEP.cpp
+    Format/NativeStep.cpp
+    Format/NativeStep.hpp
     Format/STEP.hpp
     Format/STL.cpp
     Format/STL.hpp
@@ -503,6 +510,10 @@ set(libslic3r_sources
     FlexFill.hpp
     FlexSolver.cpp
     FlexSolver.hpp
+    StrengthOrient.cpp
+    StrengthOrient.hpp
+    WallStrips.cpp
+    WallStrips.hpp
     HoveringFeet.cpp
     HoveringFeet.hpp
     InsertPauses.cpp
@@ -512,7 +523,11 @@ set(libslic3r_sources
     JointGaps.cpp
     JointGaps.hpp
     Layer.cpp
+    LiveLayer.cpp
+    LiveLayer.hpp
     Layer.hpp
+    AllowedWorkers.hpp
+    LayerWorkQueue.hpp
     LayerGaps.cpp
     LayerGaps.hpp
     LayerRegion.cpp
@@ -540,6 +555,8 @@ set(libslic3r_sources
     PrintRegion.cpp
     RoundHoles.cpp
     RoundHoles.hpp
+    RepeatedLayers.cpp
+    RepeatedLayers.hpp
     SharedWalls.cpp
     SharedWalls.hpp
     SidewaysHoles.cpp
@@ -596,10 +613,14 @@ if (APPLE)
     list(APPEND core_sources MacUtils.mm)
 endif ()
 
+set(asm_dispatch_sources
+    Arachne/WallToolPaths.cpp Fill/FillGyroid.cpp Fill/FillRectilinear.cpp Geometry/Voronoi.cpp ShortestPath.cpp
+    FlatFaces.cpp LayerGaps.cpp MultiPoint.cpp PackedOutline.cpp Polygon.cpp PrintApply.cpp TriangleMesh.cpp
+    TriangleMeshSlicer.cpp asm/MeshAsm.cpp GCodeWriter.cpp GCode/SeamPlacer.cpp GCode/ThreadSeams.cpp GCode/MoveArchive.cpp)
 if (PANCAKE_X86_ASM)
-    list(APPEND core_sources asm/DouglasPeucker.S asm/DouglasPeucker3.S asm/PointInPolygon.S)
-    list(APPEND libslic3r_sources asm/EmitXYE.S asm/ThreadDistance.S)
-    set_property(SOURCE MultiPoint.cpp Polygon.cpp GCodeWriter.cpp GCode/SeamPlacer.cpp GCode/ThreadSeams.cpp GCode/MoveArchive.cpp APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
+    list(APPEND core_sources Fill/asmfill.S asm/DouglasPeucker.S asm/DouglasPeucker3.S asm/OutlineClear.S asm/PointInPolygon.S asm/VoronoiCentres.S asm/VoronoiQueue.S asm/WallOrder.S asm/MeshAsm.cpp asm/MeshAsm.hpp asm/asmmesh.S asm/asmseams.S asm/asmvoronoi.S asm/asmvoronoi.h)
+    list(APPEND libslic3r_sources asm/EmitXYE.S)
+    set_property(SOURCE ${asm_dispatch_sources} APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
     set_property(SOURCE GCode/MoveArchive.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 endif ()
 
@@ -609,6 +630,35 @@ add_library(libslic3r_fill STATIC ${fill_sources})
 add_library(libslic3r_nonplanar STATIC ${nonplanar_core_sources})
 add_library(libslic3r STATIC ${libslic3r_sources})
 set(libslic3r_modules libslic3r_core libslic3r_fill libslic3r_nonplanar libslic3r)
+if (SLIC3R_UNITY_BUILD)
+    set_target_properties(${libslic3r_modules} PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE 8)
+    set_source_files_properties(
+        ${asm_dispatch_sources}
+        AABBMesh.cpp AppConfig.cpp Arachne/SkeletalTrapezoidation.cpp ClipperUtils.cpp ClipperZUtils.cpp
+        Config.cpp Emboss.cpp Feature/FuzzySkin/FuzzySkin.cpp FilamentGroup.cpp Format/AssimpImport.cpp
+        Format/objparser.cpp Geometry.cpp Geometry/VoronoiOffset.cpp Geometry/VoronoiUtilsCgal.cpp IMEXHelpers.cpp MinAreaBoundingBox.cpp
+        miniz_extension.cpp PerimeterGenerator.cpp PlaceholderParser.cpp
+        Preset.cpp PresetBundle.cpp PrintConfig.cpp SLA/IndexedMesh.cpp
+        TriangleSelector.cpp utils.cpp WaveOverhangs/WaveOverhangs.cpp
+        Fill/FillAdaptive.cpp Fill/FillBase.cpp Fill/FillStaggered.cpp Fill/FillTpmsAdaptive.cpp
+        Arrange.cpp ArrangeGrid.cpp Brim.cpp calib.cpp CutUtils.cpp Fill/Fill.cpp
+        Format/3mf.cpp Format/AMF.cpp Format/bbs_3mf.cpp Format/DRC.cpp Format/OBJ.cpp Format/STEP.cpp Format/STL.cpp
+        GCode.cpp GCode/AvoidCrossingPerimeters.cpp GCode/ClearanceRepair.cpp GCode/ClearanceVerifier.cpp
+        GCode/ConformalEmit.cpp GCode/CoolingBuffer.cpp GCode/GCodeProcessor.cpp
+        GCode/ToolOrdering.cpp GCode/WipeTower.cpp GCode/WipeTower2.cpp
+        FlexFill.cpp FlexSolver.cpp LayerRegion.cpp SharedWalls.cpp Model.cpp MultiMaterialSegmentation.cpp Orient.cpp
+        Print.cpp PrintObject.cpp PrintObjectSlice.cpp Support/SupportCommon.cpp
+        Support/SupportMaterial.cpp Support/TreeModelVolumes.cpp Support/TreeSupport.cpp Support/TreeSupport3D.cpp
+        Nonplanar/FieldOrder.cpp Nonplanar/LayerFieldOpt.cpp Nonplanar/NpField.cpp Nonplanar/AutoMode.cpp
+        Nonplanar/Calibration.cpp Nonplanar/ConformalBottom.cpp Nonplanar/ConformalVolume.cpp
+        Nonplanar/RotarySkin.cpp Nonplanar/StrengthRoads.cpp Nonplanar/WaveVase.cpp
+        Nonplanar/ConformalLayers.cpp Nonplanar/ConformalShells.cpp Nonplanar/CurvedOverhang.cpp
+        Nonplanar/CurvedTopsSchedule.cpp Nonplanar/DeformSlice.cpp Nonplanar/LayerSources.cpp
+        Nonplanar/Multiplanar.cpp Nonplanar/MultiplanarConfirm.cpp Nonplanar/NativePrint.cpp
+        Nonplanar/OrientationField.cpp Nonplanar/PatchTools.cpp Nonplanar/ShellPaths.cpp Nonplanar/StressField.cpp
+        ${nonplanar_research_sources} ${nonplanar_research_core_sources} MacUtils.mm Format/ModelIO.mm
+        PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+endif ()
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${core_sources} ${fill_sources} ${nonplanar_core_sources}
     ${libslic3r_sources})
 
@@ -628,7 +678,12 @@ cmake_policy(POP)
 add_library(libslic3r_cgal OBJECT
     CutSurface.hpp CutSurface.cpp
     IntersectionPoints.hpp IntersectionPoints.cpp
-    MeshBoolean.hpp MeshBoolean.cpp
+    MeshBoolean.hpp
+    MeshBoolean_cgal.hpp MeshBoolean_cgal.cpp
+    MeshBoolean_igl.cpp
+    MeshBoolean_mcut.cpp
+    MeshBoolean_remesh.cpp
+    MeshBoolean_repair.cpp
     TryCatchSignal.hpp TryCatchSignal.cpp
     Triangulation.hpp Triangulation.cpp
 )
@@ -683,8 +738,30 @@ set(OpenCASCADE_DIR "${CMAKE_PREFIX_PATH}/lib/cmake/occt")
 find_package(OpenCASCADE REQUIRED)
 target_include_directories(libslic3r_core SYSTEM PUBLIC ${OpenCASCADE_INCLUDE_DIR})
 
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_property(GLOBAL PROPERTY FIND_LIBRARY_USE_LIB64_PATHS TRUE)
+endif ()
 find_package(JPEG REQUIRED)
 find_package(Draco REQUIRED)
+
+option(PANCAKE_MESH_FORMAT_PLUGIN "Load Assimp and Draco from a sibling Linux plugin" OFF)
+set(mesh_codec_sources Format/AssimpImport.cpp Format/DracoCodec.cpp)
+if (PANCAKE_MESH_FORMAT_PLUGIN)
+    if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "PANCAKE_MESH_FORMAT_PLUGIN requires Linux")
+    endif ()
+    add_library(pancake_assimp MODULE Format/MeshCodecPlugin.cpp ${mesh_codec_sources})
+    target_link_libraries(pancake_assimp PRIVATE assimp::assimp draco::draco admesh boost_libs ZLIB::ZLIB)
+    target_link_options(pancake_assimp PRIVATE -Wl,--exclude-libs,ALL -Wl,-z,defs)
+    set_target_properties(pancake_assimp PROPERTIES
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/fff_print")
+    target_sources(libslic3r_core PRIVATE Format/MeshCodecLoader.cpp)
+    add_dependencies(libslic3r_core pancake_assimp)
+else ()
+    target_sources(libslic3r_core PRIVATE ${mesh_codec_sources})
+endif ()
 
 set(OCCT_LIBS
     TKDESTEP
@@ -733,10 +810,12 @@ target_link_libraries(libslic3r_core
         libigl
         libnest2d
         miniz
-        assimp::assimp
     PRIVATE
         libslic3r_cgal
     )
+if (NOT PANCAKE_MESH_FORMAT_PLUGIN)
+    target_link_libraries(libslic3r_core PRIVATE assimp::assimp draco::draco)
+endif ()
 target_link_libraries(libslic3r_fill PUBLIC libslic3r_core)
 target_link_libraries(libslic3r_nonplanar PUBLIC libslic3r_core)
 target_link_libraries(libslic3r PUBLIC libslic3r_core PRIVATE libslic3r_fill libslic3r_nonplanar)
@@ -748,7 +827,6 @@ target_link_libraries(libslic3r_deps
         boost_libs
         cereal::cereal
         Clipper2
-        draco::draco
         glu-libtess
         JPEG::JPEG
         mcut
@@ -768,9 +846,6 @@ if(NOT WIN32)
         target_link_libraries(freetype INTERFACE ${FREETYPE_LIBRARIES})
     endif ()
     target_link_libraries(libslic3r_deps INTERFACE ${FREETYPE_LIBRARIES} ${ZLIB_LIBRARIES})
-    if (NOT APPLE)
-        target_link_libraries(libslic3r_deps INTERFACE fontconfig)
-    endif()
 endif()
 
 if (APPLE)
@@ -791,12 +866,13 @@ if (WIN32)
     target_compile_definitions(libslic3r_core PUBLIC "WIN32_LEAN_AND_MEAN=" "NOMINMAX")
 endif ()
 
+set_source_files_properties(ClipperZUtils.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 foreach (_module IN LISTS libslic3r_modules)
     target_link_libraries(${_module} PRIVATE libslic3r_deps)
     encoding_check(${_module})
     if (SLIC3R_PCH AND NOT SLIC3R_SYNTAXONLY)
         if (_module STREQUAL "libslic3r_core")
-            target_precompile_headers(${_module} PRIVATE pchheader.hpp)
+            target_precompile_headers(${_module} PRIVATE pchheader.hpp <clipper2/clipper.h> Point.hpp Polygon.hpp PrintConfig.hpp)
         else ()
             target_precompile_headers(${_module} REUSE_FROM libslic3r_core)
         endif ()

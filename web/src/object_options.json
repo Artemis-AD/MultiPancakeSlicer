@@ -169,7 +169,8 @@
 "nonplanar_stress_align_infill",
 "adaptive_stress_source",
 "adaptive_stress_max_density",
-"adaptive_stress_loads"
+"adaptive_stress_loads",
+"adaptive_stress_walls"
 ],
 "region": [
 "print_extruder_id",

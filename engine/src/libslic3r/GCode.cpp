@@ -1,5 +1,6 @@
 #include <typeinfo>
 #include <atomic>
+#include "Format/NativeStep.hpp"
 #include "libslic3r/Nonplanar/Research.hpp"
 #include <filesystem>
 #include "ArcFitter.hpp"
@@ -53,6 +54,8 @@
 #include "Line.hpp"
 #include "ObjectID.hpp"
 #include "Layer.hpp"
+#include "AllowedWorkers.hpp"
+#include "LayerWorkQueue.hpp"
 #include "LayerGaps.hpp"
 #include "VaseSlopes.hpp"
 #include "Polygon.hpp"
@@ -199,6 +202,7 @@ using namespace std::literals::string_view_literals;
 #include "Slicing.hpp"
 #include "ZRivets.hpp"
 #include "BrickWalls.hpp"
+#include "WallStrips.hpp"
 
 namespace fs = boost::filesystem;
 
@@ -2732,7 +2736,7 @@ static void set_mass_locator(GCodeProcessor &processor, const Print &print)
             object_masses[o.first_instance + instance].assembly = assembly;
         bodies_total += int(count * object->instances().size());
         std::vector<std::optional<IslandLocator>> islands(layers.size());
-        tbb::parallel_for(size_t(0), layers.size(), [&layers, &islands](size_t i) {
+        LayerWorkQueue(layers).run([&layers, &islands](size_t i) {
             const LoadedLayer loaded(*layers[i], Layer::Slices);
             islands[i].emplace(layers[i]->lslices, scaled<coord_t>(1.));
             islands[i]->keep(layers[i]->lslices, false);
@@ -2764,7 +2768,7 @@ static void set_mass_locator(GCodeProcessor &processor, const Print &print)
                 o.crowded.back() = j != i && boxes[i].overlap(boxes[j]);
         }
         if (std::find(o.crowded.begin(), o.crowded.end(), true) != o.crowded.end())
-            tbb::parallel_for(size_t(0), o.islands.size(), [&o](size_t i) {
+            LayerWorkQueue(o.object->layers()).run([&o](size_t i) {
                 const Layer      &layer = *o.object->layers()[i];
                 const LoadedLayer loaded(layer, Layer::Slices);
                 o.islands[i].keep(layer.lslices, true);
@@ -3748,7 +3752,9 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         std::vector<int> physicial_first_filaments;
         physicial_first_filaments.resize(filaments.size());
         for (int extruder_id = 0; extruder_id < filaments.size(); extruder_id++) {
-            physicial_first_filaments[config.physical_extruder_map.get_at(extruder_id)] = filaments[extruder_id];
+            const int physical_id = config.physical_extruder_map.get_at(extruder_id);
+            if (physical_id >= 0 && physical_id < (int) physicial_first_filaments.size())
+                physicial_first_filaments[physical_id] = filaments[extruder_id];
         }
         filaments = physicial_first_filaments;
     };
@@ -5053,8 +5059,8 @@ static void unpack_layers(const Print &print, const std::pair<coordf_t, std::vec
 class PrintedLayers
 {
 public:
-    PrintedLayers(bool release, size_t layers, SeamPlacer &seams, const ExtrusionQualityEstimator &estimator)
-        : m_release(release), m_trim_every(std::max<size_t>(8, layers / 16)), m_seams(seams), m_estimator(estimator)
+    PrintedLayers(bool release, bool low_memory, size_t layers, SeamPlacer &seams, const ExtrusionQualityEstimator &estimator)
+        : m_release(release), m_trim_every(low_memory ? std::max<size_t>(8, layers / 16) : layers), m_seams(seams), m_estimator(estimator)
     {}
     void written(const std::vector<GCode::LayerToPrint> &layers)
     {
@@ -5414,7 +5420,7 @@ void GCode::process_layers(
         m_writer.set_force_normal_lift(true);
     size_t layer_to_print_idx = 0;
     RecycledBuffers recycled;
-    PrintedLayers printed_layers(m_release_printed, layers_to_print.size(), m_seam_placer, m_extrusion_quality_estimator);
+    PrintedLayers printed_layers(m_release_printed, print.memory_use() == Print::MemoryUse::Low, layers_to_print.size(), m_seam_placer, m_extrusion_quality_estimator);
     m_short_speed_lines = !m_spiral_vase && !m_pressure_equalizer;
     AheadWriters ahead_writers(*this, print, &print_object_instances_ordering, size_t(-1), recycled);
     for (size_t i = 0; i < layers_to_print.size(); ++i)
@@ -5485,7 +5491,7 @@ void GCode::process_layers(
     
     const auto output = output_filters(output_stream, recycled, [&printed_layers](size_t text) { printed_layers.estimated(text); });
     const size_t layers_in_flight = export_layers_in_flight(print, m_release_printed);
-    tbb::task_arena arena(m_release_printed ? std::min(int(layers_in_flight), tbb::this_task_arena::max_concurrency()) : tbb::task_arena::automatic);
+    tbb::task_arena arena(m_release_printed ? std::min(int(layers_in_flight), allowed_workers()) : tbb::task_arena::automatic);
 
     const auto fan_mover = tbb::make_filter<std::string, std::string>(slic3r_tbb_filtermode::serial_in_order,
             [&fan_mover = this->m_fan_mover, &config = this->config(), &writer = this->m_writer](std::string in)->std::string {
@@ -5588,7 +5594,7 @@ void GCode::process_layers(
     
     const auto output = output_filters(output_stream, recycled, [](size_t) {});
     const size_t layers_in_flight = export_layers_in_flight(print, m_release_printed);
-    tbb::task_arena arena(m_release_printed ? std::min(int(layers_in_flight), tbb::this_task_arena::max_concurrency()) : tbb::task_arena::automatic);
+    tbb::task_arena arena(m_release_printed ? std::min(int(layers_in_flight), allowed_workers()) : tbb::task_arena::automatic);
 
     const auto fan_mover = tbb::make_filter<std::string, std::string>(slic3r_tbb_filtermode::serial_in_order,
         [&fan_mover = this->m_fan_mover, &config = this->config(), &writer = this->m_writer](std::string in)->std::string {
@@ -8535,6 +8541,8 @@ void GCode::append_full_config(const Print &print, std::string &str)
         return object->config().nonplanar_mode.value == NonplanarMode::Stress;
     });
     const bool flex = std::any_of(print.objects().begin(), print.objects().end(), [](const PrintObject *object) {
+        if (object->config().adaptive_stress_walls.value > 0)
+            return true;
         for (size_t i = 0; i < object->num_printing_regions(); ++i)
             if (object->printing_region(i).config().adaptive_stress_infill.value)
                 return true;
@@ -8772,6 +8780,16 @@ void GCode::extrude_loop(std::string&                               gcode,
     ExtrusionPaths paths;
     loop.clip_end(clip_length, &paths);
     if (paths.empty()) return;
+    if (paths.size() == 1 && paths.front().role() == erExternalPerimeter && m_layer && m_config.enable_arc_fitting &&
+        !enable_seam_slope && !conformal_loop && !loop.brick && !m_config.spiral_mode && !should_disable_arc_fitting() &&
+        (m_config.fuzzy_skin == FuzzySkinType::None || m_config.fuzzy_skin == FuzzySkinType::Disabled_fuzzy)) {
+        if (auto *step = NativeStep::find(m_layer->object())) {
+            const auto &cfg = m_layer->object()->config();
+            if (cfg.xy_hole_compensation == 0. && cfg.xy_contour_compensation == 0. &&
+                (cfg.elefant_foot_compensation == 0. || int(m_layer->id()) >= cfg.elefant_foot_compensation_layers.value))
+                step->restore_wall(paths.front(), m_layer->slice_z, is_hole, unscale_(clip_length));
+        }
+    }
 
     double small_peri_speed = -1;
     if (speed == -1 && loop_length_at_most(loop, SMALL_PERIMETER_LENGTH(NOZZLE_CONFIG(small_perimeter_threshold)))) {
@@ -10084,7 +10102,7 @@ void GCode::extrude_infill(std::string &gcode, const Print &print, const std::ve
     std::vector<const ExtrusionEntity*>           extrusions;
     std::vector<std::unique_ptr<ExtrusionEntity>> reversed;
     const std::string                             extrusion_name = ironing ? "ironing" : "infill";
-    std::vector<const ExtrusionEntity*>           pours;
+    std::vector<const ExtrusionEntity*>           pours, strips;
     for (const ObjectByExtruder::Island::Region &region : by_region)
         if (! region.infills.empty()) {
             if (this->joins_ahead(gcode, size_t(&region - by_region.data()), 0))
@@ -10092,8 +10110,12 @@ void GCode::extrude_infill(std::string &gcode, const Print &print, const std::ve
             extrusions.clear();
             extrusions.reserve(region.infills.size());
             pours.clear();
+            strips.clear();
             for (const ExtrusionEntity *ee : region.infills)
-                if (!ironing && is_z_rivet_pour(*ee))
+                if (is_wall_strip(*ee)) {
+                    if (!ironing)
+                        strips.emplace_back(ee);
+                } else if (!ironing && is_z_rivet_pour(*ee))
                     pours.emplace_back(ee);
                 else if ((ee->role() == erIroning) == ironing && staggered_line(*ee).raise() == 0. &&
                     !(curved_tops_mode(m_config.nonplanar_mode.value) && has_nonplanar_source(*ee))) {
@@ -10103,6 +10125,14 @@ void GCode::extrude_infill(std::string &gcode, const Print &print, const std::ve
                     else
                         extrusions.emplace_back(ee);
                 }
+            if (!strips.empty()) {
+                this->apply_region_config(print.get_print_region(&region - &by_region.front()));
+                std::vector<std::unique_ptr<ExtrusionEntity>> unused;
+                chain_and_reorder_extrusion_entities(strips, m_last_pos.to_point(), unused);
+                for (const ExtrusionEntity *strip : strips)
+                    for (const ExtrusionEntity *line : static_cast<const ExtrusionEntityCollection *>(strip)->entities)
+                        this->extrude_entity(gcode, *line, "perimeter");
+            }
             if (! extrusions.empty()) {
                 this->apply_region_config(print.get_print_region(&region - &by_region.front()));
                 const bool fallback = m_layer != nullptr && m_layer->object()->curved_fallback_zaa();
@@ -13004,14 +13034,15 @@ void GCode::_extrude(std::string &gcode, const ExtrusionPath &path, const std::s
             throw Slic3r::InvalidArgument("Invalid speed");
         }
     }
-    double filament_max_volumetric_speed = FILAMENT_CONFIG(filament_max_volumetric_speed);
-    if (FILAMENT_CONFIG(filament_adaptive_volumetric_speed)){
-        double fitted_value = calc_max_volumetric_speed(path.height, path.width, FILAMENT_CONFIG(volumetric_speed_coefficients));
-        filament_max_volumetric_speed = std::min(filament_max_volumetric_speed, fitted_value);
+    double max_flow = FILAMENT_CONFIG(filament_max_volumetric_speed);
+    if (FILAMENT_CONFIG(filament_adaptive_volumetric_speed)) {
+        const double fit = calc_max_volumetric_speed(path.height, path.width, FILAMENT_CONFIG(volumetric_speed_coefficients));
+        if (fit > 0. && fit < std::numeric_limits<double>::max() && (max_flow <= 0. || fit < max_flow))
+            max_flow = fit;
     }
-
+    const double flow_speed_limit = max_flow > 0. && _mm3_per_mm > 0. ? max_flow / _mm3_per_mm : std::numeric_limits<double>::max();
     if (speed == 0)
-        speed = filament_max_volumetric_speed / _mm3_per_mm;
+        speed = max_flow / _mm3_per_mm;
     const double curved_shell_speed = z_absolute && path.nonplanar_source ? 0.01 * m_config.nonplanar_curved_shell_speed.value : 1.;
     if (curved_shell_speed > 1.)
         speed *= curved_shell_speed;
@@ -13064,38 +13095,15 @@ void GCode::_extrude(std::string &gcode, const ExtrusionPath &path, const std::s
         if (skirt_speed > 0.0)
         speed = skirt_speed;
     }
-    if (FILAMENT_CONFIG(filament_max_volumetric_speed) > 0) {
-        speed = std::min(speed, FILAMENT_CONFIG(filament_max_volumetric_speed) / _mm3_per_mm);
-    }
-{
-    double ref_speed = speed;
-    if (path.role() == erExternalPerimeter && !m_emitting_loop_pile
-        && m_config.resonance_avoidance.value) {
-
-        if (ref_speed > m_config.max_resonance_avoidance_speed.value) {
-            m_resonance_avoidance = false;
-        }
-
-        if (FILAMENT_CONFIG(filament_max_volumetric_speed) > 0) {
-            speed = std::min(
-                speed,
-                FILAMENT_CONFIG(filament_max_volumetric_speed) / _mm3_per_mm
-            );
-        }
-
-        if (m_resonance_avoidance && speed < m_config.max_resonance_avoidance_speed.value) {
-            if (speed < m_config.min_resonance_avoidance_speed.value +
-                            ((m_config.max_resonance_avoidance_speed.value - m_config.min_resonance_avoidance_speed.value) / 2)) {
-                speed = std::min(speed, m_config.min_resonance_avoidance_speed.value);
-            } else {
-                speed = m_config.max_resonance_avoidance_speed.value;
-            }
-        }
-
+    speed = std::min(speed, flow_speed_limit);
+    if (path.role() == erExternalPerimeter && !m_emitting_loop_pile && m_config.resonance_avoidance.value) {
+        const double low  = m_config.min_resonance_avoidance_speed.value;
+        const double high = m_config.max_resonance_avoidance_speed.value;
+        if (m_resonance_avoidance && speed < high)
+            speed = high > flow_speed_limit || speed < (low + high) / 2. ? std::min(speed, low) : high;
         m_resonance_avoidance = true;
     }
-}
-    
+
     bool variable_speed = false;
     std::vector<ProcessedPoint> new_points {};
 
@@ -13278,6 +13286,12 @@ void GCode::_extrude(std::string &gcode, const ExtrusionPath &path, const std::s
       const float overlap_threshold = overhang_fan_overlap_threshold(overhang_fan_threshold);
       return overlap_threshold >= 0.f && overlap <= overlap_threshold;
     };
+
+    if (variable_speed && path.role() == erExternalPerimeter && !path.polyline.fitting_result.empty() &&
+        m_layer && NativeStep::find(m_layer->object()) && std::all_of(new_points.begin(), new_points.end(), [&](const ProcessedPoint &point) {
+            return std::abs(point.speed - speed) < EPSILON && !check_overhang_fan(point.overlap, path.role());
+        }))
+        variable_speed = false;
 
     static const std::string speed_markers[] = { "", ";_EXTRUDE_SET_SPEED", ";_EXTRUDE_SET_SPEED;_EXTERNAL_PERIMETER" };
     const std::string &comment = speed_markers[!m_enable_cooling_markers || m_emitting_loop_pile ? 0 : is_external_perimeter(path.role()) ? 2 : 1];

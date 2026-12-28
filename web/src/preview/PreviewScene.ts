@@ -14,6 +14,8 @@ import { binOf, type SurfaceGrid } from './surface-grid';
 import { toolAxis } from './pose';
 import { VOXEL_MM, voxelCentre } from './results';
 import { takePreviewCanvas } from './warm-canvas';
+import { KEPT_ROLES, SUPPORT_ROLES, type LiveFrame } from './live-frame';
+import { MoveType } from './format';
 
 const SURFACE_LIFT_MM = 0.15;
 
@@ -21,6 +23,20 @@ const FRAME_BUDGET_MS = 14;
 const RECOLOR_SLICE_MS = 14;
 const RECOLOR_STEP = 524288;
 const STILL_MS = 250;
+const MARK_PX = 22;
+const MARK_VIEW_MM = 18;
+
+function markShape() {
+  const shape = new THREE.Shape().absarc(0, 0, 1, 0, Math.PI * 2, false);
+  shape.holes.push(new THREE.Path().absarc(0, 0, 0.8, 0, Math.PI * 2, true));
+  const bars = [0, 1, 2, 3].map((k) => {
+    const [c, s] = [[1, 0], [0, 1], [-1, 0], [0, -1]][k];
+    const bar = new THREE.Shape();
+    [[0.9, -0.1], [1.5, -0.1], [1.5, 0.1], [0.9, 0.1]].forEach(([x, y], i) => bar[i ? 'lineTo' : 'moveTo'](x * c - y * s, x * s + y * c));
+    return bar;
+  });
+  return new THREE.ShapeGeometry([shape, ...bars], 32);
+}
 const REDRAW_MS = 250;
 
 export class PreviewScene {
@@ -32,6 +48,8 @@ export class PreviewScene {
   private segments: SegmentRenderer;
   private back: { data: PreviewData; segments: SegmentRenderer; uploaded: number; colorCtx: ColorContext | null } | null = null;
   private spare: SegmentRenderer | null = null;
+  private live: { frame: LiveFrame; segments: SegmentRenderer; range: [number, number]; cut: number } | null = null;
+  private liveSegments: SegmentRenderer | null = null;
   private removed: { mesh: THREE.InstancedMesh; z: Float32Array } | null = null;
   private overlay = new THREE.Group();
   private disposed = false;
@@ -53,6 +71,7 @@ export class PreviewScene {
   private shellMat = new THREE.MeshStandardMaterial({ color: sceneColors().shell, transparent: true, opacity: 0.35, depthWrite: false, roughness: 0.8 });
   private tool: THREE.Mesh;
   private surface: { mesh: THREE.Mesh; cells: Uint32Array; grid: SurfaceGrid } | null = null;
+  private marks = new THREE.Scene();
   private data: PreviewData | null = null;
   private uploaded = 0;
   private draw: DrawState = { range: [0, 0], roleMask: -1, typeMask: 0, optionMask: 0 };
@@ -203,6 +222,9 @@ export class PreviewScene {
     const b = this.back;
     if (!b) return;
     this.spare = this.segments;
+    this.spare.clear();
+    if (this.recoloring) cancelAnimationFrame(this.recoloring.frame);
+    this.recoloring = null;
     this.segments = b.segments;
     this.data = b.data;
     this.uploaded = b.uploaded;
@@ -216,6 +238,24 @@ export class PreviewScene {
     if (!this.back) return;
     this.spare = this.back.segments;
     this.back = null;
+  }
+
+  setLive(frame: LiveFrame | null, range: [number, number] = [0, 0], cut = 0) {
+    if (!frame || !this.data) {
+      if (!this.live) return;
+      this.live = null;
+      this.liveSegments?.clear();
+      this.request();
+      return;
+    }
+    const segments = this.liveSegments ??= new SegmentRenderer(this.renderer);
+    if (this.live?.frame !== frame) {
+      segments.reset(frame.data);
+      segments.addChunk(0, frame.data.loaded);
+      if (this.colorCtx) segments.recolorRange(this.colorCtx, 0, frame.data.loaded);
+    }
+    this.live = { frame, segments, range, cut };
+    this.request();
   }
 
   showDiff(color: [number, number, number] | null) {
@@ -272,7 +312,22 @@ export class PreviewScene {
     }
   }
 
+  private renderSegments(viewportHeight: number) {
+    const l = this.live;
+    if (!l) return this.segments.render(this.camera, this.draw, viewportHeight);
+    const { range, roleMask, typeMask, optionMask } = this.draw;
+    if (l.frame.kind === 'seams') {
+      this.segments.render(this.camera, { ...this.draw, optionMask: optionMask & ~(1 << MoveType.Seam) }, viewportHeight);
+      l.segments.render(this.camera, { ...this.draw, range: l.range, typeMask: 0, optionMask: optionMask & (1 << MoveType.Seam) }, viewportHeight);
+      return;
+    }
+    this.segments.render(this.camera, { ...this.draw, range: [range[0], l.cut] }, viewportHeight);
+    this.segments.render(this.camera, { ...this.draw, range: [l.cut, range[1]], roleMask: roleMask & (KEPT_ROLES | (l.frame.support ? 0 : SUPPORT_ROLES)) }, viewportHeight);
+    l.segments.render(this.camera, { ...this.draw, range: l.range, typeMask: typeMask & (1 << MoveType.Extrude), optionMask: 0 }, viewportHeight);
+  }
+
   clear() {
+    this.setLive(null);
     this.dropBack();
     this.spare?.clear();
     this.segments.clear();
@@ -281,6 +336,7 @@ export class PreviewScene {
     this.colorCtx = null;
     this.setSurface(null);
     this.setRemoved(null);
+    this.setMark(null);
     this.data = null;
     this.uploaded = 0;
     this.tool.visible = false;
@@ -313,6 +369,7 @@ export class PreviewScene {
     this.colorCtx = ctx;
     this.colorKeyed = key;
     this.draw = { ...this.draw, needsActual: EXTENDED_VIEWS.has(ctx.view) };
+    if (this.live) this.live.segments.recolorRange(ctx, 0, this.live.frame.data.loaded);
     const d = this.data;
     if (!d || same) {
       this.request();
@@ -405,6 +462,39 @@ export class PreviewScene {
   fit(min: THREE.Vector3, max: THREE.Vector3) {
     this.views.fit(new THREE.Box3(min, max));
     this.request();
+  }
+
+  setMark(at: [number, number, number] | null, color = '--danger') {
+    for (const child of [...this.marks.children] as THREE.Mesh[]) {
+      child.geometry.dispose();
+      (child.material as THREE.Material).dispose();
+      this.marks.remove(child);
+    }
+    if (at) {
+      const css = getComputedStyle(document.documentElement).getPropertyValue(color).trim();
+      const ring = new THREE.Mesh(markShape(), new THREE.MeshBasicMaterial({ color: css, depthTest: false, side: THREE.DoubleSide }));
+      ring.position.set(...at);
+      ring.frustumCulled = false;
+      this.marks.add(ring);
+      const around = new THREE.Vector3(MARK_VIEW_MM, MARK_VIEW_MM, MARK_VIEW_MM / 2);
+      this.views.fit(new THREE.Box3(ring.position.clone().sub(around), ring.position.clone().add(around)));
+    }
+    this.request();
+  }
+
+  get mark() { return this.marks.children[0]?.position.toArray() ?? null; }
+
+  private renderMark() {
+    const ring = this.marks.children[0];
+    if (!ring) return;
+    ring.quaternion.copy(this.camera.quaternion);
+    const pixel = this.camera instanceof THREE.PerspectiveCamera
+      ? 2 * Math.tan(this.camera.fov * Math.PI / 360) * this.camera.position.distanceTo(ring.position) / this.hostH
+      : (this.camera.top - this.camera.bottom) / this.camera.zoom / this.hostH;
+    ring.scale.setScalar(MARK_PX * pixel);
+    this.renderer.autoClear = false;
+    this.renderer.render(this.marks, this.camera);
+    this.renderer.autoClear = true;
   }
 
   setSurface(grid: SurfaceGrid | null) {
@@ -509,7 +599,7 @@ export class PreviewScene {
     this.overlay.visible = false;
     showBedFor(this.bed, this.camera);
     this.renderer.render(this.scene, this.camera);
-    if (this.data) this.segments.render(this.camera, this.draw, Math.round(this.renderer.domElement.height * scale));
+    if (this.data) this.renderSegments(Math.round(this.renderer.domElement.height * scale));
     const removed = !!this.removed && this.diffVisible;
     if (this.shells.children.length || removed) {
       this.shells.visible = true;
@@ -524,6 +614,7 @@ export class PreviewScene {
       if (this.bed) this.bed.visible = bedVisible!;
       this.tool.visible = tv;
     }
+    this.renderMark();
     if (scale < 1) {
       this.stretch(gl, scale);
       this.renderer.setViewport(0, 0, w, h);
@@ -648,7 +739,9 @@ void main() { frag = texture(tex, uv * scale); }`);
     this.segments.dispose();
     this.back?.segments.dispose();
     this.spare?.dispose();
+    this.liveSegments?.dispose();
     this.setRemoved(null);
+    this.setMark(null);
     this.views.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();

@@ -79,18 +79,10 @@ jobs:
         run: |
           extra=()
           if [ "${{ steps.deps.outputs.hit }}" = false ] && [ "${{ steps.deps-cache.outputs.cache-hit }}" != true ]; then extra+=(--deps-tools); fi
-          .github/scripts/build/apt-install.sh build-essential cmake ninja-build pkgconf ccache --engine-libs "${extra[@]}"
+          .github/scripts/build/apt-install.sh build-essential cmake ninja-build pkgconf ccache mold --engine-libs "${extra[@]}"
       - name: Install build tools (Windows)
         if: steps.engine.outputs.hit == 'false' && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $need = @('ccache')
-          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { $need += 'ninja' }
-          if ('${{ steps.deps.outputs.hit }}' -eq 'false' -and '${{ steps.deps-cache.outputs.cache-hit }}' -ne 'true') { $need += 'nasm' }
-          choco install @need --no-progress -y
-          python -m pip install --quiet 'cmake<4.3'
-          python -c "import cmake; print(cmake.CMAKE_BIN_DIR)" >> $env:GITHUB_PATH
-          if (Test-Path 'C:\Program Files\NASM') { 'C:\Program Files\NASM' >> $env:GITHUB_PATH }
+        run: .github/scripts/build/engine-tools-win.sh ${{ steps.deps.outputs.hit == 'false' && steps.deps-cache.outputs.cache-hit != 'true' }}
       - name: Resume deps prefix
         id: resume
         if: steps.engine.outputs.hit == 'false' && steps.deps.outputs.hit == 'false' && inputs.deps_from_run != ''

@@ -299,7 +299,7 @@ export function objectLoads(o: PlateObject): StressLoads | null {
   return loads && (!loads.size || sameSize(loads.size, partSize(o))) ? loads : null;
 }
 
-export const storedLoads = (o: PlateObject, l: StressLoads) => writeLoads({ anchors: l.anchors, loads: l.loads, size: partSize(o).map((v) => +v.toFixed(3)) as P3 });
+export const storedLoads = (o: PlateObject, l: StressLoads) => writeLoads({ anchors: l.anchors, loads: l.loads, size: partSize(o).map((v) => +v.toFixed(3)) as P3, ...(l.preset ? { preset: l.preset } : {}) });
 
 export function engineSettings(o: PlateObject, m: THREE.Matrix4): PlateObject['settings'] {
   if (o.settings[LOADS] === undefined) return o.settings;

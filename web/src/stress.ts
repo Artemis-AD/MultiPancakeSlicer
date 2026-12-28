@@ -4,7 +4,7 @@ import { mutation, type ApiError } from './api/access';
 import { blobDigest, withBlobs } from './api/blobs';
 import type { Config, ConfigValue } from './api/types';
 import { savePreferences, preferenceJson } from './saved-preferences';
-import { ADAPTIVE, ADAPTIVE_SOURCE } from './plater/stressLoads';
+import { ADAPTIVE, ADAPTIVE_SOURCE, WALLS } from './plater/stressLoads';
 import { effectiveConfig, type PlateObject, type State } from './state/store';
 
 export const STRESS_FILE = 'nonplanar_stress_file', STRESS_THRESHOLD = 'nonplanar_stress_threshold', STRESS_RATIO = 'nonplanar_stress_tension_ratio';
@@ -45,7 +45,7 @@ export function followsStress(s: State): (o: PlateObject) => boolean {
 const isOn = (v: ConfigValue | undefined) => ['1', 'true'].includes(text(v));
 export function readsStressFile(s: State): (o: PlateObject) => boolean {
   const process = effectiveConfig(s, 'process'), layers = followsStress(s);
-  return (o) => layers(o) || isOn(o.settings[ADAPTIVE] ?? process[ADAPTIVE]) && text(o.settings[ADAPTIVE_SOURCE] ?? process[ADAPTIVE_SOURCE]) === 'file';
+  return (o) => layers(o) || (s.gizmo === 'loads' || isOn(o.settings[ADAPTIVE] ?? process[ADAPTIVE]) || Number(text(o.settings[WALLS] ?? process[WALLS])) > 0) && text(o.settings[ADAPTIVE_SOURCE] ?? process[ADAPTIVE_SOURCE]) === 'file';
 }
 
 let previews = true;

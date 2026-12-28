@@ -2,11 +2,12 @@ import { unescapeConfigString } from '../config-values';
 import type { ConfigValue } from '../api/types';
 
 export const ADAPTIVE = 'adaptive_stress_infill', ADAPTIVE_SOURCE = 'adaptive_stress_source';
-export const ADAPTIVE_MAX = 'adaptive_stress_max_density', LOADS = 'adaptive_stress_loads';
+export const ADAPTIVE_MAX = 'adaptive_stress_max_density', LOADS = 'adaptive_stress_loads', WALLS = 'adaptive_stress_walls';
 
 export type P3 = [number, number, number];
 export interface StressRegion { points: P3[]; radius: number; force?: P3 }
-export interface StressLoads { anchors: StressRegion[]; loads: StressRegion[]; size?: P3 }
+export type LoadCase = 'cantilever' | 'top';
+export interface StressLoads { anchors: StressRegion[]; loads: StressRegion[]; size?: P3; preset?: LoadCase }
 
 const vector = (v: unknown): v is P3 => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
 const region = (v: unknown, load: boolean): v is StressRegion => {
@@ -24,7 +25,7 @@ export function readLoads(value: ConfigValue | undefined): StressLoads | null {
   try {
     const raw = JSON.parse(text.includes('\\"') ? unescapeConfigString(text) : text) as Partial<StressLoads>;
     const anchors = (raw.anchors ?? []).filter((r) => region(r, false)), forces = (raw.loads ?? []).filter((r) => region(r, true));
-    if (anchors.length + forces.length) loads = { anchors, loads: forces, ...(vector(raw.size) ? { size: raw.size } : {}) };
+    if (anchors.length + forces.length) loads = { anchors, loads: forces, ...(vector(raw.size) ? { size: raw.size } : {}), ...(raw.preset === 'cantilever' || raw.preset === 'top' ? { preset: raw.preset } : {}) };
   } catch {
     loads = null;
   }

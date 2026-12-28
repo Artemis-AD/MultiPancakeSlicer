@@ -398,59 +398,36 @@ using VoronoiSite = boost::polygon::detail::site_event<boost::int32_t>;
 
 struct VoronoiCircle : boost::polygon::detail::circle_event<double>
 {
-    enum Shape : uint8_t { TwoPointsAndSegment, PointAndTwoSegments, ThreeSegments };
-    enum Part : uint8_t { CentreX = 1, CentreY = 2 };
+    enum Shape : uint8_t { ThreePoints, TwoPointsAndSegment, PointAndTwoSegments, ThreeSegments };
+    enum Part : uint8_t { CentreX = 1, CentreY = 2, LowerX = 4 };
 
     VoronoiCircle() = default;
     VoronoiCircle(double x, double y, double lower_x) : boost::polygon::detail::circle_event<double>(x, y, lower_x) {}
 
-    uint32_t sites[3] = {};
-    Shape    shape    = TwoPointsAndSegment;
-    uint8_t  index    = 0;
-    uint8_t  pending  = 0;
+    uint8_t pending = 0;
 };
 
 template<typename Site, typename Circle> struct VoronoiCircleMaker
 {
     using Exact = typename boost::polygon::detail::voronoi_predicates<VoronoiNumbers>::template mp_circle_formation_functor<Site, Circle>;
 
-    template<typename Sites> static void settle(VoronoiCircle &circle, const Sites &sites)
+    static bool meets_corner(const Site &site1, const Site &site2, const Site &site3)
     {
-        if (circle.pending == 0)
-            return;
-        const auto site_of = [&circle, &sites](int i) {
-            Site site = sites[circle.sites[i] >> 1];
-            if (circle.sites[i] & 1)
-                site.inverse();
-            return site;
+        const auto cross = [](int64_t ax, int64_t ay, int64_t bx, int64_t by) { return ax * by - ay * bx; };
+        const auto on    = [&site1, &cross](const Site &line) {
+            return cross(int64_t(line.x1()) - line.x0(), int64_t(line.y1()) - line.y0(), int64_t(site1.x()) - line.x0(), int64_t(site1.y()) - line.y0()) == 0;
         };
-        const uint8_t pending = std::exchange(circle.pending, uint8_t(0));
-        const bool    x = (pending & VoronoiCircle::CentreX) != 0, y = (pending & VoronoiCircle::CentreY) != 0;
-        VoronoiCircle settled = circle;
-        compute(circle.shape, site_of(0), site_of(1), site_of(2), circle.index, settled, x, y, false);
-        if (x)
-            circle.x(settled.x());
-        if (y)
-            circle.y(settled.y());
+        return on(site2) && on(site3) &&
+               cross(int64_t(site2.x1()) - site2.x0(), int64_t(site2.y1()) - site2.y0(), int64_t(site3.x1()) - site3.x0(), int64_t(site3.y1()) - site3.y0()) != 0;
     }
 
     static void form(VoronoiCircle::Shape shape, const Site &site1, const Site &site2, const Site &site3, int index, Circle &circle, bool recompute_x, bool recompute_y, bool recompute_lower_x)
     {
         if constexpr (std::is_same_v<Circle, VoronoiCircle>) {
-            if (shape == VoronoiCircle::PointAndTwoSegments && !recompute_lower_x) {
-                compute(shape, site1, site2, site3, index, circle, recompute_x, recompute_y, false);
-                return;
-            }
-            const auto upright = [](const Site &site) { return site.is_segment() && site.x0() == site.x1(); };
-            const bool y_now   = recompute_y && (upright(site1) || upright(site2) || upright(site3));
-            if (y_now || recompute_lower_x)
-                compute(shape, site1, site2, site3, index, circle, false, y_now, recompute_lower_x);
-            circle.pending = uint8_t((recompute_x ? VoronoiCircle::CentreX : 0) | (recompute_y && !y_now ? VoronoiCircle::CentreY : 0));
-            circle.shape   = shape;
-            circle.index   = uint8_t(index);
-            int i = 0;
-            for (const Site *site : { &site1, &site2, &site3 })
-                circle.sites[i++] = uint32_t(site->sorted_index() << 1) | uint32_t(site->is_inverse());
+            if (shape == VoronoiCircle::PointAndTwoSegments && meets_corner(site1, site2, site3))
+                compute(shape, site1, site2, site3, index, circle, true, true, true);
+            else
+                circle.pending = uint8_t((recompute_x || (recompute_lower_x && shape == VoronoiCircle::ThreePoints) ? VoronoiCircle::CentreX : 0) | (recompute_y ? VoronoiCircle::CentreY : 0) | (recompute_lower_x ? VoronoiCircle::LowerX : 0));
         } else
             compute(shape, site1, site2, site3, index, circle, recompute_x, recompute_y, recompute_lower_x);
     }
@@ -458,6 +435,9 @@ template<typename Site, typename Circle> struct VoronoiCircleMaker
     static void compute(VoronoiCircle::Shape shape, const Site &site1, const Site &site2, const Site &site3, int index, Circle &circle, bool recompute_x, bool recompute_y, bool recompute_lower_x)
     {
         switch (shape) {
+        case VoronoiCircle::ThreePoints:
+            Exact().ppp(site1, site2, site3, circle, recompute_x, recompute_y, recompute_lower_x);
+            break;
         case VoronoiCircle::TwoPointsAndSegment:
             if (!Circles::two_points_and_segment(site1, site2, site3, index, circle, recompute_x, recompute_y, recompute_lower_x))
                 Exact().pps(site1, site2, site3, index, circle, recompute_x, recompute_y, recompute_lower_x);
@@ -487,6 +467,11 @@ class voronoi_predicates<Slic3r::Geometry::VoronoiTraits>::mp_circle_formation_f
     using Maker = Slic3r::Geometry::VoronoiCircleMaker<Site, Circle>;
 
 public:
+    void ppp(const Site &site1, const Site &site2, const Site &site3, Circle &circle, bool recompute_x, bool recompute_y, bool recompute_lower_x)
+    {
+        Maker::form(Shape::ThreePoints, site1, site2, site3, 0, circle, recompute_x, recompute_y, recompute_lower_x);
+    }
+
     void pps(const Site &site1, const Site &site2, const Site &site3, int segment_index, Circle &circle, bool recompute_x, bool recompute_y, bool recompute_lower_x)
     {
         Maker::form(Shape::TwoPointsAndSegment, site1, site2, site3, segment_index, circle, recompute_x, recompute_y, recompute_lower_x);

@@ -68,6 +68,8 @@ type Config struct {
 	LowMemory             bool
 	JobMemoryMB           int
 	StageCacheMB          int
+	LiveEngines           int
+	LiveMemoryMB          int
 	ResultCacheMB         int
 	UploadCacheMB         int
 	MaxSavedJobs          int
@@ -192,7 +194,7 @@ func parseConfig(flags *flag.FlagSet, args []string) Config {
 	flags.BoolVar(&c.RequestLog, "request-log", envBool("ORCA_WEB_REQUEST_LOG"), "JSON request logging (ORCA_WEB_REQUEST_LOG)")
 	flags.BoolVar(&c.Metrics, "metrics", envBool("ORCA_WEB_METRICS"), "expose GET /metrics (ORCA_WEB_METRICS)")
 	flags.StringVar(&c.PrinterNetwork, "printer-network", env("ORCA_WEB_PRINTER_NETWORK", "lan"), "where printers may live, for printer connections and Send: lan (private IPv4/IPv6 ranges), CIDRs and host names, or off (ORCA_WEB_PRINTER_NETWORK)")
-	flags.StringVar(&c.ReleaseFeed, "release-feed", env("ORCA_WEB_RELEASE_FEED", ""), "GitHub owner/repo whose latest release the update notice offers; empty offers none (ORCA_WEB_RELEASE_FEED)")
+	flags.StringVar(&c.ReleaseFeed, "release-feed", env("ORCA_WEB_RELEASE_FEED", "stable"), "update notices channel: stable, dev, off, or GitHub owner/repo (ORCA_WEB_RELEASE_FEED)")
 	flags.StringVar(&c.ReleaseToken, "release-token", env("ORCA_WEB_RELEASE_TOKEN", ""), "token for a private -release-feed, sent only to GitHub's API (ORCA_WEB_RELEASE_TOKEN)")
 	flags.BoolVar(&c.CustomEngine, "custom-engine", envBool("ORCA_WEB_CUSTOM_ENGINE"), "run an engine that isn't the one in the manifest; its slices aren't qualified (ORCA_WEB_CUSTOM_ENGINE)")
 	flags.StringVar(&c.SettingsFile, "settings-file", env("ORCA_WEB_SETTINGS", ""), "settings saved from the app; empty keeps settings.json in the data directory (ORCA_WEB_SETTINGS)")
@@ -207,6 +209,8 @@ func parseConfig(flags *flag.FlagSet, args []string) Config {
 	flags.DurationVar(&c.PrinterTimeout, "printer-timeout", envDuration("ORCA_WEB_PRINTER_TIMEOUT", 5*time.Second), "how long to wait for a printer to accept a connection (ORCA_WEB_PRINTER_TIMEOUT)")
 	flags.DurationVar(&c.CameraTimeout, "camera-timeout", envDuration("ORCA_WEB_CAMERA_TIMEOUT", 30*time.Second), "how long to wait for a camera picture (ORCA_WEB_CAMERA_TIMEOUT)")
 	c.StageCacheMB = envInt("PANCAKE_STAGE_CACHE_MAX_MB", 1024)
+	c.LiveEngines = envInt("ORCA_WEB_LIVE_ENGINES", 2)
+	c.LiveMemoryMB = envInt("ORCA_WEB_LIVE_MEMORY_MB", 4096)
 	c.ResultCacheMB = int((int64(envInt("ORCA_WEB_RESULT_CACHE_BYTES", 512<<20)) + 1<<20 - 1) >> 20)
 	c.JobMemoryMB = envInt("ORCA_WEB_JOB_MEMORY_MB", 0)
 	proxies := flags.String("trusted-proxies", env("ORCA_WEB_TRUSTED_PROXIES", ""), "comma-separated trusted proxy CIDRs (ORCA_WEB_TRUSTED_PROXIES)")

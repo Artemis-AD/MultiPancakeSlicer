@@ -8,8 +8,9 @@ import { layerOfMove, peekJump, setGcodeListener, setJumpListener, setLoadedStre
 import { setCompareWanted, useCompareWanted, useStandardData } from '../compare';
 import { useMethods } from '../methods';
 import { computeRanges, drawMasks, mergeRanges, EXTENDED_VIEWS, hexToRgb, type ColorContext, type NonplanarColor, type Ranges, type ViewType, type Visibility } from '../preview/colors';
-import { loadMoves, type LoadHandlers, type PreviewData } from '../preview/data';
+import { loadMoves, prewarmMovesLoader, type LoadHandlers, type PreviewData } from '../preview/data';
 import { extendJob, movesSource, setExtendedView, takeStandby, type MovesSource } from '../preview/standby';
+import { LIVE_VIEWS, clearLiveFrame, liveFrame, onLiveFrame, seamSpan, setLiveFocus } from '../preview/live-frame';
 import { NonplanarHover, explain, type HoverInfo } from '../preview/hover';
 import { PreviewScene } from '../preview/PreviewScene';
 import { loadSurfaceGrid, useSurfaceGrid } from '../preview/surface-grid';
@@ -28,6 +29,8 @@ import { preloadable } from '../preloadable';
 import { filamentTicks, moveAtLine, nextStop, previewStops, type StopKind } from '../preview/stops';
 import './preview.css';
 import { slotFilaments } from '../profiles/slots';
+import { PreflightPanel } from './PreflightPanel';
+import { readPreflight, type PreflightFinding } from '../preview/preflight';
 
 const SHOW_STATS = new URLSearchParams(location.search).has('stats');
 const ExplainLegend = preloadable(() => import('./PreviewExplain').then((m) => ({ default: m.ExplainLegend })));
@@ -50,11 +53,41 @@ export function colorContext(d: PreviewData, ui: Pick<PreviewUi, 'view' | 'nonpl
 }
 
 let current: { key: string; file?: File; data: PreviewData; cancel(): void } | null = null;
-let live: { header(d: PreviewData): void; chunk(d: PreviewData): void; done(d: PreviewData): void; error(d: PreviewData): void } | null = null;
+let coming: { key: string; data: PreviewData; cancel(): void } | null = null;
+let live: { header(d: PreviewData): void; chunk(d: PreviewData): void; done(d: PreviewData): void; error(d: PreviewData): void; swapping(d: PreviewData): void; swapped(d: PreviewData): void; stay(): void } | null = null;
 
 export const canExtend = (d: PreviewData) => !!d.sourceUrl && d.sourceUrl === getState().api?.movesUrl(getState().job.id ?? '');
 
+const dropComing = () => { coming?.cancel(); coming = null; };
+
+function startSwap(src: MovesSource) {
+  dropComing();
+  const mine = (d: PreviewData) => coming?.data === d;
+  const on = {
+    chunk: (d: PreviewData) => live?.swapping(d),
+    done: (d: PreviewData) => {
+      if (live) return live.swapped(d);
+      current?.cancel();
+      current = coming;
+      coming = null;
+    },
+    error: () => live?.stay(),
+  };
+  const handlers: LoadHandlers = {
+    header: () => {},
+    chunk: (d) => { if (mine(d)) on.chunk(d); },
+    done: (d) => { if (mine(d)) on.done(d); },
+    error: (d) => { if (mine(d)) { coming = null; on.error(); } },
+  };
+  const handle = takeStandby(src.key, handlers) ?? loadMoves(src, handlers, getState().job.colours ?? jobColours());
+  coming = { key: src.key, ...handle };
+  if (handle.data.error) { coming = null; on.error(); }
+  else if (handle.data.done) on.done(handle.data);
+  else if (handle.data.loaded) on.chunk(handle.data);
+}
+
 function startLoad(src: MovesSource) {
+  dropComing();
   current?.cancel();
   loadSource({ id: src.key });
   const mine = (d: PreviewData) => current?.data === d;
@@ -251,6 +284,61 @@ export function PreviewView() {
       setData(d);
       bump();
     },
+    swapping: (d) => {
+      const scene = sceneRef.current;
+      if (!scene || !d.header) return;
+      if (scene.backData !== d) scene.setBackData(d);
+      scene.syncBack(ui.view === 'feature' ? colorCtx(d) : null);
+    },
+    swapped: (d) => {
+      const scene = sceneRef.current, key = coming!.key;
+      if (!scene) return;
+      const old = data?.layers ?? [], last = d.layers.length - 1;
+      const near = (z: number) => { let at = 0; for (let i = 1; i <= last; ++i) if (Math.abs(d.layers[i].z - z) < Math.abs(d.layers[at].z - z)) at = i; return at; };
+      const top = !old.length || layers[1] >= old.length - 1 ? Number.MAX_SAFE_INTEGER : near(old[layers[1]].z), low = !old.length || layers[0] <= 0 ? 0 : near(old[Math.min(layers[0], old.length - 1)].z);
+      try {
+        if (scene.backData !== d) scene.setBackData(d);
+        ranges.current = sharedRanges(d, null, ui);
+        scene.syncBack(colorCtx(d));
+        if (ui.view !== 'feature') scene.recolorBack(colorCtx(d), 0, d.loaded);
+        scene.setLive(null);
+        scene.promote();
+      } catch {
+        return handlers.stay();
+      }
+      const high = Math.min(top, last), [from] = d.layerSpan(oneLayer ? high : low, high), [, to] = d.layerSpan(high, high);
+      scene.setDrawState({ range: [from, to], ...drawMasks(ui.vis, false) }, null);
+      drawRange.current = [from, to];
+      current?.cancel();
+      current = coming;
+      coming = null;
+      setLoadedStream({ key, data: d });
+      loadSource({ id: key });
+      noteViewerProgress({ id: key, loaded: d.loaded, total: d.n, bytes: d.bytes });
+      viewerReady(key, d.loaded);
+      setLayers([low, top]);
+      setMovePos(null);
+      setData(d);
+      clearLiveFrame();
+      prewarmMovesLoader();
+    },
+    stay: () => {
+      const src = source();
+      clearLiveFrame();
+      sceneRef.current?.clear();
+      ranges.current = null;
+      if (src) startLoad(src);
+      setData(null);
+    },
+  };
+  const comparingNow = useRef(false);
+  const showFrame = (d: PreviewData, low: number, high: number, whole: boolean) => {
+    const scene = sceneRef.current, top = d.layers[high], frame = liveFrame();
+    if (!scene) return;
+    if (!frame || !top || !whole || !LIVE_VIEWS.has(ui.view) || grid || methods || comparingNow.current) return scene.setLive(null);
+    if (frame.kind === 'seams') return scene.setLive(frame, seamSpan(frame, d.layers[low].z, top.z));
+    if (Math.abs(frame.z - top.z) > 2e-3) return scene.setLive(null);
+    scene.setLive(frame, [1, frame.data.n], d.layerSpan(high, high)[0]);
   };
   const restorePreview = (d: PreviewData) => {
     const scene = sceneRef.current;
@@ -288,6 +376,10 @@ export function PreviewView() {
       return;
     }
     const held = current?.key === src.key && current.file === src.file;
+    if (!held && !dropped && src.key.startsWith('job:') && current?.key.startsWith('job:') && current.data.done && !current.data.error && data === current.data && sceneRef.current?.holds(data)) {
+      startSwap(src);
+      return;
+    }
     if (!held) {
       sceneRef.current?.clear();
       ranges.current = null;
@@ -388,8 +480,16 @@ export function PreviewView() {
     drawRange.current = [s0, s1];
     const vis = ui.view === 'physics' && physics.channel === 'string' ? { ...ui.vis, travel: true } : ui.vis;
     scene.setDrawState({ range: [s0, s1], ...drawMasks(vis, !!grid) }, pos < topMoves ? s1 - 1 : null);
+    showFrame(data, lo, hi, pos === topMoves);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, data?.loaded, data?.done, lo, hi, pos, topFirst, topMoves, ui.vis, ui.surface, ui.view, physics.channel, layerCount, job.status, grid, epoch]);
+  useLayoutEffect(() => onLiveFrame(() => { if (data) showFrame(data, lo, hi, pos === topMoves); }));
+  useEffect(() => () => onLiveFrame(() => {}), []);
+  const focusZ = data?.done && layerCount ? data.layers[hi].z : null;
+  useEffect(() => {
+    setLiveFocus(focusZ);
+    return () => setLiveFocus(null);
+  }, [focusZ]);
 
   (window as unknown as { __preview: unknown }).__preview = {
     scene: sceneRef.current,
@@ -453,7 +553,23 @@ export function PreviewView() {
   const ticks = useMemo(() => { const own = data?.layers.length ? eventTicks(events, data.layers) : []; return data ? [...own, ...filamentTicks(data, own)] : own; }, [events, data, data?.done, layerCount]);
   const record = ownStatus?.record;
   const comparing = !!compare && !!record && !job.stale;
+  const preflight = useMemo(() => readPreflight(record), [record]);
+  const [finding, setFinding] = useState<PreflightFinding | null>(null);
+  useEffect(() => setFinding(null), [preflight]);
+  useEffect(() => {
+    if (finding) sceneRef.current?.setMark([finding.x, finding.y, finding.z], finding.severity === 'error' ? '--danger' : '--status-warn');
+    else sceneRef.current?.setMark(null);
+  }, [finding, epoch]);
+  const showFinding = (next: PreflightFinding | null) => {
+    setFinding(next);
+    if (!next || !data?.layers.length) return;
+    const move = moveAtLine(data, next.line), layer = next.line ? layerOfMove(data, move) ?? 0 : 0;
+    scrubViewer(move, layer);
+    setLayers(([first]) => [Math.min(first, layer), layer]);
+    setMovePos(null);
+  };
   comparingRef.current = comparing;
+  comparingNow.current = !!compare;
   useEffect(() => {
     if (!data?.header || data.error) return;
     recolor(data);
@@ -553,6 +669,7 @@ export function PreviewView() {
           summary={before ? <Suspense fallback={null}><SliceDiffSummary record={record!} /></Suspense> : undefined}
           headAction={methods ? <Suspense fallback={null}><DoneMethods /></Suspense> : before && <Suspense fallback={null}><DoneComparing /></Suspense>}
           explain={explainKey}
+          preflight={preflight && data.done && !methods && !comparing && <PreflightPanel report={preflight} selected={finding} onSelect={showFinding} />}
         />
       )}
       {job.state === 'done' && !methods && !data?.header && !data?.error && (

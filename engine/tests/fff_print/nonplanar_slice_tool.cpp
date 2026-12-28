@@ -33,6 +33,7 @@
 #include "libslic3r/EmbossShape.hpp"
 #include "libslic3r/TextConfiguration.hpp"
 #include "libslic3r/FlushVolCalc.hpp"
+#include "libslic3r/Format/NativeStep.hpp"
 #include "libslic3r/Format/STL.hpp"
 #include "libslic3r/Format/3mf.hpp"
 #include "libslic3r/Format/DRC.hpp"
@@ -69,6 +70,7 @@
 #include "libslic3r/Nonplanar/NpField.hpp"
 #include "libslic3r/Nonplanar/OrientationField.hpp"
 #include "libslic3r/Point.hpp"
+#include "libslic3r/PreFlightProver.hpp"
 #include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Print.hpp"
@@ -87,6 +89,7 @@
 #include <boost/filesystem/operations.hpp>
 #include <boost/filesystem/path.hpp>
 #include <boost/iostreams/device/mapped_file.hpp>
+#include <boost/log/core.hpp>
 #include <boost/nowide/fstream.hpp>
 #include <boost/nowide/args.hpp>
 #include <boost/nowide/filesystem.hpp>
@@ -212,11 +215,12 @@ struct Args
     std::string plan_tops;
     std::string printer, process, datadir, output, model, config_out, paint, gcode_3mf, json, plate, project_out, head_out, layer_profile, project, save_3mf,
                 tip_out, planned_out, verify_gcode, field_file, dump_field, move_times, calib, calib_head, calib_picks, calib_params, moves_out, dump_options,
-                stage_cache;
+                stage_cache, preflight_json, preflight_gcode;
     uint64_t    stage_cache_max_mb = 1024;
     bool        progress = false;
     bool        moves_extended = false;
     bool        low_memory = false;
+    bool        clean_exit = false;
     bool        allow_mixed_temperatures = false;
     int         calib_fit = -1;
     int         plate_index = 0;
@@ -234,6 +238,7 @@ struct Args
     std::string edit;
     std::string cut, cut_keep = "both";
     bool        cut_place_lower = false;
+    bool        native_step = false;
     bool        force_planar    = false;
     std::string arrange_only;
     std::string explode_3mf, explode_directory;
@@ -262,6 +267,7 @@ struct Args
     size_t      surface_grid_max_cells = 40000;
     std::string patch_preview;
     std::string stress_preview;
+    std::string strength_orient;
     double      preview_budget        = 2.;
     size_t      preview_max_triangles = 300000;
     std::string confirm_up;
@@ -319,8 +325,11 @@ Model read_input(const std::string &file)
                  "       [--atom TOOLPATH] [--verify] [--explain] [--auto-orient | --orient-only | --orient-scores] [--floating] [--save-3mf PROJECT.3mf]\n"
                  "       [--plate-index N] [--layer-profile adaptive:QUALITY | ramp:H_BOTTOM:H_TOP | range:DEPTH:H | file:PATH] [--calib-head ID]\n"
                  "       -o OUT.gcode (MODEL | PROJECT.3mf | --plate PLATE.json | --project SPEC.json | --calib TEST)\n"
-                 "       [--moves-out FILE [--moves-extended]] [--progress] [--low-memory] [--calib-params key=value,...]\n"
+                 "       [--moves-out FILE [--moves-extended]] [--progress] [--low-memory] [--clean-exit] [--calib-params key=value,...]\n"
                  "       [--stage-cache DIR [--stage-cache-max-mb N]]\n"
+                 "       [--preflight-json OUT.json]   (check the finished G-code for faults that ruin a print)\n"
+                 "       nonplanar_slice_tool --preflight-gcode IN.gcode --preflight-json OUT.json   (check a G-code file, no slice)\n"
+                 "       nonplanar_slice_tool --serve   (one JSON request per line on stdin: {\"id\", \"args\", \"focus\", \"files\"} or {\"cancel\"}; keeps the plate in memory)\n"
                  "       [--research NAME=VALUE]...   (a research switch, Nonplanar/Research.hpp; the engine reads no environment)\n"
                  "       (plate JSON objects take \"plate\": N; a plate JSON of several plates slices with --plate-index N)\n"
                  "       (plate JSON objects and volumes take \"paint\"; plate JSON objects take \"layer_height_profile\")\n"
@@ -340,8 +349,9 @@ Model read_input(const std::string &file)
                  "       [--arrange-multi-materials 0|1]   (with --arrange-only; default 1)\n"
                  "       [--wipe-tower-only OUT.json]   (with --plate: per-plate prime tower estimate, no slice)\n"
                  "       [--patch-preview FILE.json [--patch-preview-budget S] [--patch-preview-max-triangles N]]\n"
-                 "       [--stress-preview FILE.json]   (where adaptive_stress_infill prints denser, no slice)\n"
-                 "       [--step-linear-deflection MM] [--step-angle-deflection A] [--step-split-compound]\n"
+                 "       [--stress-preview FILE.json]   (stress, denser infill and extra walls on the part, no slice)\n"
+                 "       [--orient-for-strength FILE.json]   (which side down keeps the pull along the layers, no slice)\n"
+                 "       [--native-step] [--step-linear-deflection MM] [--step-angle-deflection A] [--step-split-compound]\n"
                  "       text surface: --use-surface --surface TARGET --at X,Y,Z --normal NX,NY,NZ [--up UX,UY,UZ] [--angle DEG] [--surface-outside]\n"
                  "       nonplanar_slice_tool --export-3mf-generic IN.3mf OUT.3mf   (geometry only)\n"
                  "       nonplanar_slice_tool --export-drc IN OUT.drc [--bits N]   (geometry only)\n"
@@ -551,6 +561,8 @@ Args parse_args(int argc, char **argv)
         else if (arg == "--head-out") a.head_out = next();
         else if (arg == "--gcode-3mf") a.gcode_3mf = next();
         else if (arg == "--stage-cache") a.stage_cache = next();
+        else if (arg == "--preflight-json") a.preflight_json = next();
+        else if (arg == "--preflight-gcode") a.preflight_gcode = next();
         else if (arg == "--stage-cache-max-mb") {
             const std::string value = next();
             size_t used = 0;
@@ -574,6 +586,7 @@ Args parse_args(int argc, char **argv)
         else if (arg == "--moves-out") a.moves_out = next();
         else if (arg == "--moves-extended") a.moves_extended = true;
         else if (arg == "--low-memory") a.low_memory = true;
+        else if (arg == "--clean-exit") a.clean_exit = true;
         else if (arg == "--dump-options") a.dump_options = next();
         else if (arg == "--flatten-catalog") a.flatten_catalog = next();
         else if (arg == "--fold-candidates") a.fold_candidates = next();
@@ -660,6 +673,7 @@ Args parse_args(int argc, char **argv)
         } else if (arg == "--cut-place-lower") a.cut_place_lower = true;
         else if (arg == "--patch-preview") a.patch_preview = next();
         else if (arg == "--stress-preview") a.stress_preview = next();
+        else if (arg == "--orient-for-strength") a.strength_orient = next();
         else if (arg == "--patch-preview-budget") {
             const std::string value = next();
             char *end = nullptr;
@@ -679,6 +693,7 @@ Args parse_args(int argc, char **argv)
                 usage(arg + " expects a positive finite number");
             (arg == "--step-linear-deflection" ? step_meshing.linear_deflection : step_meshing.angle_deflection) = v;
         } else if (arg == "--step-split-compound") step_meshing.split_compound = true;
+        else if (arg == "--native-step") a.native_step = true;
         else if (arg == "--confirm-up") a.confirm_up = next();
         else if (arg == "-o" || arg == "--output") a.output = fs::absolute(next()).string();
         else if (arg == "--set") {
@@ -784,6 +799,10 @@ Args parse_args(int argc, char **argv)
     if (a.simplify_ratio || a.simplify_triangles || a.simplify_max_error) usage("--ratio, --triangles and --max-error need --simplify-mesh");
     if (a.catalog.empty()) a.catalog = (fs::path(a.profiles).parent_path() / "catalog").string();
     if (!a.dump_options.empty() || !a.flatten_catalog.empty() || !a.verify_gcode.empty() || !a.explode_3mf.empty()) return a;
+    if (!a.preflight_gcode.empty()) {
+        if (a.preflight_json.empty()) usage("--preflight-gcode needs --preflight-json");
+        return a;
+    }
     if (a.orient_scores) {
         if (a.model.empty()) usage("--orient-scores needs a model");
         return a;
@@ -794,7 +813,7 @@ Args parse_args(int argc, char **argv)
         return a;
     }
     if (a.printer.empty() || a.process.empty() || a.filaments.empty() ||
-        (a.output.empty() && ! a.orient_only && a.plan_tops.empty() && a.confirm_up.empty() && a.save_3mf.empty() && a.patch_preview.empty() && a.stress_preview.empty() && a.arrange_only.empty() && a.wipe_tower_only.empty()) ||
+        (a.output.empty() && ! a.orient_only && a.plan_tops.empty() && a.confirm_up.empty() && a.save_3mf.empty() && a.patch_preview.empty() && a.stress_preview.empty() && a.strength_orient.empty() && a.arrange_only.empty() && a.wipe_tower_only.empty()) ||
         int(! a.model.empty()) + int(! a.plate.empty()) + int(! a.project.empty()) + int(! a.calib.empty()) != 1)
         usage("--printer, --process, --filament, -o and one of a model, --plate, --project or --calib are required");
     if (a.surface_grid && a.json.empty())
@@ -812,13 +831,15 @@ Args parse_args(int argc, char **argv)
 
 }
 #include "nonplanar_slice_catalog.ipp"
+#include "nonplanar_slice_presets.ipp"
 namespace {
 
 DynamicPrintConfig resolve(const Args &a, Preset::Type type, const std::string &name)
 {
     DynamicPrintConfig config;
     std::string        error, filament_id, preset_name = name;
-    if (fs::path(name).extension() == ".json" && fs::is_regular_file(name)) {
+    const bool from_file = is_preset_file(name);
+    if (from_file) {
         std::map<std::string, std::string> key_values;
         config.load_from_json(name, ForwardCompatibilitySubstitutionRule::EnableSilent, key_values, error);
         if (! error.empty())
@@ -856,7 +877,7 @@ DynamicPrintConfig resolve(const Args &a, Preset::Type type, const std::string &
                     config.set_deserialize_strict(key, source.at(key).get<std::string>());
         }
     }
-    if (!(fs::path(name).extension() == ".json" && fs::is_regular_file(name)))
+    if (!from_file)
         config.set_key_value("inherits", new ConfigOptionString());
     if (type == Preset::TYPE_PRINTER)
         config.set_key_value("printer_settings_id", new ConfigOptionString(preset_name));
@@ -1242,15 +1263,16 @@ indexed_triangle_set plate_mesh(const Model &model)
     return out;
 }
 
-nlohmann::json catalog_printer(const Args &args)
+const nlohmann::json &catalog_printer(const Args &args)
 {
-    if (fs::path(args.printer).extension() == ".json" && fs::is_regular_file(args.printer))
-        return nlohmann::json::object();
+    static const nlohmann::json empty = nlohmann::json::object();
+    if (is_preset_file(args.printer))
+        return empty;
     return catalog_variant(args.catalog, args.printer).get().first;
 }
 std::string printer_model_value(const Args &args, const std::string &key)
 {
-    const nlohmann::json printer = catalog_printer(args);
+    const auto &printer = catalog_printer(args);
     if (!printer.contains("model") || !printer["model"].contains(key) || !printer["model"][key].is_string())
         return {};
     return printer["model"][key].get<std::string>();
@@ -1378,13 +1400,26 @@ void write_gcode_3mf(const Args &args, Model &model, Print &print, DynamicPrintC
         throw std::runtime_error("cannot write " + args.gcode_3mf);
 }
 
+void apply_preset(DynamicPrintConfig &config, const DynamicPrintConfig &preset)
+{
+    auto dst = config.cbegin();
+    for (auto src = preset.cbegin(); src != preset.cend(); ++src) {
+        while (dst != config.cend() && dst->first < src->first)
+            ++dst;
+        if (dst != config.cend() && dst->first == src->first)
+            dst->second->set(src->second.get());
+        else
+            config.set_key_value(src->first, src->second->clone());
+    }
+}
+
 void apply_filaments(const Args &a, DynamicPrintConfig &config)
 {
     const size_t n = a.filaments.size();
     std::vector<DynamicPrintConfig> slots;
     for (const std::string &name : a.filaments)
         slots.emplace_back(resolve(a, Preset::TYPE_FILAMENT, name));
-    config.apply(slots.front());
+    apply_preset(config, slots.front());
     if (n == 1 && a.colours.empty())
         return;
     for (const std::string &key : slots.front().keys())
@@ -1432,6 +1467,36 @@ void apply_filaments(const Args &a, DynamicPrintConfig &config)
         values.resize(n_nozzle, values.empty() ? fallback : values.front());
     }
     config.option<ConfigOptionFloats>("flush_volumes_vector", true)->values.assign(2 * n, 140.);
+}
+
+DynamicPrintConfig slice_presets(const Args &args)
+{
+    const PresetSnapshot snapshot = PresetSnapshot::locate(args);
+    DynamicPrintConfig config;
+    if (snapshot.load(config))
+        return config;
+    if (!is_preset_file(args.printer))
+        catalog_variant(args.catalog, args.printer);
+    if (!is_preset_file(args.process))
+        catalog_product(args.catalog, "prints", args.process, args.printer);
+    for (const std::string &filament : args.filaments)
+        if (!is_preset_file(filament))
+            catalog_product(args.catalog, "filaments", filament, args.printer);
+
+    config = DynamicPrintConfig::full_print_config();
+    apply_preset(config, resolve(args, Preset::TYPE_PRINTER, args.printer));
+    const std::string default_bed = !config.opt_string("default_bed_type").empty() ? config.opt_string("default_bed_type") :
+        printer_model_value(args, "default_bed_type");
+    if (catalog_printer(args).value("vendor", "") == "BBL" || config.opt_bool("support_multi_bed_types") || !default_bed.empty()) {
+        Preset printer(Preset::TYPE_PRINTER, args.printer);
+        printer.config.apply_only(config, {"printer_model"});
+        printer.config.set_key_value("default_bed_type", new ConfigOptionString(default_bed));
+        config.set_key_value("curr_bed_type", new ConfigOptionEnum<BedType>(printer.get_default_bed_type(nullptr)));
+    }
+    apply_preset(config, resolve(args, Preset::TYPE_PRINT, args.process));
+    apply_filaments(args, config);
+    snapshot.save(args, config);
+    return config;
 }
 
 void apply_multi_material(const Args &a, Model &model)
@@ -2060,6 +2125,7 @@ struct PlateLayout
     std::optional<DynamicPrintConfig>                       settings;
     bool                                                   project_settings = false;
     bool                                                   implicit_plate_settings = true;
+    std::vector<DynamicPrintConfig>                         object_configs;
 };
 
 Model read_painted_input(const fs::path &file)
@@ -2281,6 +2347,10 @@ void mesh_only(const Args &args)
             }
             try {
                 auto solid = MeshBoolean::cgal::triangle_mesh_to_cgal(candidate);
+                if (MeshBoolean::cgal::does_self_intersect(*solid)) {
+                    err = "mesh self-intersects";
+                    return nullptr;
+                }
                 if (!MeshBoolean::cgal::does_bound_a_volume(*solid)) {
                     err = "mesh does not bound a volume";
                     return nullptr;
@@ -2699,7 +2769,8 @@ ModelVolume *add_plate_volume(ModelObject &object, const nlohmann::json &v, Plat
     return volume;
 }
 
-ModelObject *add_plate_object(Model &model, const nlohmann::json &entry, PlateFiles &files, const DynamicPrintConfig &config, bool native_profile = false)
+ModelObject *add_plate_object(Model &model, const nlohmann::json &entry, PlateFiles &files, const DynamicPrintConfig &config, bool native_profile = false,
+                              std::vector<DynamicPrintConfig> *before_settings = nullptr)
 {
     if (!entry.contains("file") && !entry.contains("volumes"))
         throw std::runtime_error("plate object " + std::to_string(model.objects.size() + 1) + " needs a file or volumes");
@@ -2731,6 +2802,8 @@ ModelObject *add_plate_object(Model &model, const nlohmann::json &entry, PlateFi
     }
     if (const int extruder = entry.value("extruder", 0); extruder > 0)
         object->config.set("extruder", extruder);
+    if (before_settings != nullptr)
+        before_settings->push_back(object->config.get());
     if (entry.contains("settings"))
         apply_plate_settings(object->config, entry.at("settings"));
     for (const nlohmann::json &r : entry.value("ranges", nlohmann::json::array())) {
@@ -2782,25 +2855,34 @@ ModelObject *add_plate_object(Model &model, const nlohmann::json &entry, PlateFi
     return object;
 }
 
-Model load_plate(const std::string &path, PlateLayout &layout, const DynamicPrintConfig &config, bool allow_empty = false)
+nlohmann::json read_plate(const std::string &path)
 {
     boost::nowide::ifstream in(path);
-    const nlohmann::json    j = nlohmann::json::parse(in);
+    return nlohmann::json::parse(in);
+}
+
+void read_plate_settings(const nlohmann::json &j, PlateLayout &layout)
+{
+    if (!j.contains("settings"))
+        return;
+    layout.settings.emplace();
+    for (const auto &[key, value] : j.at("settings").items()) {
+        ConfigOption *option = layout.settings->option(key, true);
+        if (!option || !value.is_string() || !option->deserialize(value.get<std::string>()))
+            throw std::runtime_error("invalid native plate setting: " + key);
+    }
+    layout.project_settings = j.value("project_settings", true);
+    layout.implicit_plate_settings = j.value("implicit_plate_settings", true);
+}
+
+Model load_plate(const std::string &path, const nlohmann::json &j, PlateLayout &layout, const DynamicPrintConfig &config, bool allow_empty = false)
+{
     Model                   model;
     PlateFiles              files{ fs::path(path).parent_path(), true, {} };
     ConfigSubstitutionContext ctx(ForwardCompatibilitySubstitutionRule::Disable);
-    if (j.contains("settings")) {
-        layout.settings.emplace();
-        for (const auto &[key, value] : j.at("settings").items()) {
-            ConfigOption *option = layout.settings->option(key, true);
-            if (!option || !value.is_string() || !option->deserialize(value.get<std::string>()))
-                throw std::runtime_error("invalid native plate setting: " + key);
-        }
-        layout.project_settings = j.value("project_settings", true);
-        layout.implicit_plate_settings = j.value("implicit_plate_settings", true);
-    }
+    read_plate_settings(j, layout);
     for (const nlohmann::json &entry : j.at("objects")) {
-        ModelObject *object = add_plate_object(model, entry, files, layout.settings ? *layout.settings : config, layout.settings.has_value());
+        ModelObject *object = add_plate_object(model, entry, files, layout.settings ? *layout.settings : config, layout.settings.has_value(), &layout.object_configs);
         const size_t first = object->instances.size();
         add_placed_instances(object, entry);
         const nlohmann::json places = entry.contains("instances") ? entry.at("instances") : nlohmann::json::array({ entry });
@@ -3856,12 +3938,31 @@ struct CodedWarnings
     }
 };
 
-int main(int argc, char **argv)
+[[noreturn]] static void exit_now()
 {
-#ifdef _WIN32
-    boost::nowide::args utf8_args(argc, argv);
-    boost::nowide::nowide_filesystem();
-#endif
+    boost::log::core::get()->flush();
+    std::cout.flush();
+    std::cerr.flush();
+    std::clog.flush();
+    std::fflush(nullptr);
+    std::_Exit(0);
+}
+
+static void write_preflight(const std::string &path, const std::string &gcode)
+{
+    const PreFlightReport   report = prove_gcode(gcode);
+    boost::nowide::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << report.to_json() << "\n";
+    out.close();
+    if (!out)
+        throw std::runtime_error("cannot write " + path);
+    std::cout << "preflight_errors " << report.errors << "\npreflight_warnings " << report.warnings << "\npreflight_ms " << report.milliseconds << std::endl;
+}
+
+#include "nonplanar_slice_live.ipp"
+
+int run_tool(int argc, char **argv, LiveSession *live)
+{
     Args args;
     nlohmann::json record;
     CodedWarnings  coded;
@@ -3879,6 +3980,15 @@ int main(int argc, char **argv)
             return 0;
         }
         args = parse_args(argc, argv);
+        if (args.native_step && ((!boost::algorithm::iends_with(args.model, ".step") && !boost::algorithm::iends_with(args.model, ".stp")) ||
+            args.output.empty() || !args.plate.empty() || !args.project.empty() || !args.calib.empty() || !args.parts.empty() ||
+            !args.paint.empty() || args.auto_orient || !args.cut.empty() || !args.stage_cache.empty() || !args.layer_profile.empty() ||
+            !args.confirm_up.empty() || !args.arrange_only.empty() || !args.wipe_tower_only.empty() || !args.mesh_operation.empty() ||
+            !args.detect_regions.empty() || args.orient_scores || !args.plan_tops.empty() || !args.stress_preview.empty() ||
+            !args.strength_orient.empty() || step_meshing.split_compound))
+            usage("--native-step requires a single unmodified STEP model and G-code output");
+        if (live != nullptr && !LiveSession::serves(args))
+            return LiveNotServed;
         scalable_allocation_mode(TBBMALLOC_SET_SOFT_HEAP_LIMIT, args.low_memory ? 1 << 20 : 64 << 20);
         std::optional<tbb::global_control> thread_limit;
         if (args.low_memory)
@@ -3893,6 +4003,7 @@ int main(int argc, char **argv)
         if (!args.dump_options.empty()) return 0;
         if (!args.inspect_frd.empty()) { std::cout << Nonplanar::inspect_frd_json(args.inspect_frd, args.stress_threshold, args.stress_tension_ratio) << "\n"; return 0; }
         if (args.orient_scores) { print_stock_orient_scores(args); return 0; }
+        if (!args.preflight_gcode.empty()) { write_preflight(args.preflight_json, args.preflight_gcode); return 0; }
         if (! args.json.empty()) slice_json_record(record, args);
         auto progress = [&args](const char *stage, int percent) {
             if (args.progress) std::cout << "progress " << stage << " " << percent << std::endl;
@@ -3902,20 +4013,17 @@ int main(int argc, char **argv)
         const fs::path datadir = args.datadir.empty() ? fs::temp_directory_path() / fs::unique_path("np_slice_%%%%%%%%") :
                                                         fs::path(args.datadir);
         fs::create_directories(datadir);
+        const auto remove_own_datadir = [&args, &datadir] {
+            boost::system::error_code ec;
+            if (args.datadir.empty())
+                fs::remove_all(datadir, ec);
+        };
+        ScopeGuard datadir_guard(remove_own_datadir);
         set_data_dir(datadir.string());
         set_temporary_dir(datadir.string());
         std::future<void> heads = std::async(std::launch::async, []() { Nonplanar::HeadLibrary::instance().reload(); });
-        const auto is_preset_file = [](const std::string &name) { return fs::path(name).extension() == ".json" && fs::is_regular_file(name); };
-        if (args.detect_regions.empty() && args.explode_3mf.empty() && !args.text_fonts && args.mesh_operation.empty() &&
-            args.verify_gcode.empty() && args.flatten_catalog.empty()) {
-            if (!is_preset_file(args.printer))
-                catalog_variant(args.catalog, args.printer);
-            if (!is_preset_file(args.process))
-                catalog_product(args.catalog, "prints", args.process, args.printer);
-            for (const std::string &filament : args.filaments)
-                if (!is_preset_file(filament))
-                    catalog_product(args.catalog, "filaments", filament, args.printer);
-        } else
+        if (!args.detect_regions.empty() || !args.explode_3mf.empty() || args.text_fonts || !args.mesh_operation.empty() ||
+            !args.verify_gcode.empty() || !args.flatten_catalog.empty())
             heads.get();
         if (!args.detect_regions.empty()) {
             PrintConfig printer_config;
@@ -4009,18 +4117,7 @@ int main(int argc, char **argv)
         }
 
         if (!args.flatten_catalog.empty()) { flatten_catalog(args); return 0; }
-        DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
-        config.apply(resolve(args, Preset::TYPE_PRINTER, args.printer));
-        const std::string default_bed = !config.opt_string("default_bed_type").empty() ? config.opt_string("default_bed_type") :
-            printer_model_value(args, "default_bed_type");
-        if (catalog_printer(args).value("vendor", "") == "BBL" || config.opt_bool("support_multi_bed_types") || !default_bed.empty()) {
-            Preset printer(Preset::TYPE_PRINTER, args.printer);
-            printer.config = config;
-            printer.config.set_key_value("default_bed_type", new ConfigOptionString(default_bed));
-            config.set_key_value("curr_bed_type", new ConfigOptionEnum<BedType>(printer.get_default_bed_type(nullptr)));
-        }
-        config.apply(resolve(args, Preset::TYPE_PRINT, args.process));
-        apply_filaments(args, config);
+        DynamicPrintConfig config = slice_presets(args);
         Model model;
         const bool project_input = boost::algorithm::iequals(fs::path(args.model).extension().string(), ".3mf");
         if (heads.valid() && (project_input || !args.plate.empty() || !args.project.empty() || !args.calib.empty()))
@@ -4034,6 +4131,15 @@ int main(int argc, char **argv)
         std::unique_ptr<PlateData> source_plate;
         std::vector<SourcePlate> source_plates;
         std::optional<Model> full_model;
+        const auto remove_backups = [&model, &full_model] {
+            try {
+                model.remove_backup_path_if_exist();
+                if (full_model)
+                    full_model->remove_backup_path_if_exist();
+            } catch (const std::exception &) {
+            }
+        };
+        ScopeGuard backup_guard(remove_backups);
         std::optional<DynamicPrintConfig> full_config;
         PlateLayout layout;
         std::vector<ObjectID> source_objects;
@@ -4118,10 +4224,13 @@ int main(int argc, char **argv)
             release_PlateData_list(plates);
             for (Preset *preset : presets)
                 delete preset;
-        } else if (args.calib.empty()) {
-            model = ! args.plate.empty()   ? load_plate(args.plate, layout, config, !args.wipe_tower_only.empty()) :
-                    ! args.project.empty() ? load_project(args.project) :
-                read_input(args.model);
+        } else if (args.calib.empty() && !args.native_step) {
+            if (live != nullptr)
+                model = live->load(args, layout, config);
+            else
+                model = ! args.plate.empty()   ? load_plate(args.plate, read_plate(args.plate), layout, config, !args.wipe_tower_only.empty()) :
+                        ! args.project.empty() ? load_project(args.project) :
+                    read_input(args.model);
             if (layout.settings) {
                 config = *layout.settings;
                 project_settings = layout.project_settings;
@@ -4143,6 +4252,18 @@ int main(int argc, char **argv)
             config.set_deserialize_strict(key, value);
             if (full_config)
                 full_config->set_deserialize_strict(key, value);
+        }
+        std::unique_ptr<NativeStep> native_step;
+        bool bounds_only = false;
+        if (args.native_step) {
+            const auto mode = args.force_planar ? NonplanarMode::Off : config.opt_enum<NonplanarMode>("nonplanar_mode");
+            if (mode != NonplanarMode::Off && mode != NonplanarMode::Manual && mode != NonplanarMode::Auto &&
+                mode != NonplanarMode::NonplanarTop && mode != NonplanarMode::CurvedTops)
+                usage("--native-step supports planar and curved top slicing");
+            bounds_only = mode == NonplanarMode::Off && !config.opt_bool("enable_support") && !config.opt_bool("zaa_enabled") &&
+                !config.opt_bool("wave_overhangs") && args.save_3mf.empty() && args.project_out.empty() && args.gcode_3mf.empty() &&
+                args.patch_preview.empty() && !args.stiffness && !args.surface_grid && !args.verify && !args.floating;
+            native_step = std::make_unique<NativeStep>(model, args.model, !bounds_only, step_meshing.linear_deflection, step_meshing.angle_deflection);
         }
         if (project_input || layout.settings) {
             repair_project_flush(config);
@@ -4245,8 +4366,11 @@ int main(int argc, char **argv)
         if (args.orient_only)
             return 0;
         place(args, model, config, project_settings && !args.auto_orient);
-        if (!args.stress_preview.empty()) {
-            write_stress_preview(args, model, config);
+        if (!args.stress_preview.empty() || !args.strength_orient.empty()) {
+            if (!args.stress_preview.empty())
+                write_stress_preview(args, model, config);
+            if (!args.strength_orient.empty())
+                write_strength_orient(args, model, config);
             if (args.output.empty())
                 return 0;
         }
@@ -4277,9 +4401,11 @@ int main(int argc, char **argv)
 
         std::mutex progress_mutex;
         int last_percent = 0, export_percent = 0;
-        Print *const print_until_exit = new Print;
-        Print &print = *print_until_exit;
-        if (!args.verify && !args.floating && !calib_plate)
+        if (live != nullptr && !LiveSession::extruders_exist(config))
+            return LiveNotServed;
+        Print &print = live != nullptr ? live->print(model, config) : *new Print;
+        const LiveSession::Active active(live, live != nullptr ? &print : nullptr);
+        if (live == nullptr && !args.verify && !args.floating && !calib_plate)
             print.set_memory_use(args.stiffness ? Print::MemoryUse::Keep : args.low_memory ? Print::MemoryUse::Low : Print::MemoryUse::Release);
         if (classic_params)
             print.set_calib_params(*classic_params);
@@ -4290,6 +4416,7 @@ int main(int argc, char **argv)
         Model::setBedPolygon(config, print.config());
         check_plate_layer_profiles(print);
         apply_layer_profile(args, model, print, config);
+        if (native_step) native_step->bind(print);
         if (! args.json.empty()) {
             const auto head = Nonplanar::resolve_head_envelope(print.config());
             const std::string file = Nonplanar::HeadLibrary::instance().source_path(head.id);
@@ -4320,8 +4447,19 @@ int main(int argc, char **argv)
             write_plan_tops(args, model, config, print);
             return 0;
         }
+        if (!thread_limit && print.objects().size() == 1 && print.objects().front()->instances().size() == 1) {
+            const PrintObject &object = *print.objects().front();
+            const double layers = unscale_(object.size().z()) / object.config().layer_height.value;
+            const size_t threads = 8 + object.model_object()->facets_count() / 1024 + size_t(layers / 64);
+            if (threads < tbb::global_control::active_value(tbb::global_control::max_allowed_parallelism))
+                thread_limit.emplace(tbb::global_control::max_allowed_parallelism, threads);
+        }
         const auto   t_process = std::chrono::steady_clock::now();
         const double c_process = process_cpu_seconds();
+        if (live != nullptr) {
+            print.prepare_rerun();
+            live->show_draft(print);
+        }
         progress("load", 100);
         progress("slice", 0);
         if (args.progress) print.set_status_callback([&](const PrintBase::SlicingStatus &status) {
@@ -4336,6 +4474,8 @@ int main(int argc, char **argv)
             throw SlicingError(print.slicing_errors_message(errors), first.code().empty() ? std::string("slicing_failed") : first.code(),
                                first.object(), first.params());
         }
+        if (live != nullptr)
+            live->show_layer(print);
         if (args.progress) print.set_status_callback([&](const PrintBase::SlicingStatus &status) {
             std::lock_guard<std::mutex> lock(progress_mutex);
             const int percent = std::min(99, (status.percent - 80) * 5);
@@ -4350,8 +4490,10 @@ int main(int argc, char **argv)
         std::vector<std::array<double, 7>> planned;
         if (!args.planned_out.empty())
             GCodeWriter::planned_moves = &planned;
-        print.export_gcode(args.output, &result, [&args, &model, &mesh, &config](const ThumbnailsParams &params) {
+        print.export_gcode(args.output, &result, [&args, &model, &mesh, &config, bounds_only](const ThumbnailsParams &params) {
             ThumbnailsList list;
+            if (bounds_only)
+                return list;
             if (!mesh && !params.sizes.empty())
                 mesh = plate_mesh(model);
             for (const Vec2d &size : params.sizes)
@@ -4361,6 +4503,7 @@ int main(int argc, char **argv)
                 mesh.reset();
             return list;
         }, args.verify || !args.json.empty());
+        if (native_step) std::cout << native_step->summary() << "\n";
         GCodeWriter::planned_moves = nullptr;
         if (args.progress) print.set_status_default();
         if (const auto &conflict = result.conflict_result) {
@@ -4383,6 +4526,17 @@ int main(int argc, char **argv)
         }
         const auto   t_done = std::chrono::steady_clock::now();
         const double c_done = process_cpu_seconds();
+        std::future<void> preflight;
+        if (!args.preflight_json.empty() && !calib_plate)
+            preflight = std::async(std::launch::async, [&args] { write_preflight(args.preflight_json, args.output); });
+        const auto finish_preflight = [&preflight] {
+            if (preflight.valid())
+                try {
+                    preflight.get();
+                } catch (const std::exception &error) {
+                    std::cout << "preflight not known: " << error.what() << std::endl;
+                }
+        };
 
         progress("export", 100);
         if (!args.json.empty() || !args.moves_out.empty()) {
@@ -4767,18 +4921,27 @@ int main(int argc, char **argv)
             slice_model_context(record, print, config, saved_instances);
             if (moves_written.valid())
                 moves_written.get();
+            finish_preflight();
             record["status"] = "sliced";
             write_slice_json(args.json, record);
             progress("json", 100);
         }
         if (moves_written.valid())
             moves_written.get();
+        finish_preflight();
         if (! args.gcode_3mf.empty()) {
             progress("package", 0);
             write_gcode_3mf(args, model, print, config, result, source_plate.get());
             std::cout << "gcode_3mf " << args.gcode_3mf << "\n";
             progress("package", 100);
         }
+        if (heads.valid())
+            heads.wait();
+        result.archive.reset();
+        remove_backups();
+        remove_own_datadir();
+        if (live == nullptr && !args.clean_exit)
+            exit_now();
     } catch (const std::exception &e) {
         std::string code = "slicing_failed", object, params = "{}";
         if (const auto *coded_error = dynamic_cast<const SlicingError *>(&e); coded_error != nullptr && !coded_error->code().empty())
@@ -4802,4 +4965,15 @@ int main(int argc, char **argv)
         return 1;
     }
     return 0;
+}
+
+int main(int argc, char **argv)
+{
+#ifdef _WIN32
+    boost::nowide::args utf8_args(argc, argv);
+    boost::nowide::nowide_filesystem();
+#endif
+    if (argc == 2 && std::string(argv[1]) == "--serve")
+        return LiveSession().serve(argv[0]);
+    return run_tool(argc, argv, nullptr);
 }

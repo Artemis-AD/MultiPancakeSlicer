@@ -20,6 +20,7 @@ public:
     void unpack_infill(Layer &layer) const;
 
     BoundingBox        extruded_box;
+    size_t             slice_points{0};
     std::mutex         mutex;
     std::array<int, 3> loads{};
 

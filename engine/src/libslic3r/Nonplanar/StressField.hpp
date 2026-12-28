@@ -2,6 +2,7 @@
 #include "LayerField.hpp"
 #include "LayerFieldOpt.hpp"
 #include "libslic3r/BoundingBox.hpp"
+#include "libslic3r/FlexSolver.hpp"
 #include "libslic3r/Point.hpp"
 
 #include <array>
@@ -103,6 +104,8 @@ private:
 };
 
 Matrix3d part_turn(const ModelObject &object);
+
+FlexSamples stress_tensors(const std::string &path, const Matrix3d &turn, const BoundingBoxf3 &part);
 
 std::vector<float> sample_stress(const std::string &path, const Matrix3d &turn, const BoundingBoxf3 &part, const Vec3d &corner, double cell, const std::array<int, 3> &size);
 

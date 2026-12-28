@@ -1,7 +1,7 @@
 #ifndef slic3r_Format_STEP_hpp_
 #define slic3r_Format_STEP_hpp_
 #include "XCAFDoc_DocumentTool.hxx"
-#include "XCAFApp_Application.hxx"
+#include "TDocStd_Application.hxx"
 #include "XCAFDoc_ShapeTool.hxx"
 #include <Standard_TypeDef.hxx>
 #include <Standard_Handle.hxx>
@@ -94,6 +94,7 @@ public:
     Step(std::string path, ImportStepProgressFn stepFn = nullptr, StepIsUtf8Fn isUtf8Fn = nullptr);
     ~Step();
     Step_Status load();
+    const std::vector<NamedSolid> &solids() const { return m_name_solids; }
     unsigned int get_triangle_num(double linear_deflection, double angle_deflection);
     unsigned int get_triangle_num_tbb(double linear_deflection, double angle_deflection);
     void clean_mesh_data();
@@ -109,7 +110,7 @@ private:
     std::string m_path;
     ImportStepProgressFn m_stepFn;
     StepIsUtf8Fn m_utf8Fn;
-    Handle(XCAFApp_Application) m_app = XCAFApp_Application::GetApplication();
+    Handle(TDocStd_Application) m_app = new TDocStd_Application;
     Handle(TDocStd_Document) m_doc;
     Handle(XCAFDoc_ShapeTool) m_shape_tool;
     std::vector<NamedSolid> m_name_solids;

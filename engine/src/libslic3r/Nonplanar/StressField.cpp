@@ -1013,6 +1013,37 @@ Matrix3d part_turn(const ModelObject &object)
     return parts == 1 ? Matrix3d(part->get_matrix().linear()) : Matrix3d(Matrix3d::Identity());
 }
 
+FlexSamples stress_tensors(const std::string &path, const Matrix3d &turn, const BoundingBoxf3 &part)
+{
+    const FrdResult frd  = parse_frd(path);
+    StressTets      tets = make_tets(frd, compute_principal_stress(frd, 0., 1.), turn);
+    fit_to_part(tets, part);
+    const Eigen::JacobiSVD<Matrix3d> svd(turn, Eigen::ComputeFullU | Eigen::ComputeFullV);
+    const Matrix3d                   R = svd.matrixU() * svd.matrixV().transpose();
+    FlexSamples                      out;
+    out.cases = 1;
+    for (const std::array<int, 4> &tet : frd.tets) {
+        Matrix3d sum = Matrix3d::Zero(), side;
+        int      n   = 0;
+        for (int k : tet)
+            if (frd.has_stress[size_t(k)]) {
+                const std::array<double, 6> &s = frd.stress[size_t(k)];
+                Matrix3d                     tensor;
+                tensor << s[0], s[3], s[5], s[3], s[1], s[4], s[5], s[4], s[2];
+                sum += tensor;
+                ++n;
+            }
+        if (n == 0)
+            continue;
+        for (int k = 0; k < 3; ++k)
+            side.row(k) = (frd.nodes[size_t(tet[k + 1])] - frd.nodes[size_t(tet[0])]).transpose();
+        const Matrix3d t = R * (sum / n) * R.transpose();
+        out.weight.emplace_back(float(std::abs(side.determinant()) / 6.));
+        out.stress.push_back({ float(t(0, 0)), float(t(1, 1)), float(t(2, 2)), float(t(1, 2)), float(t(0, 2)), float(t(0, 1)) });
+    }
+    return out;
+}
+
 std::vector<float> sample_stress(const std::string &path, const Matrix3d &turn, const BoundingBoxf3 &part, const Vec3d &corner, double cell, const std::array<int, 3> &size)
 {
     const FrdResult frd  = parse_frd(path);

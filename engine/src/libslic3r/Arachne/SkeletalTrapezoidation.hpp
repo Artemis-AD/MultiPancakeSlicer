@@ -51,7 +51,6 @@ class SkeletalTrapezoidation
     using TransitionEnd = SkeletalTrapezoidationEdge::TransitionEnd;
 
     using NodeBeadings = std::deque<BeadingPropagation, GraphAllocator<BeadingPropagation>>;
-    using EdgeJunctions = std::deque<LineJunctions, GraphAllocator<LineJunctions>>;
 
     double  transitioning_angle;
     coord_t discretization_step_size;
@@ -105,6 +104,14 @@ protected:
     std::deque<std::list<TransitionMiddle>> edge_transitions;
     std::deque<std::list<TransitionEnd>> edge_transition_ends;
 
+    static bool comes_first(const edge_t* l, const edge_t* r) { return l->data.rank < r->data.rank; }
+
+    std::vector<edge_t*> central_edges;
+    std::vector<edge_t*> newly_central_edges;
+    std::vector<edge_t*> transition_edges;
+    std::vector<edge_t*> ended_edges;
+    std::vector<edge_t*> unprocessed_quad_starts;
+
     void transferEdge(const Point &from, const Point &to, const VD::edge_type &vd_edge, edge_t *&prev_edge, const Point &start_source_point, const Point &end_source_point, const std::vector<Segment> &segments);
 
     Points discretize(const VD::edge_type& segment, const std::vector<Segment>& segments);
@@ -112,7 +119,7 @@ protected:
     void separatePointyQuadEndNodes();
 
 
-    void updateIsCentral();
+    void updateIsCentral(bool filter_outermost);
     void filterOuterCentral();
 
     void updateBeadCount();
@@ -165,11 +172,11 @@ protected:
 
     BeadingPropagation *getNearestBeading(node_t* node, coord_t max_dist);
 
-    void generateJunctions(NodeBeadings& node_beadings, EdgeJunctions& edge_junctions);
+    void generateJunctions(NodeBeadings& node_beadings, GraphMemory& memory);
 
     void addToolpathSegment(const ExtrusionJunction& from, const ExtrusionJunction& to, bool is_odd, bool force_new_path, bool from_is_3way, bool to_is_3way);
 
-    void connectJunctions(EdgeJunctions& edge_junctions);
+    void connectJunctions();
 
     void generateLocalMaximaSingleBeads();
 };

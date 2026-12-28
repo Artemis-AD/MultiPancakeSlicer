@@ -104,6 +104,7 @@ export const Legend = memo(function Legend(props: {
   explainOnly?: boolean;
   summary?: ReactNode;
   headAction?: ReactNode;
+  preflight?: ReactNode;
 }) {
   const { data: d, ui, setUi, ranges } = props;
   const [open, setOpen] = useState(true);
@@ -258,6 +259,7 @@ export const Legend = memo(function Legend(props: {
       )}
       {open && (
         <div className="lg-scroll">
+          {props.preflight}
           {props.explain}
           {!props.explainOnly && (
             <>

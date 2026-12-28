@@ -12,6 +12,7 @@ cache=${PANCAKE_ENGINE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pancakeslicer/
 preset=dev
 ephemeral=0
 jobs=${PANCAKE_BUILD_JOBS:-}
+mesh_plugin=${PANCAKE_MESH_FORMAT_PLUGIN:-OFF}
 keep=5
 cmd=path
 
@@ -33,6 +34,10 @@ case "$preset" in
   dev) bdir=build-dev ;;
   dev-relwithdebinfo) bdir=build-dev-debug ;;
   *) usage ;;
+esac
+case "$mesh_plugin" in
+  ON|OFF) ;;
+  *) echo "PANCAKE_MESH_FORMAT_PLUGIN must be ON or OFF" >&2; exit 2 ;;
 esac
 
 inputs=(
@@ -73,7 +78,7 @@ engine_key() {
   compiler=$(${CXX:-c++} --version)
   sources=$(source_list)
   printf '%s-%s-%s-' "$os" "$arch" "$preset"
-  printf '%s\n' "$compiler" "${CFLAGS:-}" "${CXXFLAGS:-}" "${LDFLAGS:-}" "${PANCAKE_DEPS_DIR:-}" "$sources" | hash
+  printf '%s\n' "$compiler" "${CFLAGS:-}" "${CXXFLAGS:-}" "${LDFLAGS:-}" "${PANCAKE_DEPS_DIR:-}" "$mesh_plugin" "$sources" | hash
 }
 
 default_jobs() {
@@ -101,7 +106,7 @@ build() {
   echo "building $key with $jobs jobs" >&2
   (
     cd "$root/engine"
-    cmake --preset "$preset"
+    cmake --preset "$preset" -DPANCAKE_MESH_FORMAT_PLUGIN="$mesh_plugin"
     git_commit_hash=0000000000000000000000000000000000000000 cmake --build --preset "$preset" --parallel "$jobs"
   ) >&2 8>&- 9>&-
   if [ "$(engine_key)" != "$key" ]; then
@@ -109,6 +114,9 @@ build() {
     return 1
   fi
   mkdir -p "${tool%/*}"
+  if [ "$mesh_plugin" = ON ]; then
+    cp "$root/$bdir/tests/fff_print/libpancake_assimp.so" "${tool%/*}/"
+  fi
   cp "$root/$bdir/tests/fff_print/nonplanar_slice_tool" "$tool.$$"
   mv -f "$tool.$$" "$tool"
   if [ "$ephemeral" = 1 ]; then rm -rf "${root:?}/$bdir"; fi

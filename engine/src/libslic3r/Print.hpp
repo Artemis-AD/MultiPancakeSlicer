@@ -403,6 +403,7 @@ public:
     void 			clear_layers();
     const Layer* 	get_layer(int idx) const { return m_layers[idx]; }
     Layer* 			get_layer(int idx) 		 { return m_layers[idx]; }
+    bool            draft_layer(size_t index);
     const Layer*	get_layer_at_printz(coordf_t print_z) const;
     Layer*			get_layer_at_printz(coordf_t print_z);
     const Layer*	get_layer_at_printz(coordf_t print_z, coordf_t epsilon) const;
@@ -880,6 +881,8 @@ public:
     void                set_memory_use(MemoryUse use) { m_memory_use = use; }
     bool                releases_layers() const;
     bool                packs_layers() const;
+    void                prepare_rerun();
+    double              skirt_top_z(const PrintObject &object) const;
 
 	PrinterTechnology	technology() const noexcept override { return ptFFF; }
 

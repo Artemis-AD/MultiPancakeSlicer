@@ -807,6 +807,7 @@ std::vector<CandidateScore> score_candidates(const TriangleMesh &mesh, double ov
         s.up             = up.cast<double>();
         s.original       = (up - Vec3f(0.f, 0.f, 1.f)).norm() < 1e-4f;
         s.best           = c == best;
+        s.stable         = ci.com_stable;
         s.unprintability = ci.unprintability;
         s.support_area   = ci.overhang;
         s.bottom_area    = ci.bottom;

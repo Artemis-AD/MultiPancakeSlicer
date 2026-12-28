@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -55,17 +56,41 @@ func nativeOutputHashes(raw []byte) (hashes map[string]bool, failed int) {
 	return hashes, failed
 }
 
+const waveResultLine = "; nonplanar_wave_result = "
+
+func containsText(r io.Reader, text string) bool {
+	buf, kept := make([]byte, 1<<20), 0
+	for {
+		n, err := r.Read(buf[kept:])
+		if bytes.Contains(buf[:kept+n], []byte(text)) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+		tail := min(kept+n, len(text)-1)
+		copy(buf, buf[kept+n-tail:kept+n])
+		kept = tail
+	}
+}
+
 func nativeWaveResults(path string) []map[string]any {
 	f, err := openStored(path)
 	if err != nil {
 		return nil
 	}
 	defer f.Close()
+	if !containsText(f, waveResultLine) {
+		return nil
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil
+	}
 	var results []map[string]any
 	scan := bufio.NewScanner(f)
 	scan.Buffer(make([]byte, 4096), 1<<20)
 	for scan.Scan() {
-		value, ok := strings.CutPrefix(scan.Text(), "; nonplanar_wave_result = ")
+		value, ok := strings.CutPrefix(scan.Text(), waveResultLine)
 		if !ok {
 			continue
 		}
@@ -84,6 +109,9 @@ func bindNativeRecord(raw []byte, c Config, j *Job) []byte {
 	}
 	if j.Request.Submission != nil {
 		record["submission"], _ = json.Marshal(j.Request.Submission)
+	}
+	if preflight, err := os.ReadFile(j.OutputPath("preflight.json")); err == nil && json.Valid(preflight) {
+		record["preflight"] = preflight
 	}
 	if c.NativeHealth != nil {
 		snapshot := c.NativeHealth.snapshot(c.Tool)
@@ -105,8 +133,10 @@ func bindNativeRecord(raw []byte, c Config, j *Job) []byte {
 			}
 			if j.Request.Output == "gcode" || j.Request.Output == "gcode.3mf" {
 				delete(record, "print_qualification")
-				if hash, err := bundleFileHash(j.OutputPath(j.Request.Output)); err == nil && c.NativeHealth.qualifiedOutput(hash) {
-					record["print_qualification"], _ = json.Marshal(map[string]any{"passed": true, "output_sha256": hash})
+				if c.NativeHealth.qualifiesOutputs() {
+					if hash, err := bundleFileHash(j.OutputPath(j.Request.Output)); err == nil && c.NativeHealth.qualifiedOutput(hash) {
+						record["print_qualification"], _ = json.Marshal(map[string]any{"passed": true, "output_sha256": hash})
+					}
 				}
 			}
 		}

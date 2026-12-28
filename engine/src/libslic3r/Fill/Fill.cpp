@@ -19,6 +19,7 @@
 
 #include "../ClipperUtils.hpp"
 #include "../FlexFill.hpp"
+#include "../WallStrips.hpp"
 #include "libslic3r/SVG.hpp"
 #include "../Geometry.hpp"
 #include "../Layer.hpp"
@@ -985,13 +986,16 @@ static bool mirrored_in_thin_plate(const Layer &layer, const Surface &surface, c
     const auto        covered = [&surface, &box](const Layer &other) {
         return area(intersection_ex(ExPolygons{ surface.expolygon }, outlines_near(other, box))) > 0.5 * surface.expolygon.area();
     };
-    const Layer *top = &layer;
+    const Layer *top   = &layer;
+    const size_t index = layer.id() - first.id();
+    if (index == 0)
+        return false;
     while (top->upper_layer != nullptr && covered(*top->upper_layer)) {
         top = top->upper_layer;
-        if (top->print_z > z_limit)
+        if (top->print_z > z_limit || top->id() - first.id() + 1 > 2 * index)
             return false;
     }
-    const size_t count = top->id() - first.id() + 1, index = layer.id() - first.id();
+    const size_t count = top->id() - first.id() + 1;
     if (count % 2 != 0 || count == 2 || 2 * index < count || !covered(first))
         return false;
     ExPolygons sparse;
@@ -1657,6 +1661,7 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
 {
 	for (LayerRegion *layerm : m_regions)
 		layerm->fills.clear();
+	top_textured = false;
 
 
 #ifdef SLIC3R_DEBUG_SLICE_PROCESSING
@@ -1720,7 +1725,7 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
             if (surface_fill.params.density > 80.)
                 link_max_length = 3. * f->spacing;
 #endif
-        } else if (flex_infill(m_regions[surface_fill.region_id]->region().config()))
+        } else if (flex_infill(m_regions[surface_fill.region_id]->region().config()) || strip_pairs(this->object()->config()) > 0)
             link_max_length = 3. * surface_fill.params.spacing;
 
         LayerRegion* layerm = this->m_regions[surface_fill.region_id];
@@ -1845,6 +1850,8 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
 				tag_wave_overhang_floor_recursive(dst_entities[i], dist);
 		}
     }
+
+	print_wall_strips(*this);
 
 	for (LayerRegion *layerm : m_regions)
 	    for (const ExtrusionEntity *thin_fill : layerm->thin_fills.entities) {

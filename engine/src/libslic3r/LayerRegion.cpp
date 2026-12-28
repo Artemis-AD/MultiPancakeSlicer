@@ -1,3 +1,4 @@
+#include "Format/NativeStep.hpp"
 #include "Flow.hpp"
 #include "Config.hpp"
 #include "ExPolygon.hpp"
@@ -1245,6 +1246,58 @@ static void round_inner_wall_paths(ExtrusionPaths &paths, int inset_idx, bool is
         round_inner_wall_path(paths[i], inset_idx, has_prev[i] ? &prev_pts[i] : nullptr, has_next[i] ? &next_pts[i] : nullptr);
 }
 
+static void fit_step_spans(Polyline3 &polyline, double tolerance)
+{
+    constexpr size_t max_segments = 48;
+    const Points3 &points = polyline.points;
+    if (points.size() <= max_segments + 1) {
+        polyline.simplify_by_fitting_arc(tolerance);
+        return;
+    }
+    Polyline3 fitted;
+    const size_t segments = points.size() - 1;
+    const size_t chunks = (segments + max_segments - 1) / max_segments;
+    for (size_t i = 0; i < chunks; ++i) {
+        Polyline3 span;
+        span.points.assign(points.begin() + i * segments / chunks, points.begin() + (i + 1) * segments / chunks + 1);
+        span.simplify_by_fitting_arc(tolerance);
+        fitted.append(span);
+    }
+    polyline = std::move(fitted);
+}
+
+static void fit_layer_path(ExtrusionPath &path, double resolution, const PrintObject *object)
+{
+    const size_t count = path.polyline.points.size();
+    if (count < 16 || path.z_contoured || path.nonplanar_source ||
+        (path.role() != erPerimeter && path.role() != erSolidInfill) || !NativeStep::find(object)) {
+        path.simplify_by_fitting_arc(path.role() == erInternalInfill ? SCALED_SPARSE_INFILL_RESOLUTION : resolution);
+        return;
+    }
+    if (path.role() != erPerimeter || count > 1024) {
+        fit_step_spans(path.polyline, resolution);
+        return;
+    }
+
+    struct Fit {
+        double tolerance;
+        Points3 input;
+        Polyline3 output;
+    };
+    static thread_local std::array<Fit, 8> cache{};
+    static thread_local size_t next = 0;
+    for (const auto &fit : cache) {
+        if (fit.tolerance == resolution && fit.input == path.polyline.points) {
+            path.polyline = fit.output;
+            return;
+        }
+    }
+    Points3 input = path.polyline.points;
+    fit_step_spans(path.polyline, resolution);
+    cache[next] = {resolution, std::move(input), path.polyline};
+    next = (next + 1) % cache.size();
+}
+
 void LayerRegion::simplify_path(ExtrusionPath* path)
 {
     const auto &print_config = this->layer()->object()->print()->config();
@@ -1254,10 +1307,7 @@ void LayerRegion::simplify_path(ExtrusionPath* path)
 
     if (enable_arc_fitting &&
         !spiral_mode) {
-        if (path->role() == erInternalInfill)
-            path->simplify_by_fitting_arc(SCALED_SPARSE_INFILL_RESOLUTION);
-        else
-            path->simplify_by_fitting_arc(scaled_resolution);
+        fit_layer_path(*path, scaled_resolution, this->layer()->object());
     } else {
         path->simplify(scaled_resolution);
         if (!spiral_mode)
@@ -1275,10 +1325,7 @@ void LayerRegion::simplify_multi_path(ExtrusionMultiPath* multipath)
     for (size_t i = 0; i < multipath->paths.size(); ++i) {
         if (enable_arc_fitting &&
             !spiral_mode) {
-            if (multipath->paths[i].role() == erInternalInfill)
-                multipath->paths[i].simplify_by_fitting_arc(SCALED_SPARSE_INFILL_RESOLUTION);
-            else
-                multipath->paths[i].simplify_by_fitting_arc(scaled_resolution);
+            fit_layer_path(multipath->paths[i], scaled_resolution, this->layer()->object());
         } else {
             multipath->paths[i].simplify(scaled_resolution);
         }
@@ -1294,13 +1341,15 @@ void LayerRegion::simplify_loop(ExtrusionLoop* loop)
     const bool enable_arc_fitting = print_config.enable_arc_fitting;
     const auto scaled_resolution = scaled<double>(print_config.resolution.value);
 
+    if (loop->role() == erExternalPerimeter && NativeStep::find(this->layer()->object())) {
+        for (ExtrusionPath &path : loop->paths)
+            path.simplify(std::min(scaled_resolution, scale_(0.0005)));
+        return;
+    }
     for (size_t i = 0; i < loop->paths.size(); ++i) {
         if (enable_arc_fitting &&
             !spiral_mode) {
-            if (loop->paths[i].role() == erInternalInfill)
-                loop->paths[i].simplify_by_fitting_arc(SCALED_SPARSE_INFILL_RESOLUTION);
-            else
-                loop->paths[i].simplify_by_fitting_arc(scaled_resolution);
+            fit_layer_path(loop->paths[i], scaled_resolution, this->layer()->object());
         } else {
             loop->paths[i].simplify(scaled_resolution);
         }
@@ -1489,6 +1538,7 @@ std::vector<ExtrusionPath> LayerRegion::project_nonplanar_path(const ExtrusionPa
     if (source.source_surface_id < 0 || source.distance_to_top < 0)
         throw_nonplanar_internal(nonplanar_location(this->layer()->print_z, this->layer()->id()),
             "path " + std::to_string(source.source_path_id) + " without target surface or shell offset", this->layer()->object()->id().id);
+    NativeStep *step = NativeStep::find(this->layer()->object());
     const double offset = source.distance_to_top;
     const double margin = std::max(0.003, double(source.width) * 0.5 + 0.003);
     auto sample = [&](double x, double y, int &owner, int &facet_id, const NonplanarFacet *&facet, double &height) {
@@ -1546,6 +1596,12 @@ std::vector<ExtrusionPath> LayerRegion::project_nonplanar_path(const ExtrusionPa
                 if (!sample_facet(x, y, facet, h))
                     throw_nonplanar_internal(nonplanar_location(this->layer()->print_z, this->layer()->id()),
                         "no surface height at the boundary point X" + std::to_string(x) + " Y" + std::to_string(y), this->layer()->object()->id().id);
+            }
+            if (step) {
+                Vec3d normal;
+                double z;
+                if (step->top_at(x, y, z, normal) && normal.z() > 0.05 && std::abs(z - offset - h) <= margin)
+                    h = z - offset;
             }
             p.z() = coord_t(scale_(h));
         }

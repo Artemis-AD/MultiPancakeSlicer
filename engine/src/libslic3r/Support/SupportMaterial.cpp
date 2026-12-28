@@ -2784,6 +2784,59 @@ void PrintObjectSupportMaterial::generate_base_layers(
 
     this->trim_support_layers_by_object(object, intermediate_layers, m_slicing_params.gap_support_object, m_slicing_params.gap_object_support, m_support_params.gap_xy);
     trim_support_layers_by_belt_floor(m_slicing_params, *m_print_config, object, intermediate_layers);
+
+    if (m_support_params.support_style != smsGrid || std::abs(m_slicing_params.belt_floor_shear_factor) > EPSILON)
+        return;
+
+    const float half_spacing = 0.5f * m_support_params.support_material_interface_flow.scaled_spacing();
+    auto bridge_footprint = [half_spacing](const Polygons &polygons, coordf_t height) {
+        return opening(polygons, half_spacing, 0.5f * float(scale_(height)));
+    };
+    auto ground_islands = [&](SupportGeneratorLayer &layer, const SupportGeneratorLayer *below) {
+        if (layer.polygons.empty() || layer.bottom_print_z() < EPSILON)
+            return;
+        const coordf_t bottom = layer.bottom_print_z();
+        Polygons backing;
+        if (below && is_approx(below->print_z, bottom))
+            backing = below->polygons;
+        for (const auto *contacts : {&top_contacts, &bottom_contacts}) {
+            auto it = std::lower_bound(contacts->begin(), contacts->end(), bottom - EPSILON,
+                [](const SupportGeneratorLayer *contact, coordf_t z) { return contact->print_z < z; });
+            for (; it != contacts->end() && (*it)->print_z <= bottom + EPSILON; ++it) {
+                const SupportGeneratorLayer &contact = **it;
+                if (contact.bridging)
+                    polygons_append(backing, bridge_footprint(contact.polygons, contact.height));
+                else
+                    polygons_append(backing, contact.polygons);
+            }
+        }
+        const Layer *floor = layer.layer_type == SupporLayerType::BottomContact ?
+            object.get_layer(int(layer.idx_object_layer_below)) :
+            object.get_layer_at_printz(bottom - m_slicing_params.gap_object_support, EPSILON);
+        ExPolygons islands = union_ex(layer.polygons);
+        auto end = std::remove_if(islands.begin(), islands.end(), [&](const ExPolygon &island) {
+            Polygons footprint = to_polygons(island);
+            if (layer.bridging)
+                footprint = bridge_footprint(footprint, layer.height);
+            return footprint.empty() || (intersection_clipped(footprint, backing).empty() &&
+                (!floor || intersection(floor->lslices, footprint).empty()));
+        });
+        if (end != islands.end()) {
+            islands.erase(end, islands.end());
+            layer.polygons = to_polygons(std::move(islands));
+        }
+    };
+    auto contact = bottom_contacts.begin();
+    const SupportGeneratorLayer *below = nullptr;
+    for (SupportGeneratorLayer *layer : intermediate_layers) {
+        while (contact != bottom_contacts.end() && (*contact)->print_z <= layer->print_z + EPSILON) {
+            ground_islands(**contact, below);
+            ++contact;
+        }
+        if (below)
+            ground_islands(*layer, below);
+        below = layer;
+    }
 }
 
 static void trim_support_layers_by_belt_floor(

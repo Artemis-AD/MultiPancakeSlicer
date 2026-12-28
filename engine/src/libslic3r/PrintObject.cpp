@@ -24,6 +24,7 @@
 #include "Geometry.hpp"
 #include "I18N.hpp"
 #include "Layer.hpp"
+#include "LayerWorkQueue.hpp"
 #include "MeshBoolean.hpp"
 #include "Nonplanar/HeadEnvelope.hpp"
 #include "Nonplanar/RegionMask.hpp"
@@ -70,6 +71,7 @@
 #include "Support/SupportSpotsGenerator.hpp"
 #include "Support/TreeSupport.hpp"
 #include "Surface.hpp"
+#include "RepeatedLayers.hpp"
 #include "SharedWalls.hpp"
 #include "Slicing.hpp"
 #include "Tesselate.hpp"
@@ -584,16 +586,21 @@ void PrintObject::make_perimeters()
     seal_floor_edges(*this);
 
     BOOST_LOG_TRIVIAL(debug) << "Generating perimeters in parallel - start";
-    tbb::parallel_for(
-        tbb::blocked_range<size_t>(0, m_layers.size()),
-        [this](const tbb::blocked_range<size_t>& range) {
-            for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
-                m_print->throw_if_canceled();
-                m_layers[layer_idx]->make_perimeters();
-            }
-        }
-    );
+    const std::vector<size_t> sources = find_layer_sources(*this);
+    LayerWorkQueue(m_layers).run([this, &sources](size_t layer_idx) {
+        m_print->throw_if_canceled();
+        if (sources[layer_idx] == layer_idx)
+            m_layers[layer_idx]->make_perimeters();
+    });
     Arachne::WallToolPaths::forget_repeated();
+    m_print->throw_if_canceled();
+    tbb::parallel_for(size_t(0), m_layers.size(), [this, &sources](size_t layer_idx) {
+        if (sources[layer_idx] == layer_idx)
+            return;
+        copy_perimeters(*m_layers[layer_idx], *m_layers[sources[layer_idx]]);
+        for (LayerRegion *layerm : m_layers[layer_idx]->regions())
+            layerm->m_nonplanar_perimeters_projected = false;
+    });
     m_print->throw_if_canceled();
     BOOST_LOG_TRIVIAL(debug) << "Generating perimeters in parallel - end";
 
@@ -720,19 +727,19 @@ void PrintObject::prepare_infill()
     reinforce_feet(*this);
     m_print->throw_if_canceled();
 
-    std::string         even;
+    for (Layer *layer : m_layers)
+        for (LayerRegion *layerm : layer->regions())
+            layerm->wall_strips.clear();
     const NonplanarMode mode = m_config.nonplanar_mode.value;
-    if ((mode == NonplanarMode::Off || curved_tops_mode(mode)) && !m_multiplanar && !m_field && !m_native_field && !m_print->config().belt_printer.value)
-        m_flex_fields = prepare_flex_fields(*this, even);
-    else {
-        m_flex_fields.clear();
-        for (size_t i = 0; i < this->num_printing_regions(); ++i)
-            if (flex_infill(this->printing_region(i).config()))
-                even = "it needs flat layers";
-    }
-    if (!even.empty())
-        this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, WarningCode{ "stress_infill_skipped", warning_object(this->model_object()->name) },
-                                      this->model_object()->name + ": the infill is not denser where it is stressed: " + even + ".");
+    const bool          flat = (mode == NonplanarMode::Off || curved_tops_mode(mode)) && !m_multiplanar && !m_field && !m_native_field && !m_print->config().belt_printer.value;
+    FlexPlan            flex = plan_flex(*this, flat ? "" : "it needs flat layers");
+    m_flex_fields            = std::move(flex.fields);
+    for (const auto &[why, code, what] : { std::make_tuple(&flex.no_infill, "stress_infill_skipped", ": the infill is not denser where it is stressed: "),
+                                           std::make_tuple(&flex.no_walls, "stress_walls_skipped", ": there are no extra walls where it is stressed: "),
+                                           std::make_tuple(&flex.guessed, "stress_loads_missing", ": the stress is a guess: ") })
+        if (!why->empty())
+            this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, WarningCode{ code, warning_object(this->model_object()->name) },
+                                          this->model_object()->name + what + *why + ".");
     m_print->throw_if_canceled();
 
     this->bridge_over_infill();
@@ -825,15 +832,10 @@ void PrintObject::infill()
         m_print->set_status(35, L("Generating infill toolpath"));
 
         BOOST_LOG_TRIVIAL(debug) << "Filling layers in parallel - start";
-        tbb::parallel_for(
-            tbb::blocked_range<size_t>(0, m_layers.size()),
-            [this](const tbb::blocked_range<size_t>& range) {
-                for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
-                    m_print->throw_if_canceled();
-                    m_layers[layer_idx]->make_fills(&m_adaptive_fill_octrees, this->m_lightning_generator.get());
-                }
-            }
-        );
+        LayerWorkQueue(m_layers).run([this](size_t layer_idx) {
+            m_print->throw_if_canceled();
+            m_layers[layer_idx]->make_fills(&m_adaptive_fill_octrees, this->m_lightning_generator.get());
+        });
         Arachne::WallToolPaths::forget_repeated();
         m_print->throw_if_canceled();
         plan_z_rivets(*this);
@@ -1341,6 +1343,12 @@ void PrintObject::generate_support_material(bool with_belt_brim, const SupportNe
         ScopeGuard clear_neighbors([this] { m_support_neighbors = nullptr; });
         this->clear_support_layers();
         m_tree_support_preview_cache.reset();
+        if (this->has_support() && m_config.nonplanar_mode.value == NonplanarMode::Off && !m_auto_planar)
+            for (Layer *layer : m_layers) {
+                layer->sharp_tails.clear();
+                layer->sharp_tails_height.clear();
+                layer->cantilevers.clear();
+            }
         NonplanarSupportView nonplanar_support_view(m_layers);
         auto apply_auto_support = [this](bool critical_only, SupportMaterialStyle style) {
             if (!m_auto_support_applied) {
@@ -1676,15 +1684,10 @@ void PrintObject::simplify_extrusion_path()
     if (this->set_started(posSimplifyPath)) {
         m_print->set_status(75, L("Optimizing toolpath"));
         BOOST_LOG_TRIVIAL(debug) << "Simplify extrusion path of object in parallel - start";
-        tbb::parallel_for(
-            tbb::blocked_range<size_t>(0, m_layers.size()),
-            [this](const tbb::blocked_range<size_t>& range) {
-                for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
-                    m_print->throw_if_canceled();
-                    change_layer(*m_layers[layer_idx], &Layer::simplify_wall_extrusion_path, false);
-                }
-            }
-        );
+        LayerWorkQueue(m_layers).run([this](size_t layer_idx) {
+            m_print->throw_if_canceled();
+            change_layer(*m_layers[layer_idx], &Layer::simplify_wall_extrusion_path, false);
+        });
         m_print->throw_if_canceled();
         BOOST_LOG_TRIVIAL(debug) << "Simplify wall extrusion path of object in parallel - end";
         this->set_done(posSimplifyPath);
@@ -1693,15 +1696,10 @@ void PrintObject::simplify_extrusion_path()
     if (this->set_started(posSimplifyInfill)) {
         m_print->set_status(75, L("Optimizing toolpath"));
         BOOST_LOG_TRIVIAL(debug) << "Simplify infill extrusion path of object in parallel - start";
-        tbb::parallel_for(
-            tbb::blocked_range<size_t>(0, m_layers.size()),
-            [this, packs_layers = m_print->packs_layers()](const tbb::blocked_range<size_t>& range) {
-                for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++layer_idx) {
-                    m_print->throw_if_canceled();
-                    change_layer(*m_layers[layer_idx], &Layer::simplify_infill_extrusion_path, packs_layers);
-                }
-            }
-        );
+        LayerWorkQueue(m_layers).run([this, packs_layers = m_print->memory_use() == Print::MemoryUse::Low && m_print->packs_layers()](size_t layer_idx) {
+            m_print->throw_if_canceled();
+            change_layer(*m_layers[layer_idx], &Layer::simplify_infill_extrusion_path, packs_layers);
+        });
         m_print->throw_if_canceled();
         BOOST_LOG_TRIVIAL(debug) << "Simplify infill extrusion path of object in parallel - end";
         this->set_done(posSimplifyInfill);
@@ -1712,9 +1710,11 @@ void PrintObject::simplify_extrusion_path()
         BOOST_LOG_TRIVIAL(debug) << "Simplify extrusion path of support in parallel - start";
         tbb::parallel_for(
             tbb::blocked_range<size_t>(0, m_support_layers.size()),
-            [this](const tbb::blocked_range<size_t>& range) {
+            [this, skirt_top = m_print->memory_use() == Print::MemoryUse::Keep ? m_print->skirt_top_z(*this) : 0.](const tbb::blocked_range<size_t>& range) {
                 for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
                     m_print->throw_if_canceled();
+                    if (m_support_layers[layer_idx]->print_z <= skirt_top)
+                        m_support_layers[layer_idx]->full_support_fills = m_support_layers[layer_idx]->support_fills;
                     m_support_layers[layer_idx]->simplify_support_extrusion_path();
                 }
             }
@@ -2163,6 +2163,8 @@ bool PrintObject::invalidate_state_by_config_options(
             steps.emplace_back(posSlice);
         if (deform && deform_keys.count(opt_key) > 0)
             steps.emplace_back(posPerimeters);
+        if (opt_key == "sparse_infill_density" && this->num_printing_regions() > 1)
+            steps.emplace_back(posPerimeters);
         if (   opt_key == "brim_width"
             || opt_key == "leading_brim_length"
             || opt_key == "extra_brim_width"
@@ -2314,7 +2316,8 @@ bool PrintObject::invalidate_state_by_config_options(
             bool clip = m_config.nonplanar_mode.value == NonplanarMode::Auto;
             for (size_t region_id = 0; region_id < this->num_printing_regions() && !clip; ++region_id)
                 clip = Nonplanar::overhangs_enabled(this->printing_region(region_id).config(), m_config) ||
-                       Nonplanar::bridges_enabled(this->printing_region(region_id).config(), m_config);
+                       Nonplanar::bridges_enabled(this->printing_region(region_id).config(), m_config) ||
+                       this->printing_region(region_id).config().wave_overhangs.value;
             if (clip)
                 steps.emplace_back(posPerimeters);
             if (m_config.support_top_z_distance == 0.) {
@@ -2403,6 +2406,12 @@ bool PrintObject::invalidate_state_by_config_options(
         } else if (
                opt_key == "interface_shells"
             || opt_key == "infill_multiline"
+            || opt_key == "infill_anchor"
+            || opt_key == "infill_anchor_max"
+            || opt_key == "infill_overhang_angle"
+            || opt_key == "internal_solid_infill_pattern"
+            || opt_key == "lateral_lattice_angle_1"
+            || opt_key == "lateral_lattice_angle_2"
             || opt_key == "infill_combination"
             || opt_key == "infill_combination_max_layer_height"
             || opt_key == "bottom_shell_thickness"
@@ -2430,23 +2439,23 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "bridge_line_width"
             || opt_key == "bridge_density"
             || opt_key == "internal_bridge_density") {
+            if (opt_key == "interface_shells" || opt_key == "internal_solid_filament_id" || opt_key == "sparse_infill_line_width" ||
+                opt_key == "align_infill_direction_to_model" || opt_key == "bridge_angle" || opt_key == "relative_bridge_angle" ||
+                opt_key == "bridge_line_width")
+                steps.emplace_back(posPerimeters);
+            if (opt_key == "bottom_shell_thickness" && m_print->config().spiral_mode.value)
+                steps.emplace_back(posSlice);
             steps.emplace_back(posPrepareInfill);
         } else if (
                opt_key == "top_surface_pattern"
             || opt_key == "bottom_surface_pattern"
             || opt_key == "top_surface_fill_order"
             || opt_key == "bottom_surface_fill_order"
-            || opt_key == "internal_solid_infill_pattern"
             || opt_key == "external_fill_link_max_length"
-            || opt_key == "infill_anchor"
-            || opt_key == "infill_anchor_max"
             || opt_key == "top_surface_line_width"
             || opt_key == "bottom_surface_density"
             || opt_key == "initial_layer_line_width"
             || opt_key == "small_area_infill_flow_compensation"
-            || opt_key == "lateral_lattice_angle_1"
-            || opt_key == "lateral_lattice_angle_2"
-            || opt_key == "infill_overhang_angle"
             || opt_key == "top_texture"
             || opt_key == "top_texture_depth"
             || opt_key == "top_texture_pitch") {
@@ -2473,6 +2482,7 @@ bool PrintObject::invalidate_state_by_config_options(
                    || opt_key == "adaptive_stress_source"
                    || opt_key == "adaptive_stress_max_density"
                    || opt_key == "adaptive_stress_loads"
+                   || opt_key == "adaptive_stress_walls"
                    || opt_key == "reinforce_holes"
                    || opt_key == "reinforce_feet"
                    || opt_key == "weigh_down_base"
@@ -2611,6 +2621,10 @@ bool PrintObject::invalidate_state_by_config_options(
     if (m_config.nonplanar_mode.value == NonplanarMode::Auto &&
         std::any_of(steps.begin(), steps.end(), [](PrintObjectStep step) { return step > posSlice && step <= posNonplanar; }))
         steps.emplace_back(posSlice);
+    static const std::set<std::string> sparse_only_keys = { "sparse_infill_density", "sparse_infill_pattern", "infill_direction", "infill_anchor", "infill_anchor_max" };
+    if (this->has_support_material() && std::find(steps.begin(), steps.end(), posPrepareInfill) != steps.end() &&
+        std::any_of(opt_keys.begin(), opt_keys.end(), [](const t_config_option_key &key) { return sparse_only_keys.count(key) == 0; }))
+        steps.emplace_back(posSupportMaterial);
     sort_remove_duplicates(steps);
     if (!steps.empty() && steps.front() <= posNonplanar) {
         m_nonplanar_repair.reset();
@@ -2639,9 +2653,11 @@ bool PrintObject::invalidate_step(PrintObjectStep step)
 
     if (step == posPerimeters) {
 		invalidated |= this->invalidate_steps({ posNonplanarProjection, posPrepareInfill, posInfill, posIroning, posNonplanar, posContouring, posSimplifyPath, posSimplifyInfill });
+        if (this->has_support_material())
+            invalidated |= this->invalidate_steps({ posSupportMaterial, posSimplifySupportPath, posDetectOverhangsForLift });
         invalidated |= m_print->invalidate_steps({ psSkirtBrim });
     } else if (step == posPrepareInfill) {
-        invalidated |= this->invalidate_steps({ posNonplanarProjection, posInfill, posIroning, posNonplanar, posContouring, posSimplifyPath, posSimplifyInfill });
+        invalidated |= this->invalidate_steps({ posNonplanarProjection, posInfill, posIroning, posNonplanar, posContouring, posSimplifyInfill });
     } else if (step == posInfill) {
         invalidated |= this->invalidate_steps({ posNonplanarProjection, posIroning, posNonplanar, posContouring, posSimplifyInfill });
         invalidated |= m_print->invalidate_steps({ psSkirtBrim });
@@ -2655,7 +2671,7 @@ bool PrintObject::invalidate_step(PrintObjectStep step)
         m_slicing_params.valid = false;
         m_belt_floor_z_shift_cache_valid = false;
     } else if (step == posSupportMaterial) {
-        invalidated |= this->invalidate_steps({ posSimplifySupportPath });
+        invalidated |= this->invalidate_steps({ posSimplifySupportPath, posDetectOverhangsForLift });
         if (this->has_conformal_support() && (this->is_step_done_unguarded(posPerimeters) || this->is_step_started_unguarded(posPerimeters)))
             invalidated |= this->invalidate_step(posPerimeters);
         invalidated |= m_print->invalidate_steps({ psSkirtBrim });
@@ -2695,12 +2711,16 @@ void PrintObject::detect_surfaces_type()
 {
     BOOST_LOG_TRIVIAL(info) << "Detecting solid surfaces..." << log_memory_info();
 
+    m_typed_slices = true;
     bool spiral_mode      = this->print()->config().spiral_mode.value && !Nonplanar::vase_with_conformal_roof(*this);
     bool interface_shells = ! spiral_mode && m_config.interface_shells.value;
     size_t num_layers     = spiral_mode ? std::min(size_t(this->printing_region(0).config().bottom_shell_layers), m_layers.size()) : m_layers.size();
 
     for (Layer *l : m_layers) l->wave_overhang_shadow_polygons.clear();
 
+    const LayerWorkQueue schedule(m_layers);
+    const size_t detect_layers = spiral_mode && num_layers > 1 ? num_layers - 1 : num_layers;
+    const std::vector<size_t> sources = find_layer_sources(*this);
     for (size_t region_id = 0; region_id < this->num_printing_regions(); ++ region_id) {
         BOOST_LOG_TRIVIAL(debug) << "Detecting solid surfaces for region " << region_id << " in parallel - start";
 #ifdef SLIC3R_DEBUG_SLICE_PROCESSING
@@ -2711,12 +2731,8 @@ void PrintObject::detect_surfaces_type()
         if (interface_shells)
             surfaces_new.assign(num_layers, Surfaces());
 
-        tbb::parallel_for(
-            tbb::blocked_range<size_t>(0,
-            	spiral_mode ?
-            		((num_layers > 1) ? num_layers - 1 : num_layers) :
-            		m_layers.size()),
-            [this, region_id, interface_shells, &surfaces_new](const tbb::blocked_range<size_t>& range) {
+        schedule.run_workers(
+            [this, region_id, interface_shells, detect_layers, &surfaces_new, &sources](const auto &take) {
                 bool bottom_is_fully_supported = this->has_support() && m_config.support_top_z_distance.value == 0 && is_auto(m_config.support_type.value);
                 if (m_config.support_type.value == stNormalAuto)
                     bottom_is_fully_supported &= !m_config.bridge_no_support.value;
@@ -2725,8 +2741,13 @@ void PrintObject::detect_surfaces_type()
                 }
                 SurfaceType surface_type_bottom_other = bottom_is_fully_supported ? stBottom : stBottomBridge;
                 const bool  only_flat_is_held = bottom_is_fully_supported && flat_interface(*this) == FlatInterface::Fill;
-                for (size_t idx_layer = range.begin(); idx_layer < range.end(); ++ idx_layer) {
+                size_t idx_layer;
+                while (take(idx_layer)) {
+                    if (idx_layer >= detect_layers)
+                        continue;
                     m_print->throw_if_canceled();
+                    if (sources[idx_layer] != idx_layer)
+                        continue;
                     Layer       *layer  = m_layers[idx_layer];
                     LayerRegion *layerm = layer->m_regions[region_id];
                     Layer       *upper_layer = (idx_layer + 1 < this->layer_count()) ? m_layers[idx_layer + 1] : nullptr;
@@ -2918,6 +2939,9 @@ void PrintObject::detect_surfaces_type()
                 }
             }
         );
+        for (size_t idx_layer = 0; idx_layer < m_layers.size(); ++ idx_layer)
+            if (sources[idx_layer] != idx_layer)
+                m_layers[idx_layer]->m_regions[region_id]->slices = m_layers[sources[idx_layer]]->m_regions[region_id]->slices;
         m_print->throw_if_canceled();
 
         if (interface_shells) {
@@ -3056,18 +3080,14 @@ void PrintObject::detect_surfaces_type()
         }
 
         BOOST_LOG_TRIVIAL(debug) << "Detecting solid surfaces for region " << region_id << " - clipping in parallel - start";
-        tbb::parallel_for(
-            tbb::blocked_range<size_t>(0, m_layers.size()),
-            [this, region_id](const tbb::blocked_range<size_t>& range) {
-                for (size_t idx_layer = range.begin(); idx_layer < range.end(); ++ idx_layer) {
-                    m_print->throw_if_canceled();
-                    LayerRegion *layerm = m_layers[idx_layer]->m_regions[region_id];
-                    layerm->slices_to_fill_surfaces_clipped();
+        schedule.run([this, region_id](size_t idx_layer) {
+            m_print->throw_if_canceled();
+            LayerRegion *layerm = m_layers[idx_layer]->m_regions[region_id];
+            layerm->slices_to_fill_surfaces_clipped();
 #ifdef SLIC3R_DEBUG_SLICE_PROCESSING
-                    layerm->export_region_fill_surfaces_to_svg_debug("1_detect_surfaces_type-final");
+            layerm->export_region_fill_surfaces_to_svg_debug("1_detect_surfaces_type-final");
 #endif
-                }
-            });
+        });
         m_print->throw_if_canceled();
         BOOST_LOG_TRIVIAL(debug) << "Detecting solid surfaces for region " << region_id << " - clipping in parallel - end";
     }
@@ -3810,22 +3830,61 @@ void PrintObject::process_external_surfaces()
 	    BOOST_LOG_TRIVIAL(debug) << "Collecting surfaces covered with extrusions in parallel - end";
 	}
 
-	for (size_t region_id = 0; region_id < this->num_printing_regions(); ++region_id) {
+    const LayerWorkQueue schedule(m_layers);
+    for (size_t region_id = 0; region_id < this->num_printing_regions(); ++region_id) {
         BOOST_LOG_TRIVIAL(debug) << "Processing external surfaces for region " << region_id << " in parallel - start";
-        tbb::parallel_for(
-            tbb::blocked_range<size_t>(0, m_layers.size()),
-            [this, &surfaces_covered, region_id](const tbb::blocked_range<size_t>& range) {
-                for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
-                    m_print->throw_if_canceled();
-                    m_layers[layer_idx]->get_region(int(region_id))->process_external_surfaces(
-                    	(layer_idx == 0) ? nullptr : m_layers[layer_idx - 1],
-                    	(layer_idx == 0 || surfaces_covered.empty() || surfaces_covered[layer_idx - 1].empty()) ? nullptr : &surfaces_covered[layer_idx - 1]);
-                }
-            }
-        );
+        schedule.run([this, &surfaces_covered, region_id](size_t layer_idx) {
+            m_print->throw_if_canceled();
+            m_layers[layer_idx]->get_region(int(region_id))->process_external_surfaces(
+                (layer_idx == 0) ? nullptr : m_layers[layer_idx - 1],
+                (layer_idx == 0 || surfaces_covered.empty() || surfaces_covered[layer_idx - 1].empty()) ? nullptr : &surfaces_covered[layer_idx - 1]);
+        });
         m_print->throw_if_canceled();
         BOOST_LOG_TRIVIAL(debug) << "Processing external surfaces for region " << region_id << " in parallel - end";
     }
+}
+
+static bool vanishes_when_shrunk(const ExPolygon &piece, double inset, std::vector<std::pair<int32_t, float>> &marks)
+{
+    const BoundingBox box  = get_extents(piece.contour);
+    const double      step = 0.99 * inset, chord = 1.7 * inset;
+    if (box.size().x() < 1.99 * inset || box.size().y() < 1.99 * inset)
+        return true;
+    double area = 0., around = 0.;
+    const auto measure = [&area, &around](const Polygon &path) {
+        Vec2d a = path.points.back().cast<double>();
+        for (const Point &p : path.points) {
+            const Vec2d b = p.cast<double>();
+            area += a.x() * b.y() - a.y() * b.x();
+            around += (b - a).norm();
+            a = b;
+        }
+    };
+    measure(piece.contour);
+    for (const Polygon &hole : piece.holes)
+        measure(hole);
+    if (0.5 * area > 0.6 * inset * around)
+        return false;
+    marks.clear();
+    const Vec2d origin = box.min.cast<double>();
+    const auto mark = [&marks, &origin, step](const Polygon &path) {
+        Vec2d a = path.points.back().cast<double>() - origin;
+        for (const Point &p : path.points) {
+            const Vec2d b = p.cast<double>() - origin;
+            const int32_t from = int32_t(std::ceil(std::min(a.y(), b.y()) / step)), to = int32_t(std::ceil(std::max(a.y(), b.y()) / step));
+            for (int32_t row = from; row < to; ++row)
+                marks.emplace_back(row, float(a.x() + (b.x() - a.x()) * (row * step - a.y()) / (b.y() - a.y())));
+            a = b;
+        }
+    };
+    mark(piece.contour);
+    for (const Polygon &hole : piece.holes)
+        mark(hole);
+    std::sort(marks.begin(), marks.end());
+    for (size_t i = 0; i + 1 < marks.size(); i += 2)
+        if (marks[i].first != marks[i + 1].first || marks[i + 1].second - marks[i].second >= chord)
+            return false;
+    return true;
 }
 
 void PrintObject::discover_vertical_shells()
@@ -3842,6 +3901,7 @@ void PrintObject::discover_vertical_shells()
     };
     bool     spiral_mode      = this->print()->config().spiral_mode.value;
     size_t   num_layers       = spiral_mode ? std::min(size_t(this->printing_region(0).config().bottom_shell_layers), m_layers.size()) : m_layers.size();
+    const LayerWorkQueue schedule(m_layers, num_layers);
     std::vector<DiscoverVerticalShellsCacheEntry> cache_top_botom_regions(num_layers, DiscoverVerticalShellsCacheEntry());
     bool top_bottom_surfaces_all_regions = this->num_printing_regions() > 1 && ! m_config.interface_shells.value;
     static constexpr const float top_bottom_expansion_coeff = 0.05f;
@@ -3857,13 +3917,12 @@ void PrintObject::discover_vertical_shells()
         if (! has_extra_layers)
             return;
         BOOST_LOG_TRIVIAL(debug) << "Discovering vertical shells in parallel - start : cache top / bottom";
-        size_t grain_size = std::max(num_layers / 16, size_t(1));
-        tbb::parallel_for(
-            tbb::blocked_range<size_t>(0, num_layers, grain_size),
-            [this, &cache_top_botom_regions](const tbb::blocked_range<size_t>& range) {
+        schedule.run_workers(
+            [this, &cache_top_botom_regions](const auto &take) {
                 const std::initializer_list<SurfaceType> surfaces_bottom { stBottom, stBottomBridge };
                 const size_t num_regions = this->num_printing_regions();
-                for (size_t idx_layer = range.begin(); idx_layer < range.end(); ++ idx_layer) {
+                size_t idx_layer;
+                while (take(idx_layer)) {
                     m_print->throw_if_canceled();
                     const Layer                      &layer = *m_layers[idx_layer];
                     DiscoverVerticalShellsCacheEntry &cache = cache_top_botom_regions[idx_layer];
@@ -3923,15 +3982,13 @@ void PrintObject::discover_vertical_shells()
         if (region.config().ensure_vertical_shell_thickness.value != evstAll )
             continue;
 
-        size_t grain_size = std::max(num_layers / 16, size_t(1));
-
         if (! top_bottom_surfaces_all_regions) {
             BOOST_LOG_TRIVIAL(debug) << "Discovering vertical shells for region " << region_id << " in parallel - start : cache top / bottom";
-            tbb::parallel_for(
-                tbb::blocked_range<size_t>(0, num_layers, grain_size),
-                [this, region_id, &cache_top_botom_regions](const tbb::blocked_range<size_t>& range) {
+            schedule.run_workers(
+                [this, region_id, &cache_top_botom_regions](const auto &take) {
                     const std::initializer_list<SurfaceType> surfaces_bottom { stBottom, stBottomBridge };
-                    for (size_t idx_layer = range.begin(); idx_layer < range.end(); ++ idx_layer) {
+                    size_t idx_layer;
+                    while (take(idx_layer)) {
                         m_print->throw_if_canceled();
                         Layer       &layer                = *m_layers[idx_layer];
                         LayerRegion &layerm               = *layer.m_regions[region_id];
@@ -3956,12 +4013,11 @@ void PrintObject::discover_vertical_shells()
         }
 
         BOOST_LOG_TRIVIAL(debug) << "Discovering vertical shells for region " << region_id << " in parallel - start : ensure vertical wall thickness";
-        grain_size = 1;
-        tbb::parallel_for(
-            tbb::blocked_range<size_t>(0, num_layers, grain_size),
-            [this, region_id, &cache_top_botom_regions]
-            (const tbb::blocked_range<size_t>& range) {
-                for (size_t idx_layer = range.begin(); idx_layer < range.end(); ++ idx_layer) {
+        schedule.run_workers(
+            [this, region_id, &cache_top_botom_regions](const auto &take) {
+                std::vector<std::pair<int32_t, float>> marks;
+                size_t idx_layer;
+                while (take(idx_layer)) {
                     m_print->throw_if_canceled();
 #ifdef SLIC3R_DEBUG_SLICE_PROCESSING
         			static size_t debug_idx = 0;
@@ -4143,7 +4199,11 @@ void PrintObject::discover_vertical_shells()
                         const float narrow_ensure_vertical_wall_thickness_region_radius = 0.5f * 0.65f * min_perimeter_infill_spacing;
                         const float narrow_sparse_infill_region_radius                  = 0.5f * 1.2f * min_perimeter_infill_spacing;
                         const float tiny_overlap_radius                                 = 0.2f        * min_perimeter_infill_spacing;
-                        regularized_shell = shrink_ex(offset2_ex(union_ex(shell),
+                        ExPolygons pieces = union_ex(shell);
+                        pieces.erase(std::remove_if(pieces.begin(), pieces.end(), [&marks, narrow_ensure_vertical_wall_thickness_region_radius](const ExPolygon &piece) {
+                            return vanishes_when_shrunk(piece, narrow_ensure_vertical_wall_thickness_region_radius, marks);
+                        }), pieces.end());
+                        regularized_shell = shrink_ex(offset2_ex(pieces,
                             -narrow_ensure_vertical_wall_thickness_region_radius,
                             narrow_ensure_vertical_wall_thickness_region_radius + narrow_sparse_infill_region_radius, jtSquare),
                             narrow_sparse_infill_region_radius - tiny_overlap_radius, jtSquare);
@@ -4173,7 +4233,9 @@ void PrintObject::discover_vertical_shells()
                     if (regularized_shell.empty())
                         continue;
 
-                    ExPolygons new_internal_solid = intersection_ex(diff_ex(polygonsInternal, polygonsInternalNonplanar), regularized_shell);
+                    ExPolygons new_internal_solid = polygonsInternalNonplanar.empty() ?
+                        intersection_ex(polygonsInternal, regularized_shell) :
+                        intersection_ex(diff_ex(polygonsInternal, polygonsInternalNonplanar), regularized_shell);
 #ifdef SLIC3R_DEBUG_SLICE_PROCESSING
                     {
                         Slic3r::SVG svg(debug_out_path("discover_vertical_shells-regularized-%d.svg", debug_idx), get_extents(shell_before));
@@ -4279,18 +4341,28 @@ void PrintObject::bridge_over_infill()
         }
     }
 
+    const LayerWorkQueue schedule(m_layers);
     {
         tbb::concurrent_vector<CandidateSurface> candidate_surfaces;
-        tbb::parallel_for(tbb::blocked_range<size_t>(0, this->layers().size()), [po = static_cast<const PrintObject *>(this), &candidate_surfaces](tbb::blocked_range<size_t> r) {
-            for (size_t lidx = r.begin(); lidx < r.end(); lidx++) {
+        schedule.run_workers([po = static_cast<const PrintObject *>(this), &candidate_surfaces](const auto &take) {
+            size_t lidx;
+            while (take(lidx)) {
                 const Layer *layer = po->get_layer(lidx);
                 if (layer->lower_layer == nullptr) {
                     continue;
                 }
+                std::vector<std::pair<const LayerRegion *, const Surface *>> solids;
+                for (const LayerRegion *region : layer->regions())
+                    for (const Surface *s : region->fill_surfaces.filter_by_type(stInternalSolid))
+                        solids.emplace_back(region, s);
+                if (solids.empty())
+                    continue;
                 double spacing = layer->regions().front()->flow(frSolidInfill).scaled_spacing();
                 Polygons   unsupported_area;
-                Polygons   lower_layer_solids;
+                Polygons   lower_layer_solids, lower_layer_strips;
                 for (const LayerRegion *region : layer->lower_layer->regions()) {
+                    for (const ExPolygons &strips : region->wall_strips)
+                        append(lower_layer_strips, to_polygons(strips));
                     Polygons fill_polys = to_polygons(region->fill_expolygons);
                     unsupported_area.insert(unsupported_area.end(), fill_polys.begin(), fill_polys.end());
                     for (const Surface &surface : region->fill_surfaces) {
@@ -4306,51 +4378,80 @@ void PrintObject::bridge_over_infill()
                 if(po->config().dont_filter_internal_bridges.value !=ibfDisabled){
                     expansion_multiplier = 1;
                 }
-                lower_layer_solids = shrink(lower_layer_solids, 1 * spacing);
-                lower_layer_solids = expand(lower_layer_solids, (1 + expansion_multiplier) * spacing);
                 unsupported_area   = shrink(unsupported_area, expansion_multiplier * spacing);
-                unsupported_area   = diff(unsupported_area, lower_layer_solids);
                 std::vector<BoundingBox> unsupported_boxes;
-                unsupported_boxes.reserve(unsupported_area.size());
-                for (const Polygon &polygon : unsupported_area)
-                    unsupported_boxes.emplace_back(get_extents(polygon));
-                
-                for (const LayerRegion *region : layer->regions()) {
-                    SurfacesPtr region_internal_solids = region->fill_surfaces.filter_by_type(stInternalSolid);
-                    for (const Surface *s : region_internal_solids) {
-                        const BoundingBox surface_box = get_extents(s->expolygon);
-                        const bool        reaches     = std::any_of(unsupported_boxes.begin(), unsupported_boxes.end(),
-                                                                    [&surface_box](const BoundingBox &box) { return box.overlap(surface_box); });
-                        Polygons unsupported         = reaches ? intersection(to_polygons(s->expolygon), unsupported_area) : Polygons{};
-                        
-                        if (po->config().dont_filter_internal_bridges.value == ibfNofilter){
-                            unsupported = expand(unsupported, 4 * spacing);
-                            candidate_surfaces.push_back(CandidateSurface(s, lidx, unsupported, region, 0));
-                        }else{
-                            bool     partially_supported = area(unsupported) < area(to_polygons(s->expolygon)) - EPSILON;
-                            if (!unsupported.empty() && (!partially_supported || area(unsupported) > 3 * 3 * spacing * spacing)) {
-                                Polygons worth_bridging = intersection(to_polygons(s->expolygon), expand(unsupported, 4 * spacing));
-                                for (const Polygon& p : diff(to_polygons(s->expolygon), expand(worth_bridging, spacing))) {
-                                    double area = p.area();
-                                    if (area < spacing * scale_(12.0) && area > spacing * spacing) {
-                                        worth_bridging.push_back(p);
-                                    }
+                auto find_unsupported_boxes = [&unsupported_boxes](const Polygons &unsupported) {
+                    unsupported_boxes.clear();
+                    unsupported_boxes.reserve(unsupported.size());
+                    for (const Polygon &polygon : unsupported)
+                        unsupported_boxes.emplace_back(get_extents(polygon));
+                };
+                auto reaches = [&unsupported_boxes](const Surface *s) {
+                    const BoundingBox surface_box = get_extents(s->expolygon);
+                    return std::any_of(unsupported_boxes.begin(), unsupported_boxes.end(), [&surface_box](const BoundingBox &box) { return box.overlap(surface_box); });
+                };
+                auto nothing_to_bridge = [&](const Polygons &most_unsupported) {
+                    if (po->config().dont_filter_internal_bridges.value == ibfNofilter)
+                        return false;
+                    find_unsupported_boxes(most_unsupported);
+                    solids.erase(std::remove_if(solids.begin(), solids.end(), [&](const std::pair<const LayerRegion *, const Surface *> &solid) {
+                        if (!reaches(solid.second))
+                            return true;
+                        const double whole = area(to_polygons(solid.second->expolygon));
+                        return whole > spacing * spacing &&
+                               area(intersection(to_polygons(solid.second->expolygon), most_unsupported)) < std::min(0.9 * whole, 8. * spacing * spacing);
+                    }), solids.end());
+                    return solids.empty();
+                };
+                if (nothing_to_bridge(unsupported_area))
+                    continue;
+                lower_layer_solids = shrink(lower_layer_solids, 1 * spacing);
+                if (!lower_layer_solids.empty()) {
+                    const double detail  = 0.1 * spacing;
+                    Polygons     outline = lower_layer_solids;
+                    for (Polygon &polygon : outline)
+                        polygon.douglas_peucker(detail);
+                    remove_degenerate(outline);
+                    const Polygons surely_solid = expand(outline, float((1 + expansion_multiplier) * spacing - 3. * detail), jtRound, 0.5 * detail);
+                    if (nothing_to_bridge(diff(unsupported_area, surely_solid)))
+                        continue;
+                }
+                lower_layer_solids = expand(lower_layer_solids, (1 + expansion_multiplier) * spacing);
+                if (!lower_layer_strips.empty())
+                    append(lower_layer_solids, expand(lower_layer_strips, expansion_multiplier * spacing));
+                unsupported_area   = diff(unsupported_area, lower_layer_solids);
+                find_unsupported_boxes(unsupported_area);
+
+                for (const auto &[region, s] : solids) {
+                    Polygons unsupported         = reaches(s) ? intersection(to_polygons(s->expolygon), unsupported_area) : Polygons{};
+                    
+                    if (po->config().dont_filter_internal_bridges.value == ibfNofilter){
+                        unsupported = expand(unsupported, 4 * spacing);
+                        candidate_surfaces.push_back(CandidateSurface(s, lidx, unsupported, region, 0));
+                    }else{
+                        bool     partially_supported = area(unsupported) < area(to_polygons(s->expolygon)) - EPSILON;
+                        if (!unsupported.empty() && (!partially_supported || area(unsupported) > 3 * 3 * spacing * spacing)) {
+                            Polygons worth_bridging = intersection(to_polygons(s->expolygon), expand(unsupported, 4 * spacing));
+                            for (const Polygon& p : diff(to_polygons(s->expolygon), expand(worth_bridging, spacing))) {
+                                double area = p.area();
+                                if (area < spacing * scale_(12.0) && area > spacing * spacing) {
+                                    worth_bridging.push_back(p);
                                 }
-                                worth_bridging = intersection(closing(worth_bridging, float(SCALED_EPSILON)), s->expolygon);
-                                candidate_surfaces.push_back(CandidateSurface(s, lidx, worth_bridging, region, 0));
-                                
-#ifdef DEBUG_BRIDGE_OVER_INFILL
-                                debug_draw(std::to_string(lidx) + "_candidate_surface_" + std::to_string(area(s->expolygon)),
-                                           to_lines(region->layer()->lslices), to_lines(s->expolygon), to_lines(worth_bridging),
-                                           to_lines(unsupported_area));
-#endif
-#ifdef DEBUG_BRIDGE_OVER_INFILL
-                                debug_draw(std::to_string(lidx) + "_candidate_processing_" + std::to_string(area(unsupported)),
-                                           to_lines(unsupported), to_lines(intersection(to_polygons(s->expolygon), expand(unsupported, 5 * spacing))),
-                                           to_lines(diff(to_polygons(s->expolygon), expand(worth_bridging, spacing))),
-                                           to_lines(unsupported_area));
-#endif
                             }
+                            worth_bridging = intersection(closing(worth_bridging, float(SCALED_EPSILON)), s->expolygon);
+                            candidate_surfaces.push_back(CandidateSurface(s, lidx, worth_bridging, region, 0));
+                            
+#ifdef DEBUG_BRIDGE_OVER_INFILL
+                            debug_draw(std::to_string(lidx) + "_candidate_surface_" + std::to_string(area(s->expolygon)),
+                                       to_lines(region->layer()->lslices), to_lines(s->expolygon), to_lines(worth_bridging),
+                                       to_lines(unsupported_area));
+#endif
+#ifdef DEBUG_BRIDGE_OVER_INFILL
+                            debug_draw(std::to_string(lidx) + "_candidate_processing_" + std::to_string(area(unsupported)),
+                                       to_lines(unsupported), to_lines(intersection(to_polygons(s->expolygon), expand(unsupported, 5 * spacing))),
+                                       to_lines(diff(to_polygons(s->expolygon), expand(worth_bridging, spacing))),
+                                       to_lines(unsupported_area));
+#endif
                         }
                     }
                 }
@@ -4803,6 +4904,7 @@ void PrintObject::bridge_over_infill()
         Polygons  expansion_area;
         Polygons  total_fill_area;
         Polygons  total_top_area;
+        Polygons  strip_area;
         float     fill_boundary_delta = 0.f;
         Polylines fill_boundary;
     };
@@ -4843,6 +4945,8 @@ void PrintObject::bridge_over_infill()
             append(areas.total_top_area, to_polygons(region->fill_surfaces.filter_by_types({stTop})));
             append(areas.expansion_area, to_polygons(region->fill_surfaces.filter_by_types({stInternal, stInternalSolid})));
             append(areas.total_fill_area, to_polygons(region->fill_expolygons));
+            for (const ExPolygons &strips : region->wall_strips)
+                append(areas.strip_area, to_polygons(strips));
             if (region->region().config().sparse_infill_pattern == ipLightning)
                 append(areas.lightning_area, to_polygons(region->fill_surfaces.filter_by_type(stInternal)));
         }
@@ -5027,6 +5131,8 @@ void PrintObject::bridge_over_infill()
                     bridging_area          = intersection(bridging_area, limiting_area);
                     bridging_area          = intersection(bridging_area, total_fill_area);
                     bridging_area          = diff(bridging_area, total_top_area);
+                    if (!areas.strip_area.empty())
+                        bridging_area      = diff(bridging_area, areas.strip_area);
                     expansion_area         = diff(expansion_area, bridging_area);
 
 #ifdef DEBUG_BRIDGE_OVER_INFILL
@@ -5060,8 +5166,9 @@ void PrintObject::bridge_over_infill()
 
     BOOST_LOG_TRIVIAL(info) << "Bridge over infill - Directions and expanded surfaces computed" << log_memory_info();
 
-    tbb::parallel_for(tbb::blocked_range<size_t>(0, this->layers().size()), [po = this, &surfaces_by_layer](tbb::blocked_range<size_t> r) {
-        for (size_t lidx = r.begin(); lidx < r.end(); lidx++) {
+    schedule.run_workers([po = this, &surfaces_by_layer](const auto &take) {
+        size_t lidx;
+        while (take(lidx)) {
             if (surfaces_by_layer.find(lidx) == surfaces_by_layer.end() && surfaces_by_layer.find(lidx + 1) == surfaces_by_layer.end())
                 continue;
             Layer *layer = po->get_layer(lidx);

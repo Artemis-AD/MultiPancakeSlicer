@@ -12,6 +12,9 @@
 
 #include <utility>
 
+#include <tbb/parallel_for.h>
+#include <tbb/task_arena.h>
+
 namespace Slic3r {
 
 Polygons outlines_near(const Layer &layer, const BoundingBox &box)
@@ -44,10 +47,11 @@ void fit_supported_bridge_lines(const Layer &layer, const ExPolygon &area, doubl
     if (solid.empty())
         return;
     const double fit = spacing * layer.height;
-    for (ExtrusionEntity *&entity : collection->entities) {
-        auto *path = dynamic_cast<ExtrusionPath *>(entity);
+    auto fit_line = [&](size_t idx) {
+        ExtrusionEntity *&entity = collection->entities[idx];
+        auto             *path   = dynamic_cast<ExtrusionPath *>(entity);
         if (path == nullptr || path->height < layer.height + EPSILON || path->mm3_per_mm <= fit)
-            continue;
+            return;
         const Algorithm::SplittedLine split = Algorithm::split_line(path->polyline.to_polyline().points, solid, false);
         std::vector<std::pair<bool, Points>> runs;
         for (size_t i = 0; i + 1 < split.size(); ++i) {
@@ -75,13 +79,14 @@ void fit_supported_bridge_lines(const Layer &layer, const ExPolygon &area, doubl
             }
         }
         if (pieces.empty() || (pieces.size() == 1 && pieces.front().mm3_per_mm == path->mm3_per_mm))
-            continue;
+            return;
         auto *joined = new ExtrusionMultiPath(std::move(pieces));
         if (!path->can_reverse())
             joined->set_reverse();
         delete path;
         entity = joined;
-    }
+    };
+    tbb::this_task_arena::isolate([&]() { tbb::parallel_for(size_t(0), collection->entities.size(), fit_line); });
 }
 
 } // namespace Slic3r

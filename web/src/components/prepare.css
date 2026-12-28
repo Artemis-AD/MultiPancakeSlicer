@@ -97,6 +97,12 @@
 :where(.orca-parity) .slant-panel .slant-grid { display: grid; grid-template-columns: auto 80px auto; gap: 4px 8px; align-items: center; }
 :where(.orca-parity) .slant-panel .slant-note { margin-top: 6px; color: var(--muted); }
 :where(.orca-parity) .slant-panel .slant-warn { margin-top: 6px; color: var(--status-warn); }
-:where(.orca-parity) .loads-panel { width: 320px; }
-:where(.orca-parity) .loads-panel .seg { width: 100%; }
-:where(.orca-parity) .loads-force { display: grid; grid-template-columns: auto repeat(3, minmax(0, 1fr)); gap: var(--s-2); align-items: center; min-height: 36px; margin-top: var(--s-2); }
+:where(.orca-parity) .strength-panel { width: 372px; max-width: calc(100% - 24px); box-sizing: border-box; }
+:where(.orca-parity) .strength-row { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: var(--s-3); align-items: center; min-height: 34px; }
+:where(.orca-parity) .strength-field { display: flex; align-items: center; gap: var(--s-2); min-width: 0; }
+:where(.orca-parity) .strength-field > .seg { width: 100%; grid-auto-columns: auto; }
+:where(.orca-parity) .strength-field > .manip-num { width: 56px; }
+:where(.orca-parity) .strength-field > .heat-scale { flex: 1; min-width: 0; }
+:where(.orca-parity) .strength-range { margin-left: auto; font-variant-numeric: tabular-nums; }
+:where(.orca-parity) .strength-share { font-variant-numeric: tabular-nums; }
+:where(.orca-parity) .strength-problem { color: var(--danger); }

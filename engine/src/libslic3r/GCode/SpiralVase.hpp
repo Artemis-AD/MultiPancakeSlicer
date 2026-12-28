@@ -26,7 +26,9 @@ public:
     SpiralVase(const PrintConfig &config) : m_config(config)
     {
         m_reader.z() = (float)m_config.z_offset;
-        m_reader.apply_config(m_config);
+        GCodeConfig reader_config = config;
+        reader_config.use_relative_e_distances.value = true;
+        m_reader.apply_config(reader_config);
         m_previous_layer = NULL;
         m_smooth_spiral = config.spiral_mode_smooth;
     };
@@ -47,6 +49,11 @@ public:
         m_max_xy_smoothing = max;
     }
 private:
+    std::string process_spiral_layer(const std::string &gcode, bool last_layer, bool level_end);
+    std::string passthrough(const std::string &gcode);
+    std::string restore_e();
+    double              m_input_e = 0.;
+    double              m_output_e = 0.;
     const PrintConfig  &m_config;
     GCodeReader 		m_reader;
     float               m_max_xy_smoothing = 0.f;

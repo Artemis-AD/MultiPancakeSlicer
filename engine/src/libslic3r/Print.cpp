@@ -1959,6 +1959,10 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
                      "brim_type", object->model_object());
     }
 
+    for (const PrintObject *object : m_objects)
+        if (const int extra = object->config().adaptive_stress_walls.value; extra < 0 || extra > 6 || extra % 2 != 0)
+            return { L("Extra walls where it is stressed must be 0, 2, 4 or 6."), object, "adaptive_stress_walls" };
+
     if (!m_config.enable_mixed_color_sublayer.value) {
         const auto &is_mixed = m_config.filament_is_mixed.values;
         const auto &gradient = m_config.filament_mixed_gradient.values;
@@ -3880,7 +3884,7 @@ void Print::_make_skirt()
         for (const SupportLayer *layer : object->support_layers()) {
             if (generate_skirt && layer->print_z > skirt_height_z)
                 break;
-            layer->support_fills.collect_points(object_points);
+            layer->fills_before_simplifying().collect_points(object_points);
         }
 
         object_convex_hulls.push_back({ object, Slic3r::Geometry::convex_hull(object_points) });
@@ -4164,7 +4168,7 @@ Polygons Print::first_layer_islands() const
             object_islands.push_back(expoly.contour);
         if (!object->support_layers().empty()) {
             if (object->support_layers().front()->support_type==stInnerNormal)
-                object->support_layers().front()->support_fills.polygons_covered_by_spacing(object_islands, float(SCALED_EPSILON));
+                object->support_layers().front()->fills_before_simplifying().polygons_covered_by_spacing(object_islands, float(SCALED_EPSILON));
             else if(object->support_layers().front()->support_type==stInnerTree) {
                 ExPolygons &expolys_first_layer = object->m_support_layers.front()->lslices;
                 for (ExPolygon &expoly : expolys_first_layer) { object_islands.push_back(expoly.contour); }
