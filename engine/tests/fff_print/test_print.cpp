@@ -501,6 +501,83 @@ TEST_CASE("The estimated printing time comment stays near the end of the file", 
     CHECK(trailing_lines <= 5);
 }
 
+TEST_CASE("Sliced G-code counts the G29 preparation time once and honors machine_prepare_compensation_time", "[Print][G29]")
+{
+    struct Sliced {
+        double      time_s;
+        int         m73_remaining;
+        std::string estimate;
+    };
+    const auto slice_start_gcode = [](bool is_bbl, const std::string &printer_model, const std::string &start_gcode,
+                                      double compensation) {
+        DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+        config.set_deserialize_strict({
+            { "gcode_flavor",                      "marlin2" },
+            { "printer_model",                     printer_model },
+            { "machine_start_gcode",               start_gcode },
+            { "machine_prepare_compensation_time", compensation },
+        });
+        Print print;
+        print.is_BBL_printer() = is_bbl;
+        Model model;
+        init_print({ cube(20) }, print, model, config);
+        GCodeProcessorResult result;
+        const std::string gcode = Slic3r::Test::gcode(print, &result);
+
+        Sliced sliced{ result.print_statistics.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)].time, 0, {} };
+        if (is_bbl)
+            return sliced;
+        const size_t m73 = gcode.find("M73 P0 R");
+        REQUIRE(m73 != std::string::npos);
+        sliced.m73_remaining = std::atoi(gcode.c_str() + m73 + 8);
+        const size_t estimate = gcode.find("; estimated printing time (normal mode) = ");
+        REQUIRE(estimate != std::string::npos);
+        sliced.estimate = gcode.substr(estimate, gcode.find('\n', estimate) - estimate);
+        return sliced;
+    };
+
+    SECTION("Prusa CORE One start G-code with seven G29 commands")
+    {
+        const std::string prusa = "Prusa CORE One HF";
+        const std::string core_one_mbl =
+            "G28\n"
+            "G29 G ; absorb heat\n"
+            "G29 P9 X208 Y-2.5 W32 H4 ; limited MBL\n"
+            "G29 P1 ; invalidate MBL and probe print area\n"
+            "G29 P1 X150 Y0 W100 H20 C ; probe near purge area\n"
+            "G29 P3.2 ; MBL interpolation\n"
+            "G29 P3.13 ; MBL extrapolation outside probe area\n"
+            "G29 A ; activate MBL\n";
+
+        const Sliced none     = slice_start_gcode(false, prusa, "G28\n", 260.);
+        const Sliced single   = slice_start_gcode(false, prusa, "G28\nG29\n", 260.);
+        const Sliced core_one = slice_start_gcode(false, prusa, core_one_mbl, 260.);
+        const Sliced tuned    = slice_start_gcode(false, prusa, core_one_mbl, 30.);
+
+        CHECK_THAT(single.time_s - none.time_s, Catch::Matchers::WithinAbs(260., 0.5));
+        CHECK_THAT(core_one.time_s, Catch::Matchers::WithinAbs(single.time_s, 0.5));
+        CHECK_THAT(tuned.time_s - none.time_s, Catch::Matchers::WithinAbs(30., 0.5));
+        CHECK(core_one.m73_remaining == single.m73_remaining);
+        CHECK(core_one.estimate == single.estimate);
+        CHECK(core_one.m73_remaining - tuned.m73_remaining >= 3);
+        CHECK(core_one.m73_remaining - tuned.m73_remaining <= 5);
+    }
+
+    SECTION("Bambu start G-code keeps one gated G29")
+    {
+        const std::string bambu = "Bambu Lab X1 Carbon";
+        const std::string gated =
+            "G28\n"
+            "M622 J1\nG29 A1 X10 Y10 I20 J20\nM400\nM623\n"
+            "M622 J2\nG29 A2 X10 Y10 I20 J20\nM400\nM623\n";
+
+        const Sliced none   = slice_start_gcode(true, bambu, "G28\n", 260.);
+        const Sliced single = slice_start_gcode(true, bambu, gated, 260.);
+
+        CHECK_THAT(single.time_s - none.time_s, Catch::Matchers::WithinAbs(260., 0.5));
+    }
+}
+
 TEST_CASE("Custom G-code placeholders are substituted", "[Print]")
 {
     CHECK(slice({ cube(20) }, { { "machine_start_gcode", "; Extruder [current_extruder]" } })

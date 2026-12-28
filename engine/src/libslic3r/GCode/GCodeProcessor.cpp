@@ -2770,6 +2770,7 @@ void GCodeProcessor::apply_config(const PrintConfig& config)
     m_result.filaments_count = filament_count;
 
     m_is_XL_printer = is_XL_printer(config);
+    m_prepare_compensation_time = std::max(0.f, static_cast<float>(config.machine_prepare_compensation_time.value));
     m_preheat_time = config.preheat_time;
     m_preheat_steps = config.preheat_steps;
     if(m_preheat_steps < 1)
@@ -2943,6 +2944,10 @@ void GCodeProcessor::apply_config(const DynamicPrintConfig& config)
 
     const ConfigOptionInt *nozzle_HRC = config.option<ConfigOptionInt>("nozzle_hrc");
     if (nozzle_HRC != nullptr) m_result.nozzle_hrc = nozzle_HRC->value;
+
+    const ConfigOptionFloat* machine_prepare_compensation_time = config.option<ConfigOptionFloat>("machine_prepare_compensation_time");
+    if (machine_prepare_compensation_time != nullptr)
+        m_prepare_compensation_time = std::max(0.f, static_cast<float>(machine_prepare_compensation_time->value));
 
     const ConfigOptionInts* physical_extruder_map = config.option<ConfigOptionInts>("physical_extruder_map");
     if (physical_extruder_map != nullptr) {
@@ -3443,6 +3448,9 @@ void GCodeProcessor::reset()
     m_detect_layer_based_on_tag = false;
 
     m_seams_count = 0;
+    m_measure_g29_time = false;
+    m_g29_time_added = false;
+    m_prepare_compensation_time = 260.f;
     m_preheat_time = 0.f;
     m_preheat_steps = 1;
 }
@@ -5604,13 +5612,10 @@ void GCodeProcessor::process_G4(const GCodeReader::GCodeLine& line)
 
 void GCodeProcessor::process_G29(const GCodeReader::GCodeLine& line)
 {
-    const float value_s = 260.0;
-    if (s_IsBBLPrinter){
-        if(m_measure_g29_time)
-            simulate_st_synchronize(value_s);
-    }
-    else{
-        simulate_st_synchronize(value_s);
+    const bool should_add_time = !s_IsBBLPrinter || m_measure_g29_time;
+    if (should_add_time && !m_g29_time_added) {
+        simulate_st_synchronize(m_prepare_compensation_time);
+        m_g29_time_added = true;
     }
 }
 
