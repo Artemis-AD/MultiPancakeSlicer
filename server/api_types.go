@@ -165,7 +165,7 @@ type valueSave struct {
 }
 
 type workspaceViewSave struct {
-	Project string                 `json:"project" doc:"Project to resume, or empty for none"`
+	Project string                 `json:"project" doc:"Project whose view to update"`
 	Tab     string                 `json:"tab,omitempty" doc:"prepare, preview, device or library"`
 	Camera  json.RawMessage        `json:"camera,omitempty"`
 	Plates  map[string]resumePlate `json:"plates,omitempty"`

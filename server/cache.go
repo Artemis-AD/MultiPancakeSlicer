@@ -529,7 +529,7 @@ func (c *staticCache) serve(w http.ResponseWriter, r *http.Request, path string,
 	}
 	if entry.page != nil && page != nil {
 		if body := page(r, entry.page); body != nil {
-			gzippedResponse(body, nil).serve(w, r, st.Name(), contentType, policy, st.ModTime())
+			gzippedResponse(body, nil).serve(w, r, st.Name(), contentType, "private, no-store", time.Time{})
 			return
 		}
 	}

@@ -128,12 +128,6 @@ func mcpWorkspace(a *mcpAPI, in mcpArgs) (any, error) {
 		id = p.ID
 	}
 	action := in.or("action", "get")
-	if action == "open" {
-		if id == "" {
-			return nil, in.need("project")
-		}
-		return a.pass("PATCH", "/api/v1/workspace", map[string]string{"project": id})
-	}
 	var boot struct {
 		Project string                  `json:"project"`
 		Record  json.RawMessage         `json:"record"`
@@ -145,7 +139,7 @@ func mcpWorkspace(a *mcpAPI, in mcpArgs) (any, error) {
 		return nil, err
 	}
 	if boot.Project == "" {
-		return nil, mcpBad("workspace_empty", "projects action=list, or slice_model without a project", "no project is open in the app")
+		return nil, mcpBad("workspace_empty", "projects action=list", "choose a project by name or ID")
 	}
 	switch action {
 	case "edit":

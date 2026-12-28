@@ -276,11 +276,12 @@ func pageBase(p string) string {
 }
 
 func (s *Server) indexPage(r *http.Request, page []byte) []byte {
-	if shape, workspace := s.pageShape(r); shape != nil {
-		page = withBoot(page, shape, s.workspacePage(workspace))
+	if shape := s.pageShape(r); shape != nil {
+		page = withBoot(page, shape)
 	}
-	if clean := path.Clean("/" + r.URL.Path); clean == "/projects" {
-		page = bytes.Replace(page, []byte("<html "), []byte(`<html data-page="projects" `), 1)
+	switch clean := path.Clean("/" + r.URL.Path); clean {
+	case "/projects", "/device", "/library", "/settings":
+		page = bytes.Replace(page, []byte("<html "), []byte(`<html data-page="`+clean[1:]+`" `), 1)
 	}
 	return bytes.Replace(page, []byte("<head>"), []byte(`<head><base href="`+pageBase(r.URL.EscapedPath())+`">`), 1)
 }
@@ -673,7 +674,7 @@ func spaFiles(dir, resources string, page func(*http.Request, []byte) []byte) ht
 			}
 		}
 		if err != nil {
-			if strings.HasPrefix(clean, "/images/") || strings.HasPrefix(clean, "/profiles/") || filepath.Ext(clean) != "" {
+			if strings.HasPrefix(clean, "/images/") || strings.HasPrefix(clean, "/profiles/") || (filepath.Ext(clean) != "" && pageProject(r.URL.EscapedPath()) == "") {
 				http.NotFound(w, r)
 				return
 			}

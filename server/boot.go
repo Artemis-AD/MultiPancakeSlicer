@@ -14,7 +14,6 @@ import (
 type bootShape struct {
 	Network        bool            `json:"network"`
 	Project        string          `json:"project,omitempty"`
-	Recovered      string          `json:"recovered,omitempty"`
 	Printer        string          `json:"printer"`
 	Connected      bool            `json:"connected"`
 	Slots          []bootSlot      `json:"slots"`
@@ -23,15 +22,11 @@ type bootShape struct {
 	Picker         *bootPicker     `json:"picker,omitempty"`
 	Projects       int             `json:"projects"`
 	Folders        []string        `json:"folders,omitempty"`
-	Library        *string         `json:"library,omitempty"`
 	Theme          string          `json:"theme,omitempty"`
 	Canvas         string          `json:"canvas,omitempty"`
 	Sidebar        string          `json:"sidebar,omitempty"`
 	PreviewSidebar string          `json:"previewSidebar,omitempty"`
-	Landing        string          `json:"landing,omitempty"`
 	Connections    *statusSnapshot `json:"connections,omitempty"`
-	Resume         string          `json:"resume,omitempty"`
-	Tab            string          `json:"tab,omitempty"`
 }
 
 type bootPicker struct {
@@ -107,7 +102,6 @@ func (s *Server) bootShape(project string) *bootShape {
 		Canvas         string      `json:"orca.web.canvas"`
 		Sidebar        string      `json:"orca.web.sidebar"`
 		PreviewSidebar string      `json:"orca.web.sidebar.preview"`
-		Landing        string      `json:"orca.web.landing"`
 	}
 	out := &bootShape{Network: s.sends.enabled(), Slots: []bootSlot{}}
 	if out.Network {
@@ -130,18 +124,14 @@ func (s *Server) bootShape(project string) *bootShape {
 		}
 		out.Theme, out.Canvas = bootText(prefs.Theme), bootText(prefs.Canvas)
 		out.Sidebar, out.PreviewSidebar = bootText(prefs.Sidebar), bootText(prefs.PreviewSidebar)
-		if len(prefs.Landing) <= 16 {
-			out.Landing = prefs.Landing
-		}
 	}
 	lib, err := s.libraryDocument()
 	if err != nil {
 		return out
 	}
-	out.Library = s.libraryEpoch()
 	printer := prefs.Printer
-	if doc, recovered := openedDocument(d, project); doc != nil {
-		printer, out.Project, out.Recovered = documentPrinter(doc, prefs.Printer), project, recovered
+	if doc := projectDocument(d, project); doc != nil {
+		printer, out.Project = documentPrinter(doc, prefs.Printer), project
 		if !slotChoiceMade(d, project) {
 			if o := s.projectOffer(lib, doc, printer); o != nil {
 				out.Notice = &bootNotice{Project: project, Offer: *o}
@@ -218,40 +208,22 @@ func materialDiffers(tray, filament string) bool {
 	return filament == "" || head(tray) != head(filament)
 }
 
-func (s *Server) pageShape(r *http.Request) (*bootShape, *workspaceBootstrap) {
+func (s *Server) pageShape(r *http.Request) *bootShape {
 	if s.tokens.required() {
 		token := s.tokens.identify(r)
 		if token == nil || !token.allows("read") {
-			return nil, nil
+			return nil
 		}
 	}
-	project, root := pageProject(r.URL.Path), rootPage(r.URL.Path)
-	var workspace *workspaceBootstrap
-	if project != "" || root {
-		workspace = s.workspaceBootstrap(r, project)
-	}
-	if root && workspace != nil {
-		project = workspace.Project
-	}
-	shape := s.bootShape(project)
-	if shape == nil {
-		return nil, nil
-	}
-	if root {
-		shape.Resume = project
-	}
-	if workspace != nil {
-		shape.Tab = workspace.Tab
-	}
-	return shape, workspace
+	return s.bootShape(pageProject(r.URL.EscapedPath()))
 }
 
-func withBoot(page []byte, shape *bootShape, workspace []byte) []byte {
+func withBoot(page []byte, shape *bootShape) []byte {
 	b, err := json.Marshal(shape)
 	if err != nil {
 		return page
 	}
-	page = bytes.Replace(page, []byte("</head>"), []byte(`<script id="pancake-boot" type="application/json">`+string(b)+`</script>`+string(workspace)+`</head>`), 1)
+	page = bytes.Replace(page, []byte("</head>"), []byte(`<script id="pancake-boot" type="application/json">`+string(b)+`</script></head>`), 1)
 	root := ""
 	if shape.Theme == "light" || shape.Theme == "system" {
 		page = bytes.Replace(page, []byte(` data-theme="dark"`), []byte(` data-theme="`+shape.Theme+`"`), 1)
