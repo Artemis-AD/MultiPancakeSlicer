@@ -80,6 +80,7 @@ func apiOperations() []apiOperation {
 		{"get", "/slices/{id}/send/plan", "sendPlan", nil, sendPlan{}, ""},
 		{"get", "/slices/{id}/printers", "matchSlicePrinters", nil, printMatches{}, ""},
 		{"post", "/slices/{id}/send/cancel", "cancelSend", nil, Transfer{}, ""},
+		{"post", "/print-chain", "exportPrintChain", printChainRequest{}, nil, "application/octet-stream"},
 		{"post", "/patch-preview", "patchPreview", SliceSpec{}, SliceView{}, ""},
 		{"post", "/top-surfaces", "topSurfaces", surfaceCheck{}, surfaceReport{}, ""},
 		{"post", "/top-surfaces/plan", "planTopSurfaces", SliceSpec{}, SliceView{}, ""},

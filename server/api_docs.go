@@ -68,6 +68,7 @@ var apiGroups = []apiGroup{
 		{"sendSlice", "Upload a slice to a printer and start it. dry_run returns the preflight report instead"},
 		{"sliceTransfer", "Progress and outcome of the last send"},
 		{"cancelSend", "Stop an upload"},
+		{"exportPrintChain", "Download several finished slices for one printer joined into a single auto-unload PrintChain G-code file"},
 		{"sendPlan", "AMS tray assignment for a Bambu slice. Empty for printers without an AMS"},
 		{"matchSlicePrinters", "Rank every printer for this slice"},
 		{"sendFile", "Send your own .gcode or .gcode.3mf file"},
