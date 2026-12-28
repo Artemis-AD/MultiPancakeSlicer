@@ -1091,7 +1091,8 @@ public:
 
     static bool enabled()
     {
-        static const bool enabled = avx512_enabled("PANCAKE_DISABLE_VORONOI_ASM") && __builtin_cpu_supports("avx512cd") && __builtin_cpu_supports("avx512ifma");
+        static const bool enabled = avx512_enabled("PANCAKE_DISABLE_VORONOI_ASM") && __builtin_cpu_supports("avx512cd") &&
+                                    __builtin_cpu_supports("avx512ifma") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("lzcnt");
         return enabled;
     }
 

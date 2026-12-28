@@ -51,7 +51,7 @@ namespace Clipper2Lib {
     static const bool ready = [] {
       return !std::getenv("PANCAKE_DISABLE_ASMCLIP") && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") &&
         __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("bmi") &&
-        __builtin_cpu_supports("bmi2") && __builtin_cpu_supports("lzcnt");
+        __builtin_cpu_supports("bmi2") && __builtin_cpu_supports("lzcnt") && __builtin_cpu_supports("popcnt");
     }();
     return ready;
   }
