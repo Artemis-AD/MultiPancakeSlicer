@@ -1,5 +1,4 @@
-import { plainName } from '../plater/object-names';
-import { Fragment, Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import { preloadable } from '../preloadable';
 import { Glyph } from './Glyph';
 import { Popover } from 'radix-ui';
@@ -74,11 +73,6 @@ function scalePicked(items: Picked[], factor: number) {
   })));
 }
 
-function ScaleActions({ pct, onScale, children }: { pct: number; onScale(p: number): void; children?: React.ReactNode }) {
-  return <div className="xf-actions xf-even">{children}{[50, 200].map((p) => <button key={p} type="button" className="btn" disabled={Math.abs(pct - p) < 1e-6} onClick={() => onScale(p)}>{p}%</button>)}
-    <button type="button" className="btn" disabled={Math.abs(pct - 100) < 1e-6} onClick={() => onScale(100)}>Reset</button></div>;
-}
-
 function MultiScale({ items }: { items: Picked[] }) {
   const size = boxOf(items).getSize(new THREE.Vector3()), extent = Math.max(size.x, size.y, size.z);
   const key = items.map(({ o, i }) => `${o.id}:${i.id}`).join(',');
@@ -87,13 +81,17 @@ function MultiScale({ items }: { items: Picked[] }) {
   const start = base?.key === key ? base.extent : extent, pct = start > 0 ? extent / start * 100 : 100;
   const scaleTo = (p: number) => scalePicked(items, p / pct);
   return <>
-    <div className="xf-table">
-      <span/><span className="xf-col">%</span><span className="xf-col">mm</span>
-      {[0, 1, 2].map((a) => <Fragment key={a}><span className="xf-axis">{AX[a]}</span>
-        <Num label={`Scale ${AX[a]}`} value={pct} check={aboveZero} onCommit={scaleTo} />
-        <Num label={`Size ${AX[a]}`} value={size.getComponent(a)} check={aboveZero} onCommit={(val) => scalePicked(items, val / Math.max(1e-6, size.getComponent(a)))} /></Fragment>)}
+    <div className="xf-grid">
+      <span className="xf-key">Scale %</span>
+      <Num label="Scale" value={pct} check={aboveZero} onCommit={scaleTo} />
+      <span className="seg xf-steps" role="group" aria-label="Scale steps">{[50, 100, 200].map((p) => <button key={p} type="button" aria-pressed={Math.abs(pct - p) < 1e-6} onClick={() => scaleTo(p)}>{p}%</button>)}</span>
+      <span/>
+      <span className="xf-key">Size mm</span>
+      {[0, 1, 2].map((a) => <Num key={a} axis={AX[a]} label={`Size ${AX[a]}`} value={size.getComponent(a)}
+        check={aboveZero} onCommit={(val) => scalePicked(items, val / Math.max(1e-6, size.getComponent(a)))} />)}
+      <span/>
     </div>
-    <ScaleActions pct={pct} onScale={scaleTo}/>
+    <div className="xf-actions"><button type="button" className="btn-ghost" disabled={Math.abs(pct - 100) < 1e-6} onClick={() => scaleTo(100)}>Reset</button></div>
   </>;
 }
 
@@ -152,7 +150,7 @@ export function TransformPanel() {
         <div className="xf-grid">
           <span className="xf-key">{local ? 'Relative' : 'Position'}</span>
           {[0, 1].map((a) => <Num key={a} axis={AX[a]} label={`Position ${AX[a]}`} value={at[a]} onCommit={(val) => moveTo(a, val)} />)}
-          {more ? <Num axis="Z" label="Position Z" value={at[2]} onCommit={(val) => moveTo(2, val)} /> : <span/>}<span className="xf-unit">mm</span></div>
+          {more ? <Num axis="Z" label="Position Z" value={at[2]} onCommit={(val) => moveTo(2, val)} /> : <span/>}<span/></div>
         <div className="xf-foot"><button type="button" className="link" aria-expanded={more} onClick={() => setMore(!more)}>{more ? 'Less' : 'More'}</button>
           {more && <CoordToggle value={coordinates} enabled onChange={(c) => { moveCoordinates = c; setCoordinates(c); }} />}</div>
       </>;
@@ -182,19 +180,24 @@ export function TransformPanel() {
         return !s ? { inline: 'Would change its shape', detail: 'would change its shape' } : val < least ? { inline: `At least ${least.toFixed(1)}`, detail: `needs to be at least ${least.toFixed(1)}` } : undefined;
       };
       const pct = o.scale.map((sc) => Math.abs(sc) * 100);
-      const even = pct.every((x) => Math.abs(x - pct[0]) < 1e-6);
+      const even = pct.every((x) => Math.abs(x - pct[0]) < 1e-6), perAxis = !uniform || !even;
       const setAll = (p: number) => updateObject(o.id, { scale: o.scale.map((sc) => Math.sign(sc || 1) * p / 100) as [number, number, number] }, 'Scale');
       body = <>
-        <div className="xf-table">
-          {[0, 1, 2].map((a) => <Fragment key={a}><span className="xf-axis">{AX[a]}</span>
-            <span className="xf-field"><Num label={`Scale ${AX[a]}`} value={pct[a]} check={aboveZero} onCommit={(val) => rescale(a, val / 100 / Math.abs(o.scale[a]))} /><span className="xf-unit">%</span></span>
-            <span className="xf-field"><Num label={`Size ${AX[a]}`} value={Math.abs(o.scale[a]) * mesh.getComponent(a)} check={keep ? (val) => tooSmall(a, val) : aboveZero}
-              onCommit={(val) => (keep ? void import('../plater/stretch').then((m) => spans?.[a] && m.stretch(o.id, a, val / Math.abs(o.scale[a]) - mesh.getComponent(a), spans[a]))
-                : rescale(a, val / Math.max(1e-6, Math.abs(o.scale[a]) * mesh.getComponent(a))))} /><span className="xf-unit">mm</span></span></Fragment>)}
+        <div className="xf-grid">
+          <span className="xf-key">Scale %</span>
+          {perAxis ? [0, 1, 2].map((a) => <Num key={a} axis={AX[a]} label={`Scale ${AX[a]}`} value={pct[a]} check={aboveZero} onCommit={(val) => rescale(a, val / 100 / Math.abs(o.scale[a]))} />)
+            : <><Num label="Scale" value={pct[0]} check={aboveZero} onCommit={setAll} />
+              <span className="seg xf-steps" role="group" aria-label="Scale steps">{[50, 100, 200].map((p) => <button key={p} type="button" aria-pressed={Math.abs(pct[0] - p) < 1e-6} onClick={() => setAll(p)}>{p}%</button>)}</span></>}
+          <span/>
+          <span className="xf-key">Size mm</span>
+          {[0, 1, 2].map((a) => <Num key={a} axis={AX[a]} label={`Size ${AX[a]}`} value={Math.abs(o.scale[a]) * mesh.getComponent(a)} check={keep ? (val) => tooSmall(a, val) : aboveZero}
+            onCommit={(val) => (keep ? void import('../plater/stretch').then((m) => spans?.[a] && m.stretch(o.id, a, val / Math.abs(o.scale[a]) - mesh.getComponent(a), spans[a]))
+              : rescale(a, val / Math.max(1e-6, Math.abs(o.scale[a]) * mesh.getComponent(a))))} />)}
+          <span className="xf-act">{!keep && lock}</span>
         </div>
-        <label className="select-row"><Check checked={uniform && !keep} disabled={keep} onCheckedChange={(next) => setState({ uniformScale: next === true })} />Keep proportions</label>
         <label className="select-row"><Check checked={keep} onCheckedChange={(next) => setState({ keepHoles: next === true })} />Keep holes and ends the same size</label>
-        <ScaleActions pct={even ? pct[0] : NaN} onScale={setAll}><button type="button" className="btn" onClick={() => void import('../plater/objectOps').then((m) => m.scaleToBuildVolume(o.id))}>Fit to bed</button></ScaleActions>
+        <div className="xf-actions"><button type="button" className="btn" onClick={() => void import('../plater/objectOps').then((m) => m.scaleToBuildVolume(o.id))}>Fit to bed</button>
+          <button type="button" className="btn-ghost" disabled={pct.every((x) => Math.abs(x - 100) < 1e-6)} onClick={() => setAll(100)}>Reset</button></div>
       </>;
     }
   }
@@ -205,7 +208,7 @@ export function TransformPanel() {
     <InLayer portal={Popover.Portal}><Popover.Content className="xf transform-floating" aria-label={`Scale ${countLabel}`} side="bottom" align="start" sideOffset={0} collisionPadding={12}
       onOpenAutoFocus={e => e.preventDefault()} onCloseAutoFocus={e => e.preventDefault()}
       onInteractOutside={e => e.preventDefault()} onEscapeKeyDown={e => { e.stopPropagation(); close(); }}>
-      <div className="xf-head"><span className="xf-label">Uniform</span><button type="button" className="xf-fold" aria-label="Close transform" onClick={close}><Glyph name="close" size={14} /></button></div>
+      <div className="xf-head"><span className="xf-label">Scale</span><button type="button" className="xf-fold" aria-label="Close transform" onClick={close}><Glyph name="close" size={14} /></button></div>
       <div className="xf-selection">{countLabel}</div>
       <MultiScale items={picked} />
     </Popover.Content></InLayer>
@@ -217,7 +220,7 @@ export function TransformPanel() {
       onOpenAutoFocus={e => e.preventDefault()} onCloseAutoFocus={e => e.preventDefault()}
       onInteractOutside={e => e.preventDefault()} onEscapeKeyDown={e => { e.stopPropagation(); close(); }}>
       <div className="xf-head"><span className="xf-label">{title}</span><button type="button" className="xf-fold" aria-label="Close transform" onClick={close}><Glyph name="close" size={14} /></button></div>
-      {(v || objects.length > 1) && <div className="xf-selection">{plainName(v?.name ?? o.name)}</div>}
+      <div className="xf-selection">{v?.name ?? o.name}</div>
       {v ? <div className="xf-grid">{body}</div> : body}
     </Popover.Content></InLayer>
   </Popover.Root>;

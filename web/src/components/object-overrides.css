@@ -4,11 +4,10 @@
 :where(.orca-parity) .field-mixed-values { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :where(.orca-parity) .range-editor { display: grid; gap: var(--s-2); padding: var(--s-2) var(--space-section) var(--s-3); }
 :where(.orca-parity) .range-tools { display: flex; gap: var(--s-2); }
-:where(.orca-parity) .ol-settings { padding: var(--s-1) 0 0; }
-:where(.orca-parity) .ol-settings-add { display: flex; align-items: center; gap: var(--s-3); width: 100%; min-height: 28px; padding: 0 var(--s-3) 0 var(--s-5); border: 0; border-radius: var(--r-1); background: none; color: var(--ink-2); font: var(--t-small); text-align: left; cursor: pointer; }
-:where(.orca-parity) .ol-settings-add:hover, :where(.orca-parity) .ol-settings-add[aria-expanded=true] { background: var(--hover); color: var(--ink); }
+:where(.orca-parity) .ol-settings { border-top: 1px solid var(--line); padding: var(--s-1) 0 var(--s-2); }
 :where(.orca-parity) .ol-settings-head { display: flex; align-items: center; gap: var(--s-2); min-height: 28px; padding: 0 var(--s-2) 0 var(--s-3); color: var(--ink-2); font: var(--t-small); }
 :where(.orca-parity) .ol-settings .opt-line { --ctl-w: 120px; padding-inline: var(--s-3); }
+:where(.orca-parity) .ol-settings .opt-line.loads-row { --ctl-w: 170px; }
 :where(.orca-parity) .setting-pick-list { display: grid; max-height: 260px; overflow: auto; }
 :where(.orca-parity) .setting-pick-list > .menu-item { justify-content: flex-start; text-align: left; }
 :where(.orca-parity) .object-settings-count { margin-left: var(--s-3); color: var(--accent-text); font: var(--t-small); font-weight: 400; }

@@ -5,7 +5,7 @@ import { pickFiles } from '../file-picker';
 import { setStressShown, stressFits, stressObject, useStressShown } from '../plater/stressOverlay';
 import { joinParts } from '../separator';
 import { useStore } from '../state/store';
-import { attachStress, followsStress, STRESS_FILE, stressName, stressQuery, useStressAnswer } from '../stress';
+import { attachStress, readsStressFile, STRESS_FILE, stressName, stressQuery, useStressAnswer } from '../stress';
 import { Glyph } from './Glyph';
 import { Check } from './Check';
 
@@ -13,7 +13,7 @@ export function StressFile({ config, onSet, disabled = false }: { config: Config
   const query = stressQuery(config);
   const { field, error } = useStressAnswer(query);
   const shown = useStressShown();
-  const object = useStore((s) => { const o = stressObject(s); return o && followsStress(s)(o) ? o : null; });
+  const object = useStore((s) => { const o = stressObject(s); return o && readsStressFile(s)(o) ? o : null; });
   const [reading, setReading] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
   const latest = useRef({ onSet, alive: true });

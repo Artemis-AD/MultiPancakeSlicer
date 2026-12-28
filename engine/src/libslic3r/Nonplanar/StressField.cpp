@@ -599,20 +599,6 @@ StackLayerField stack_levels(const PrintObject &object, const Voxels &offsets, c
     return field;
 }
 
-Matrix3d object_turn(const PrintObject &object)
-{
-    const ModelObject &model = *object.model_object();
-    Matrix3d           turn  = object.instances().front().model_instance->get_transformation().get_matrix_no_offset().linear();
-    size_t             parts = 0;
-    const ModelVolume *part  = nullptr;
-    for (const ModelVolume *volume : model.volumes)
-        if (volume->is_model_part())
-            ++parts, part = volume;
-    if (parts == 1)
-        turn = turn * part->get_matrix().linear();
-    return turn;
-}
-
 std::string size_text(const Vec3d &size)
 {
     std::ostringstream out;
@@ -621,6 +607,22 @@ std::string size_text(const Vec3d &size)
 }
 
 double rounded(double value, double scale) { return std::round(value * scale) / scale; }
+
+void fit_to_part(StressTets &tets, const BoundingBoxf3 &part)
+{
+    BoundingBoxf3 result;
+    for (const std::array<int, 4> &tet : tets.tets)
+        for (int k : tet)
+            result.merge(tets.nodes[size_t(k)]);
+    if (tets.tets.empty())
+        throw RuntimeError("the stress result has no solid elements");
+    if (const Vec3d gap = (part.size() - result.size()).cwiseAbs(); (gap.array() > (0.02 * part.size()).array().max(0.5)).any())
+        throw RuntimeError("the stress result measures " + size_text(result.size()) + " but the part " + size_text(part.size()) +
+                           ": the result must come from this same part, in millimetres");
+    const Vec3d shift = part.min - result.min;
+    for (Vec3d &p : tets.nodes)
+        p += shift;
+}
 
 }
 
@@ -1001,6 +1003,43 @@ StressAlignmentStats StressLayerField::evaluate_alignment(const GCodeProcessorRe
     return out;
 }
 
+Matrix3d part_turn(const ModelObject &object)
+{
+    size_t             parts = 0;
+    const ModelVolume *part  = nullptr;
+    for (const ModelVolume *volume : object.volumes)
+        if (volume->is_model_part())
+            ++parts, part = volume;
+    return parts == 1 ? Matrix3d(part->get_matrix().linear()) : Matrix3d(Matrix3d::Identity());
+}
+
+std::vector<float> sample_stress(const std::string &path, const Matrix3d &turn, const BoundingBoxf3 &part, const Vec3d &corner, double cell, const std::array<int, 3> &size)
+{
+    const FrdResult frd  = parse_frd(path);
+    StressTets      tets = make_tets(frd, compute_principal_stress(frd, 0., 1.), turn);
+    fit_to_part(tets, part);
+    const Vec3d middle = corner + 0.5 * cell * Vec3d::Ones();
+    for (Vec3d &p : tets.nodes)
+        p.z() -= middle.z();
+    std::vector<double> stress(tets.nodes.size(), 0.), share(tets.nodes.size(), 0.);
+    for (size_t t = 0; t < tets.tets.size(); ++t)
+        for (int k : tets.tets[t]) {
+            stress[size_t(k)] += tets.volume[t] * tets.mag[t];
+            share[size_t(k)] += tets.volume[t];
+        }
+    for (size_t i = 0; i < stress.size(); ++i)
+        stress[i] /= std::max(share[i], 1e-12);
+    const HeightField  grid(BoundingBoxf(middle.head<2>(), middle.head<2>() + cell * Vec2d(size[0] - 1, size[1] - 1)), cell, 0.f);
+    const Voxels       voxels = sample_offsets(tets, stress, grid, cell * size[2]);
+    std::vector<float> out(size_t(size[0]) * size_t(size[1]) * size_t(size[2]), 0.f);
+    for (int z = 0; z < size[2]; ++z)
+        for (int y = 0; y < size[1]; ++y)
+            for (int x = 0; x < size[0]; ++x)
+                out[(size_t(z) * size_t(size[1]) + size_t(y)) * size_t(size[0]) + size_t(x)] =
+                    voxels.value[voxels.index(std::min(x, voxels.size[0] - 1), std::min(y, voxels.size[1] - 1), z)];
+    return out;
+}
+
 std::shared_ptr<const StressLayerField> build_stress_field(const PrintObject &object, std::string *why)
 {
     const auto fail = [why](const std::string &reason) {
@@ -1021,21 +1060,15 @@ std::shared_ptr<const StressLayerField> build_stress_field(const PrintObject &ob
     throw_if_canceled(object);
 
     const indexed_triangle_set mesh = slicing_frame_mesh(object);
-    BoundingBoxf3              part, result;
+    BoundingBoxf3              part;
     for (const stl_vertex &v : mesh.vertices)
         part.merge(v.cast<double>());
-    StressTets tets = make_tets(frd, stress, object_turn(object));
-    for (const std::array<int, 4> &tet : tets.tets)
-        for (int k : tet)
-            result.merge(tets.nodes[size_t(k)]);
-    if (tets.tets.empty())
-        return fail("the stress result has no solid elements");
-    if (const Vec3d gap = (part.size() - result.size()).cwiseAbs(); (gap.array() > (0.02 * part.size()).array().max(0.5)).any())
-        return fail("the stress result measures " + size_text(result.size()) + " but the part " + size_text(part.size()) +
-                    ": the result must come from this same part, in millimetres");
-    const Vec3d shift = part.min - result.min;
-    for (Vec3d &p : tets.nodes)
-        p += shift;
+    StressTets tets = make_tets(frd, stress, object.instances().front().model_instance->get_transformation().get_matrix_no_offset().linear() * part_turn(*object.model_object()));
+    try {
+        fit_to_part(tets, part);
+    } catch (const RuntimeError &ex) {
+        return fail(ex.what());
+    }
 
     const SourceParams P     = source_params(object);
     const double       pitch = std::clamp(std::max(part.size().x(), part.size().y()) / 250., 0.5, 1.);

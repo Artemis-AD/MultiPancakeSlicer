@@ -174,7 +174,7 @@ Vec3f GCodeProcessor::MotionSettings::xyz_jerk(size_t mode) const
     return Vec3f(axis_jerk(mode, X), axis_jerk(mode, Y), axis_jerk(mode, Z));
 }
 
-float GCodeProcessor::MotionSettings::junction_deviation(size_t mode, float acceleration) const
+inline float GCodeProcessor::MotionSettings::junction_deviation(size_t mode, float acceleration) const
 {
     if (flavor == gcfKlipper) {
         const float scv = limits[mode].max_jerk[X];
@@ -203,7 +203,7 @@ float GCodeProcessor::MotionSettings::junction_acceleration(size_t mode, float a
 
 static constexpr float KlipperExtruderCornerVelocity = 1.0f;
 
-float GCodeProcessor::MotionSettings::junction_speed(size_t mode, const PlannedBlock& block, const TimeMachine::State& prev,
+SLIC3R_ALWAYS_INLINE float GCodeProcessor::MotionSettings::junction_speed(size_t mode, const PlannedBlock& block, const TimeMachine::State& prev,
                                                      const TimeMachine::State& curr, bool has_prev_move, const PlannedBlock* prev_block) const
 {
     const float deviation = junction_deviation(mode, block.acceleration);
@@ -656,14 +656,8 @@ void GCodeProcessor::stop_estimator()
 
 GCodeProcessorResult::MoveVertex GCodeProcessor::Estimate::vertex(const GCodeProcessor& processor, const Record& record, const Style& style, const AxisCoords& delta)
 {
-    Move move = style.move;
-    if (record.has(StepFlags::OwnVertex))
-        return move;
-    move.gcode_id = record.line_id;
-    move.type = record.type;
-    move.position = processor.vertex_position(record.end, style.fixed_z, move.extruder_id);
-    move.delta_extruder = static_cast<float>(delta[E]);
-    move.mm3_per_mm = record.mm3_per_mm;
+    Move move;
+    write_vertex(move, vertex(processor, record, style), record, style, static_cast<float>(delta[E]));
     return move;
 }
 
@@ -954,14 +948,13 @@ void GCodeProcessor::finish_moves(Estimate& e) const
     size_t step = e.first_step;
     size_t id = e.records.first_id();
     const Estimate::Flush* seam_flush = nullptr;
-    Estimate::Deltas deltas(e, id);
-    GCodeProcessorResult::MoveVertex from, to = Estimate::vertex(*this, e.records[id], e.styles[e.records[id].style], deltas.next(id, e.records[id].end));
+    Estimate::Vertex from, to = Estimate::vertex(*this, e.records[id], e.styles[e.records[id].style]);
     for (Estimate::Flush& flush : e.flushes) {
         while (step < flush.finished) {
             const Estimate::Record& record = e.records[++id];
             const Estimate::Style& style = e.styles[record.style];
             from = to;
-            to = Estimate::vertex(*this, record, style, deltas.next(id, e.records[id - 1].end));
+            to = Estimate::vertex(*this, record, style);
             if (!record.has(StepFlags::Step))
                 continue;
 
@@ -1147,14 +1140,14 @@ void GCodeProcessor::place_moves(Estimate& e) const
         const bool with_joints = keep_joints();
         auto part = e.parts.begin();
         size_t next = 0;
-        const auto place = [&](const GCodeProcessorResult::MoveVertex& move, const Vec3d& tip) {
+        const auto place = [&](const Vec3d& tip, const auto& write) {
             if (next == 0 && part->moves == nullptr) {
                 part->block->open_moves = m_result.archive->take_moves();
                 part->block->open_joints = m_result.archive->take_joints();
                 part->moves = part->block->open_moves.get();
                 part->joints = part->block->open_joints.get();
             }
-            part->moves[next] = move;
+            write(part->moves[next]);
             if (with_joints) {
                 part->joints[next] = JointPose();
                 part->joints[next].xyz = tip;
@@ -1169,43 +1162,72 @@ void GCodeProcessor::place_moves(Estimate& e) const
             ++part;
             next = 0;
         };
+        struct Point
+        {
+            Estimate::Vertex vertex;
+            float            delta_extruder{ 0.0f };
+            float            width{ 0.0f };
+            float            height{ 0.0f };
+        };
+        Estimate::Deltas deltas(e, e.boundary);
+        const auto point = [&](size_t id, const AxisCoords& start) {
+            const Estimate::Record& record = e.records[id];
+            const Estimate::Style& style = e.styles[record.style];
+            const float delta_extruder = static_cast<float>(deltas.next(id, start)[E]);
+            return Point{ Estimate::vertex(*this, record, style), record.has(StepFlags::OwnVertex) ? style.move.delta_extruder : delta_extruder,
+                          style.move.width, style.move.height };
+        };
 
-        place(e.previous_move, e.previous_tip);
+        place(e.previous_tip, [&e](GCodeProcessorResult::MoveVertex& move) { move = e.previous_move; });
         size_t id = e.boundary;
         auto speed = e.speeds.cbegin();
         auto result = e.results.cbegin();
         while (speed != e.speeds.cend() && speed->first == id)
             ++speed;
-        Estimate::Deltas deltas(e, id);
-        GCodeProcessorResult::MoveVertex from, to = Estimate::vertex(*this, e.records[id], e.styles[e.records[id].style], deltas.next(id, e.records[id].end));
+        Point from, to = point(id, e.records[id].end);
         for (++id; id < e.finished_records; ++id) {
             const Estimate::Record& record = e.records[id];
+            const Estimate::Style& style = e.styles[record.style];
             const Vec3d tip(record.end[X], record.end[Y], record.end[Z]);
             from = to;
-            to = Estimate::vertex(*this, record, e.styles[record.style], deltas.next(id, e.records[id - 1].end));
-            GCodeProcessorResult::MoveVertex move = to;
-            move.state = e.state_ids[to.state];
+            to = point(id, e.records[id - 1].end);
+            const unsigned int state = e.state_ids[to.vertex.state];
+            float actual_feedrate = style.move.actual_feedrate;
+            std::array<float, 2> time = style.move.time;
             for (; speed != e.speeds.cend() && speed->first == id; ++speed)
-                move.actual_feedrate = speed->second;
+                actual_feedrate = speed->second;
             if (e.holds_step(id)) {
                 const Estimate::Result& step = *result++;
                 if (step.has(StepFlags::Timed)) {
-                    const float from_temperature = e.states[from.state].temperature, to_temperature = e.states[to.state].temperature;
+                    const float from_temperature = e.states[from.vertex.state].temperature, to_temperature = e.states[to.vertex.state].temperature;
+                    const bool interpolate = from.vertex.type == to.vertex.type;
                     for (float t : step.changes)
-                        if (t != 0.0f) {
-                            const TimeMachine::SpeedChange change = TimeMachine::speed_change(from, to, from_temperature, to_temperature, t);
-                            GCodeProcessorResult::MoveVertex changed = move;
-                            change.place(changed, step.cruise_feedrate, m_compact);
-                            if (change.temperature != to_temperature)
-                                changed.state = e.state_ids[e.temperature_states.find(Estimate::temperature_key(to.state, change.temperature))->second];
-                            place(changed, tip);
-                        }
-                    move.actual_feedrate = step.final_feedrate;
+                        if (t != 0.0f)
+                            place(tip, [&](GCodeProcessorResult::MoveVertex& move) {
+                                Estimate::write_vertex(move, to.vertex, record, style, to.delta_extruder);
+                                move.state = state;
+                                TimeMachine::SpeedChange change;
+                                change.position = from.vertex.position + t * (to.vertex.position - from.vertex.position);
+                                change.delta_extruder = interpolate ? lerp(from.delta_extruder, to.delta_extruder, t) : to.delta_extruder;
+                                change.width = interpolate ? lerp(from.width, to.width, t) : to.width;
+                                change.height = interpolate ? lerp(from.height, to.height, t) : to.height;
+                                change.fraction = t;
+                                change.place(move, step.cruise_feedrate, m_compact);
+                                const float temperature = interpolate ? lerp(from_temperature, to_temperature, t) : to_temperature;
+                                if (temperature != to_temperature)
+                                    move.state = e.state_ids[e.temperature_states.find(Estimate::temperature_key(to.vertex.state, temperature))->second];
+                            });
+                    actual_feedrate = step.final_feedrate;
                 }
-                move.time = step.time;
+                time = step.time;
             }
             if (id + 1 < e.finished_records)
-                place(move, tip);
+                place(tip, [&](GCodeProcessorResult::MoveVertex& move) {
+                    Estimate::write_vertex(move, to.vertex, record, style, to.delta_extruder);
+                    move.state = state;
+                    move.actual_feedrate = actual_feedrate;
+                    move.time = time;
+                });
         }
         assert(part == e.parts.end() && result == e.results.cend());
     }

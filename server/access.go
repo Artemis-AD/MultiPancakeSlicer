@@ -355,7 +355,7 @@ func routeScope(r *http.Request) string {
 	switch path {
 	case "/api/resolve", "/api/slot-offer", "/api/library/import", "/api/library/import/resolve", "/api/library/export":
 		return "read"
-	case "/api/jobs", "/api/blobs", "/api/patch-preview", "/api/top-surfaces", "/api/top-surfaces/plan", "/api/stress/inspect", "/api/imports/url":
+	case "/api/jobs", "/api/blobs", "/api/patch-preview", "/api/top-surfaces", "/api/top-surfaces/plan", "/api/stress/inspect", "/api/stress/preview", "/api/imports/url":
 		return "slice"
 	}
 	if strings.HasPrefix(path, "/api/blobs/") {

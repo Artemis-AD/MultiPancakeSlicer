@@ -25,6 +25,7 @@ import { modelLabel, nozzleField, rowDetail, vendorField, vendorLabel } from './
 import { Check } from '../components/Check';
 import { requestPreset } from '../components/PresetCombo';
 import { ActionMenu, MenuButton } from '../components/Menu';
+import { Segmented } from '../components/kit';
 import { Dropdown } from '../components/Dropdown';
 import './library-page.css';
 import { useContainerTier } from '../breakpoints';
@@ -38,6 +39,7 @@ import { getState, resolvePreset, setState, toast, useStore, type State } from '
 import { useMachine } from '../flow/fsm';
 import { libraryWrites } from './library-writes';
 import { windowOps, type CopyRequest, type WindowOp } from '../flow/profiles-window-ops';
+import { SettingsDetail } from '../components/VisibilityControl';
 import { AddPrintMenu } from './AddPrintMenu';
 import { checksDialog, confirmDialog, promptDialog } from '../components/Ask';
 import { scopeNote, scopePrinters } from './printer-scope';
@@ -51,7 +53,6 @@ import { slotFilaments } from './slots';
 import { exportProfiles } from './library-io';
 import { removeFromLibrary, undoRemoval } from '../flow/library-removal';
 
-const RAIL_MIN_ROWS = 12;
 const TYPES: [PresetType, string][] = [['machine', 'Printers'], ['filament', 'Filaments'], ['process', 'Print settings']];
 const first = (value: unknown) => String(Array.isArray(value) ? value[0] ?? '' : value ?? '');
 const coverOf = (vendor: string, model: string) => vendor && model ? appUrl(`/profiles/${encodeURIComponent(vendor)}/${encodeURIComponent(model)}_cover.png`) : undefined;
@@ -221,7 +222,7 @@ export function LibraryPage({ hidden }: { hidden: boolean }) {
   const libraryReady=useStore(s=>s.profileLibraryLoad.state==='ready');
   const [mobilePane,setMobilePane]=useState<'list'|'detail'|'filters'>(edit || stage || compare!==undefined?'detail':'list');
   const mobileBack=useRef<HTMLButtonElement>(null),mounted=useRef(true);
-  const [paneTier,body]=useContainerTier(),drill=paneTier==='phone';
+  const [paneTier,body]=useContainerTier(),drill=paneTier==='narrow' || paneTier==='phone';
   const [selecting,setSelecting]=useState(false),selectingRef=useRef(false);selectingRef.current=selecting;
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
   const pickerAdd=useRef<PresetType|null>(add ? initialType : null);
@@ -530,7 +531,7 @@ export function LibraryPage({ hidden }: { hidden: boolean }) {
   const toggleGroup=(g:Group)=>{const k=groupKey(g.key);if(query)setSearchFolds(prior=>{const next=new Set(prior);if(!next.delete(k))next.add(k);return next;});else setFold(k,!isOpen(g));};
   useEffect(()=>{const key=selection.focus;if(query && key && revealPath(key))revealed.current=`${scope}:${key}`;},[selection.focus]);
   const renderGroup=(g:Group,depth:number):React.ReactNode=>{
-    const flat=type === 'process' || type === 'machine' && !adding && matched <= RAIL_MIN_ROWS,open=flat || isOpen(g);
+    const flat=type === 'process',open=flat || isOpen(g);
     return <div key={g.key} role="rowgroup" className="pf-group" data-depth={depth} data-flat={flat || undefined}>
       {!flat && <div role="row" className="pf-group-head">{(()=>{const n=g.rows.filter(r=>selectedSet.has(r.key)).length;
         return <span role="gridcell" className="pf-group-check"><Check aria-label={`Select all ${g.label}`} checked={n === 0 ? false : n === g.rows.length ? true : 'indeterminate'} onCheckedChange={()=>selectGroup(g,n < g.rows.length)}/></span>;})()}<span role="rowheader"><button type="button" className="pf-group-toggle" aria-expanded={open} onClick={()=>toggleGroup(g)}><Caret dir={open ? 'down' : 'right'}/><span className="pf-group-label">{g.label}</span>{g.sub && <span className="pf-dim">{g.sub}</span>}</button></span></div>}
@@ -542,7 +543,7 @@ export function LibraryPage({ hidden }: { hidden: boolean }) {
   const deltaKey=useStore(s=>editKey ? projectDeltaKey(s,type,editKey) : '');
   const answer=useStore(s=>s.resolved.answer);
   const draft=useMemo(()=>editKey ? sharedDraft(getState(),type,editKey,deltaKey,drafts[draftStorageKey(type,editKey,printer)]) : undefined,[editKey,type,printer,deltaKey,drafts,users,answer]);
-  const editor=useMemo(()=>editKey && editUser && <ProfileEditor key={editKey} type={type} name={editKey} draft={draft} initialAux={type === request.type ? request.aux : undefined} update={updateDraft} onSavingChange={editorSaving} onBack={()=>handlers.current.close()} onRemove={() => void handlers.current.deleteSelected([editKey])} onDuplicate={() => void handlers.current.duplicate(editKey)} foldActions={paneTier==='narrow' || paneTier==='phone'} renameRequest={renameRequest}/>,[editKey,editUser,type,draft,drill,updateDraft,renameRequest,request.type,request.aux]);
+  const editor=useMemo(()=>editKey && editUser && <ProfileEditor key={editKey} type={type} name={editKey} draft={draft} initialAux={type === request.type ? request.aux : undefined} update={updateDraft} onSavingChange={editorSaving} onBack={()=>handlers.current.close()} onRemove={() => void handlers.current.deleteSelected([editKey])} onDuplicate={() => void handlers.current.duplicate(editKey)} foldActions={drill} renameRequest={renameRequest}/>,[editKey,editUser,type,draft,drill,updateDraft,renameRequest,request.type,request.aux]);
   const addDetails=useMemo(()=>adding && item ? <AddDetails key={item.key} type={type} item={item} busy={busy} onAdd={(row,nozzle)=>void handlers.current.addFromCatalog(row,nozzle)}/> : null,[adding,item,type,busy]);
   const bulk=selected.length > 1, selectionKey=selected.join('\n');
   const canCompare=bulk && !adding && selected.length <= 4 && selectedItems.length === selected.length, comparing=canCompare && compareHidden !== selectionKey;
@@ -556,8 +557,7 @@ export function LibraryPage({ hidden }: { hidden: boolean }) {
   const shows=(n:number,v:string[])=>n > 1 || v.length > 0;
   const railFilters=type === 'filament' && (shows(facets.materials.length,materialFilter) || !adding && (onPrinter.size > 0 || loadedFilter.length > 0))
     || !adding && removedCount > 0 || shows(facets.vendors.length,vendorFilter) || type === 'machine' && (!adding && shows(facets.models.length,modelFilter) || shows(facets.nozzles.length,nozzleFilter));
-  const filtering=vendorFilter.length+modelFilter.length+nozzleFilter.length+materialFilter.length+loadedFilter.length > 0;
-  const noRail=!adding && (!railFilters || !filtering && matched <= RAIL_MIN_ROWS);
+  const noRail=!railFilters && !adding;
   const addActions=<button type="button" className="btn primary" disabled={busy || !libraryReady} onClick={() => void handlers.current.addSelected()}>Add {selected.length}</button>;
   const dismiss=selecting ? <button type="button" className="btn-ghost" onClick={()=>{setSelecting(false);dispatch({type:'CLEAR'});}}>Done</button>
     : <button type="button" className="icon-btn" aria-label="Clear selection" onClick={() => dispatch({type: 'CLEAR'})}><Glyph name="close" size={14} /></button>;
@@ -569,7 +569,11 @@ export function LibraryPage({ hidden }: { hidden: boolean }) {
   return <section className="pf-window pf-page" aria-label="Library" hidden={hidden} onKeyDown={event=>{if(event.key!=='Escape')return;if(busy || (event.target as Element | null)?.closest?.('.pf-name-input')){event.preventDefault();return;}
     const act=adding ? (selected.length > 1 ? ()=>dispatch({type:'ESCAPE'}) : ()=>showLibrary(false)) : drill && mobilePane!=='list' ? backToList : selected.length > 1 ? ()=>dispatch({type:'ESCAPE'}) : null;
     if(act){event.preventDefault();act();}}}>
-    <h1 className="field-label-hidden">Library</h1>
+    <header className="pf-workspace-title">
+      <h1>Library</h1>
+      <Segmented label="Profile type" value={type} options={TYPES.map(([id,label])=>({id,label}))} onChange={v=>void leave(()=>{setDrafts({});clearFilters();pickType(v as PresetType);})}/>
+      <SettingsDetail compact/>
+    </header>
     <ProfileLibraryNotice/>
     {!adding && <RemovedElsewhere type={type} onRestored={key=>dispatch({type:'CLICK',key})}/>}
     {pendingCopy && <div className="pf-copy-pending" role={pendingCopy.error ? 'alert' : 'status'}>
@@ -580,7 +584,6 @@ export function LibraryPage({ hidden }: { hidden: boolean }) {
     <div className="np-dialog-body" ref={body}>
       <div className={`pf-split${filtersOpen ? ' filters-open' : ''}`} data-library={adding ? 'master' : 'mine'} data-rail={noRail ? 'none' : undefined} data-type={type} data-mobile-pane={mobilePane} style={renderedListWidth === null ? undefined : {'--profile-list-width': `${renderedListWidth}px`} as React.CSSProperties} inert={busy}>
       <div className="pf-mobile-navigation"><button ref={mobileBack} type="button" className="btn-ghost pf-back" onClick={backToList}><Glyph name="back"/>Back</button><strong>{mobilePane === 'filters' ? 'Filters' : item?.name ?? ''}</strong></div>
-      <nav className="pf-types" aria-label="Profile type">{TYPES.map(([key,label])=><button key={key} type="button" aria-pressed={type === key} onClick={()=>void leave(()=>{setDrafts({});clearFilters();pickType(key);})}>{label}</button>)}</nav>
       <aside id={`${id}-filters`} className="pf-facets facets" aria-label="Library and filters">
         {railFilters && <FacetsHead active={filtersActive} onClear={clearFilters}/>}
         {type === 'filament' && <FacetGroup label="Material" options={[...facets.materials].sort((a,b)=>materialRank(a)-materialRank(b) || a.localeCompare(b)).map(value=>({value,label:value}))} value={materialFilter} onChange={next=>{setMaterialFilter(next);setMaterialDefault(false);}}/>}
@@ -592,15 +595,17 @@ export function LibraryPage({ hidden }: { hidden: boolean }) {
         <button type="button" className="btn pf-mobile-show-results" onClick={backToList}>Show {count(matched,resultNoun)}</button>
       </aside>
       <section className="pf-my-profiles" ref={resultsPane} aria-label={adding ? `Add ${typeLabel}` : `My ${nouns[1]}`}>
-        <div className="pf-list-head">{(selecting || bulk) && <div className="pf-results-heading" data-selection={bulk || undefined}>{selectAll}{bulk ? <><strong>{selected.length} selected</strong>{dismiss}<span className="pf-bulk-actions">{adding ? addActions : bulkActions}</span></>
-          : <><span className="pf-results-count">{count(matched,resultNoun)}</span><button type="button" className="btn" onClick={()=>setSelecting(false)}>Done</button></>}</div>}
-        <div className="pf-results-tools" hidden={selecting || bulk}><input className="text pf-profile-search" type="search" aria-label="Search" placeholder="Search" value={search} onChange={e=>setSearch(e.target.value)}/>
-          <button type="button" hidden={type === 'process' || noRail} className="icon-btn pf-filter-toggle" aria-label={filtersActive ? `Filters, ${filtersActive} active` : 'Filters'} aria-expanded={filtersOpen || mobilePane==='filters'} aria-controls={`${id}-filters`} onClick={()=>{setFiltersOpen(!filtersOpen);setMobilePane(mobilePane==='filters'?'list':'filters');}}><Glyph name="filter"/>{filtersActive ? <span className="pf-filter-count" aria-hidden>{filtersActive}</span> : null}</button>
+        <div className="pf-list-head"><div className="pf-results-heading" data-selection={bulk || undefined}>{(selecting || bulk) && selectAll}{bulk ? <><strong>{selected.length} selected</strong>{dismiss}<span className="pf-bulk-actions">{adding ? addActions : bulkActions}</span></>
+          : <><span className="pf-results-count">{count(matched,resultNoun)}</span><span className="pf-results-actions">
           {adding ? <button type="button" className="btn" onClick={()=>showLibrary(false)}>Cancel</button>
-            : type === 'process' ? <AddPrintMenu open={addMenu} onOpenChange={setAddMenu} onOpen={key=>added(key,'process')} onCreated={key=>added(key,'process')}><button type="button" className="btn" aria-label="Add print settings" disabled={!libraryReady || busy}>Add</button></AddPrintMenu>
-            : <button type="button" className="btn" aria-label={`Add ${typeLabel}`} onClick={()=>showLibrary(true)}>Add</button>}
+            : type === 'process' ? <AddPrintMenu open={addMenu} onOpenChange={setAddMenu} onOpen={key=>added(key,'process')} onCreated={key=>added(key,'process')}><button type="button" className="btn slant" aria-label="Add print settings" disabled={!libraryReady || busy}>Add</button></AddPrintMenu>
+            : <button type="button" className="btn slant" aria-label={`Add ${typeLabel}`} onClick={()=>showLibrary(true)}>Add</button>}
+          {!adding && visible.length > 1 && <button type="button" className="btn slant" aria-pressed={selecting} onClick={()=>setSelecting(!selecting)}>{selecting ? 'Done' : 'Select'}</button>}</span></>}
+        </div>
+        <div className="pf-results-tools"><input className="text pf-profile-search" type="search" aria-label="Search" placeholder="Search" value={search} onChange={e=>setSearch(e.target.value)}/>
+          <button type="button" hidden={type === 'process'} className="icon-btn pf-filter-toggle" aria-label={filtersActive ? `Filters, ${filtersActive} active` : 'Filters'} aria-expanded={filtersOpen || mobilePane==='filters'} aria-controls={`${id}-filters`} onClick={()=>{setFiltersOpen(!filtersOpen);setMobilePane(mobilePane==='filters'?'list':'filters');}}><Glyph name="filter"/>{filtersActive ? <span className="pf-filter-count" aria-hidden>{filtersActive}</span> : null}</button>
           {adding ? type === 'machine' && <MenuButton label="More ways to add" className="icon-btn" items={[{label:'Custom printer',action:()=>setState({appDialog:'createPrinter'})}]}><Glyph name="more"/></MenuButton>
-            : <MenuButton label="Import, export or reset profiles" className="icon-btn" items={[...(visible.length > 1 ? [{label:'Select',action:()=>setSelecting(true)}] : []),{label:'Import',action:()=>void leave(()=>setState({presetUx:{kind:'import'}}))},{label:'Export',output:true,action:()=>void leave(()=>setState({presetUx:{kind:'export'}}))}]}><Glyph name="more"/></MenuButton>}
+            : <MenuButton label="Import, export or reset profiles" className="icon-btn" items={['sep',{label:'Import',action:()=>void leave(()=>setState({presetUx:{kind:'import'}}))},{label:'Export',output:true,action:()=>void leave(()=>setState({presetUx:{kind:'export'}}))}]}><Glyph name="more"/></MenuButton>}
         </div></div>
         <div className="pf-scroll pf-list" data-kind={type} data-multi={bulk || selecting || undefined} role="grid" aria-label={adding ? `Add ${typeLabel}` : `My ${nouns[1]}`} aria-multiselectable onDoubleClick={e=>{const row=(e.target as Element).closest<HTMLElement>('[data-profile-key]');if(row && (e.target as Element).closest('.pf-item-name'))requestRename(row.dataset.profileKey!);}} onContextMenu={e=>{const row=(e.target as Element).closest<HTMLElement>('[data-profile-key]');if(!row || adding) return;e.preventDefault();const key=row.dataset.profileKey!;if(!selectedSet.has(key)) dispatch({type:'CLICK',key});setContextMenu({x:e.clientX,y:e.clientY,anchor:row});}} tabIndex={visible.length ? -1 : 0} onKeyDown={e => {
           if(e.target instanceof Element && e.target.closest('input,textarea,[contenteditable=true]')) return;

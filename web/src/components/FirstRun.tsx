@@ -97,7 +97,7 @@ function Sample({ label, variants }: SampleDef) {
         onPointerDown={(e) => { press.current.long = false; if (e.pointerType === 'touch') press.current.timer = setTimeout(() => { press.current.long = true; picked.current = false; show(); }, LONG_PRESS_MS); }}
         onPointerUp={endPress} onPointerCancel={endPress} onContextMenu={(e) => { if (press.current.long) e.preventDefault(); }}
         onKeyDown={(e) => { if (steps && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); picked.current = false; show(); requestAnimationFrame(() => segments()[0]?.focus()); } }}
-        onClick={() => { if (press.current.long) press.current.long = false; else void pick(variants[0]); }}><span className="fr-thumb" aria-hidden style={{ backgroundImage: `url(${variants[0].preview})` }} />{label}</button>
+        onClick={() => { if (press.current.long) press.current.long = false; else void pick(variants[0]); }}>{label}</button>
     </HoverCard.Trigger>
     <HoverCard.Content ref={card} className="fr-preview" side="top" sideOffset={8} collisionPadding={8}
       onBlur={(e) => { const to = e.relatedTarget as Node | null; if (!e.currentTarget.contains(to) && to !== chip.current) setOpen(false); }}>
@@ -124,16 +124,17 @@ function DropZone() {
   useEffect(warmSamples, []);
   return (
     <div className="fr-drop">
-      <div className="fr-drop-title">Drop a model here</div>
+      <div className="fr-drop-title">Drop a model</div>
       <div className="fr-actions">
         <button type="button" className="btn-primary fr-add" onClick={openFileDialog}>
           Add model<kbd>{MOD}I</kbd>
         </button>
-        <button type="button" className="btn" onClick={openProjectDialog}>Open project</button>
-        <button type="button" className="btn" onClick={() => openUrlImport('', true)}>Add from URL</button>
+        <button type="button" className="btn-ghost" onClick={openProjectDialog}>Open project</button>
+        <button type="button" className="btn-ghost" onClick={() => openUrlImport('', true)}>From URL</button>
       </div>
       <UrlImportInline />
-      <div className="fr-samples" role="group" aria-label="Samples"><div className="fr-samples-title">Samples</div>
+      <div className="fr-samples">
+        <span>or try</span>
         {SAMPLES.map((s) => <Sample key={s.label} {...s} />)}
       </div>
     </div>

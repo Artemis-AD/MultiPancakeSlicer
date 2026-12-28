@@ -19,6 +19,10 @@
 #include <cstdint>
 #include <math.h>
 
+#ifdef PANCAKE_X86_ASM
+#include "asm/Dispatch.hpp"
+#endif
+
 namespace Slic3r {
 
 double Polygon::length() const
@@ -655,11 +659,21 @@ bool overlaps(const Polygons& polys1, const Polygons& polys2)
     return false;
 }
 
+#ifdef PANCAKE_X86_ASM
+static_assert(sizeof(Point) == 16 && sizeof(coord_t) == 8);
+extern "C" int pancake_contains(const Point *, size_t, const Point *);
+static const bool use_contains = avx512_enabled("PANCAKE_DISABLE_PIP_ASM");
+#endif
+
 static int point_in_polygon(const Point &pt, const Points &path)
 {
     int result = 0;
     size_t cnt = path.size();
     if (cnt < 3) return 0;
+#ifdef PANCAKE_X86_ASM
+    if (use_contains && cnt >= 16)
+        return pancake_contains(path.data(), cnt, &pt);
+#endif
     bool below = path[0].y() < pt.y();
     for (size_t i = 1; i <= cnt; ++i) {
         const Point &ipNext     = path[i == cnt ? 0 : i];

@@ -37,26 +37,6 @@ type libraryStore struct {
 	parsedSize int64
 	parsedTime time.Time
 	parsedEpoch string
-	watch   sync.Mutex
-	changed chan struct{}
-}
-
-func (l *libraryStore) written() {
-	l.watch.Lock()
-	if l.changed != nil {
-		close(l.changed)
-	}
-	l.changed = make(chan struct{})
-	l.watch.Unlock()
-}
-
-func (l *libraryStore) wait() <-chan struct{} {
-	l.watch.Lock()
-	defer l.watch.Unlock()
-	if l.changed == nil {
-		l.changed = make(chan struct{})
-	}
-	return l.changed
 }
 
 type libraryEnvelope struct {
@@ -1021,11 +1001,7 @@ func (l *libraryStore) write(e *libraryEnvelope) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(filepath.Join(l.dir, libraryFile), append(raw, '\n')); err != nil {
-		return err
-	}
-	l.written()
-	return nil
+	return writeFileAtomic(filepath.Join(l.dir, libraryFile), append(raw, '\n'))
 }
 
 func (l *libraryStore) reset(epoch string) error {

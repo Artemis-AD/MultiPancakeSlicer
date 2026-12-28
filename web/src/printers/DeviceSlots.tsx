@@ -16,14 +16,14 @@ export function NozzleBar({ printer }: { printer: string }) {
   return <div className="device-nozzles"><NozzleSize printerId={printer}/><ExtruderRows printerId={printer}/></div>;
 }
 
-export function SlotsCard({ printer, live, nozzles = true }: { printer: string; live: boolean; nozzles?: boolean }) {
+export function SlotsCard({ printer, live }: { printer: string; live: boolean }) {
   const setup = useStore((s) => setupOf(s, printer)), library = useStore((s) => s.records.filaments), printers = useStore((s) => s.records.printers);
   const filaments = useMemo(() => library.filter((f) => !f.archived && (shownForPrinter(getState(), 'filament', f.id, printer) || setup?.slots.some((slot) => slot.filament === f.id)))
     .map((f) => ({ value: f.id, label: f.name })).sort((a, b) => a.label.localeCompare(b.label)), [library, printers, printer, setup]);
   if (!setup) return null;
   const model = setup.model, feed = feedOf(model), labels = slotLabels(setup, model, setup.slots.length);
   const units = feed ? unitsOf(feed, setup).length : 0;
-  return <section className="device-card device-slot-map"><div className="device-slots-head"><h2>Filament</h2>{nozzles && <NozzleBar printer={printer}/>}</div>
+  return <section className="device-card device-slot-map"><div className="device-slots-head"><h2>Slots</h2><NozzleBar printer={printer}/></div>
     <div className="device-slot-grid">
     {feed && live && <span className="device-slots-units"><span>{feed.unit}</span><span>{units ? `${units} attached` : 'None'}</span></span>}
     {feed && !live && <label className="device-slots-units"><span>{feed.unit}</span>

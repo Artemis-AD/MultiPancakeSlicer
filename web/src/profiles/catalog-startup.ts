@@ -2,7 +2,7 @@ import { beginBusy, startupBusy } from '../state/busy';
 import { app } from '../flow/app';
 import { importing } from '../flow/import';
 import { loadTab } from '../options';
-import { getState, setState, type State } from '../state/store';
+import { getState, setState, subscribeStore, type State } from '../state/store';
 import { bootShape } from '../boot-shape';
 import { cachedLibrary } from '../persist/profile-library';
 import { prepareProfileLibraryHydration } from './library-hydration';
@@ -34,6 +34,17 @@ export async function paintCachedLibrary() {
   const shown: Selection = { records: records!, printer, process, libraryHealth: cached.health };
   painted = { before: selectionOf(s), shown };
   setState({ ...shown, profileLibraryLoad: { state: 'loading', cached: true } });
+}
+let watchingTab = false;
+function refreshWhenLibraryOpens() {
+  if (watchingTab || getState().api?.mock) return;
+  watchingTab = true;
+  let tab = getState().tab;
+  subscribeStore(() => {
+    const was = tab;
+    tab = getState().tab;
+    if (tab === 'library' && was !== tab) void import('./transactions').then((m) => m.refreshLibrary());
+  });
 }
 let catalogLibraryTail: Promise<void> = Promise.resolve();
 export async function loadCatalog() {
@@ -72,7 +83,7 @@ export async function loadCatalog() {
       libraryWrites.send({type:'LIBRARY_READY'});
       watchResolved();
       knowLibrary(records);watchPrinterSetups();retryDelay=1000;
-      void import('./library-events').then(m=>m.watchLibraryRevisions());
+      refreshWhenLibraryOpens();
       void import('./view').then(m=>m.watchCatalogLines());
     } catch (error) {
       if(current()){

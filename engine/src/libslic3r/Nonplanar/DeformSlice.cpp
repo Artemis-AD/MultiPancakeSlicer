@@ -171,6 +171,7 @@ DynamicPrintConfig deform_print_config(const PrintObject &object, double road_an
     set("enable_prime_tower", "0");
     set("enable_arc_fitting", "0");
     set("ironing_type", "no ironing");
+    set("adaptive_stress_infill", "0");
     if (morph_mode(object.config().nonplanar_mode.value)) {
         set("top_shell_layers", std::to_string(curved_top_layers(object)));
         set("top_shell_thickness", "0");

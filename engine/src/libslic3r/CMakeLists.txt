@@ -467,6 +467,7 @@ set(libslic3r_sources
     GCode/PrintExtents.cpp
     GCode/PrintExtents.hpp
     GCode/SeamOcclusion.hpp
+    GCode/SeamOutline.hpp
     GCode/SeamPlacer.cpp
     GCode/SeamPlacer.hpp
     GCode/SpiralVase.cpp
@@ -498,6 +499,10 @@ set(libslic3r_sources
     HiddenPurge.hpp
     HoleWashers.cpp
     HoleWashers.hpp
+    FlexFill.cpp
+    FlexFill.hpp
+    FlexSolver.cpp
+    FlexSolver.hpp
     HoveringFeet.cpp
     HoveringFeet.hpp
     InsertPauses.cpp
@@ -589,6 +594,13 @@ if (APPLE)
             Format/ModelIO.mm
         )
     list(APPEND core_sources MacUtils.mm)
+endif ()
+
+if (PANCAKE_X86_ASM)
+    list(APPEND core_sources asm/DouglasPeucker.S asm/DouglasPeucker3.S asm/PointInPolygon.S)
+    list(APPEND libslic3r_sources asm/EmitXYE.S asm/ThreadDistance.S)
+    set_property(SOURCE MultiPoint.cpp Polygon.cpp GCodeWriter.cpp GCode/SeamPlacer.cpp GCode/ThreadSeams.cpp GCode/MoveArchive.cpp APPEND PROPERTY COMPILE_DEFINITIONS PANCAKE_X86_ASM)
+    set_property(SOURCE GCode/MoveArchive.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 endif ()
 
 add_library(libslic3r_deps INTERFACE)

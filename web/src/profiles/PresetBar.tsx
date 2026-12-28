@@ -9,7 +9,7 @@ import { requestAddSettings } from '../components/add-settings-request';
 import { findProfile, profileKey } from './identity';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { PresetType } from '../api/types';
-import { MenuButton, type MenuEntry } from '../components/Menu';
+import { MenuButton } from '../components/Menu';
 import { Caret } from '../components/Caret';
 import { Popover } from 'radix-ui';
 import { OPTIONS, splitKey, TABS } from '../options';
@@ -42,8 +42,8 @@ async function exportCurrent(type: PresetType, slot: number) {
 
 interface MenuItem { label: string; run(): void; disabled?: boolean; output?: boolean }
 
-function PresetMenu({ label, items, before = [] }: { label: string; items: MenuItem[]; before?: MenuEntry[] }) {
-  return <MenuButton className="icon-btn preset-more" label={label} items={[...before, ...(before.length ? ['sep' as const] : []), ...items.map(it => ({label: it.label, action: it.run, disabled: it.disabled, output: it.output}))]}><Glyph name="more"/></MenuButton>;
+function PresetMenu({ label, items }: { label: string; items: MenuItem[] }) {
+  return <MenuButton className="icon-btn preset-more" label={label} items={items.map(it => ({label: it.label, action: it.run, disabled: it.disabled, output: it.output}))}>⋯</MenuButton>;
 
 }
 
@@ -215,10 +215,10 @@ function usePresetActions(type: PresetType, slot: number) {
   return { list, project, state, presetName, isUser, onDelete, save };
 }
 
-export function PresetActions({ type, slot = 0, before }: { type: PresetType; slot?: number; before?: MenuEntry[] }) {
+export function PresetActions({ type, slot = 0 }: { type: PresetType; slot?: number }) {
   const { project, presetName, isUser, onDelete, save } = usePresetActions(type, slot);
   return (
-    <PresetMenu label={`${TYPE_NAME[type]} preset actions`} before={before} items={[
+    <PresetMenu label={`${TYPE_NAME[type]} preset actions`} items={[
       { label: 'Review project changes in profile editor', run: save, disabled: !project && isUser },
 
       { label: 'Revert all', run: () => revertAll(type, slot), disabled: !project },

@@ -24,7 +24,7 @@
 .print-target { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--s-4); flex: none; width: 100%; min-height: var(--h-control); padding: 0 var(--s-3); border: 0; border-radius: var(--r-2); background: none; color: var(--ink); font: var(--t-body); text-align: left; }
 button.print-target { cursor: pointer; }
 button.print-target:hover:not(:disabled) { background: var(--hover); }
-button.print-target[aria-checked=true] { background: var(--selection-fill); }
+button.print-target[aria-checked=true] { background: var(--selection-fill); box-shadow: inset 0 0 0 1px var(--accent); }
 .print-target[data-muted] > .print-target-name { color: var(--ink-3); }
 .print-target-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .print-target > .status-text { font: var(--t-small); font-variant-numeric: tabular-nums; }
@@ -34,12 +34,11 @@ button.print-target[aria-checked=true] { background: var(--selection-fill); }
 .device-views { display: grid; }
 .device-views > button { display: flex; align-items: center; justify-content: space-between; min-height: var(--h-control); padding: 0 var(--s-3); border: 0; border-radius: var(--r-3); background: transparent; color: var(--ink); font: var(--t-body); text-align: left; cursor: pointer; white-space: nowrap; }
 .device-views > button:hover { background: var(--hover); }
-.device-views > button[aria-pressed=true] { background: var(--selection-fill); }
+.device-views > button[aria-pressed=true], .device-views > button[aria-pressed=true] > span { background: var(--accent); color: var(--on-accent); }
 .device-views > button > span { color: var(--ink-3); font: var(--t-small); font-variant-numeric: tabular-nums; }
 @media (max-width: 899px) {
   .device-views { flex: none; }
   .device-views > button { gap: var(--s-3); }
-  .device-views > button[aria-pressed=true] { background: none; }
   .device-views:has([aria-pressed=true]) > button:not([aria-pressed=true]) { color: var(--ink-3); }
   .print-queue > li { grid-template-columns: 56px minmax(0, 1fr) auto auto; }
   .print-queue > li > .print-where { grid-area: 2 / 2; }

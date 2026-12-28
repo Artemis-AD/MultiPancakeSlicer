@@ -1455,6 +1455,10 @@ static StringObjectException layered_print_cleareance_valid(const Print &print, 
         return {};
 
     const auto& print_config = print.config();
+    if (print_instances_ordered.size() == 1 && print_config.bed_exclude_area.values.size() < 3 &&
+        (!print_config.enable_wrapping_detection.value || print_config.wrapping_exclude_area.values.size() < 3) && !print.has_wipe_tower())
+        return {};
+
     Polygons exclude_polys = get_bed_excluded_area(print_config);
     const Vec3d print_origin = print.get_plate_origin();
     std::for_each(exclude_polys.begin(), exclude_polys.end(),

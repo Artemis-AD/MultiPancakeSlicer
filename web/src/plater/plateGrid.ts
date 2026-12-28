@@ -91,7 +91,7 @@ export class PlateGrid {
       many ? ['plate_orient', 'Auto orient objects on current plate', onPlate(() => void toolbarOperation('orient', true)), !s.project && !locked && p.objects.length > 0] : null,
       many ? ['plate_arrange', 'Arrange objects on current plate', onPlate(() => arrangeAll(false)), !locked && p.objects.length > 0] : null,
       many ? [locked ? 'plate_locked' : 'plate_unlocked', locked ? 'Unlock current plate' : 'Lock current plate', () => toggleLock(p.index), true] : null,
-      editable && (many || changed) ? [changed ? 'plate_settings_changed' : 'plate_settings', 'Customize current plate', onPlate(() => setState({ appDialog: 'plate' })), idle] : null,
+      editable ? [changed ? 'plate_settings_changed' : 'plate_settings', 'Customize current plate', onPlate(() => setState({ appDialog: 'plate' })), idle] : null,
       editable && many ? ['plate_move_front', 'Move plate to the front', () => movePlateToFront(p.index), idle && p.index > 1] : null,
     ];
     slots.filter(Boolean).forEach((slot, i) => {

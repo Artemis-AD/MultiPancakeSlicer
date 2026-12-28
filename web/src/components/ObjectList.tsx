@@ -1,4 +1,3 @@
-import { slotFilaments } from '../profiles/slots';
 import { SlotPicker } from './SlotChip';
 import { Caret } from './Caret';
 import { Fragment, memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -100,7 +99,6 @@ const ObjectRows = memo(function ObjectRows({ o, label, selected, linkedInstance
   const nSettings = expanded ? Object.keys(o.settings).length : overrideCount(o);
   const pickSettings = () => setState((st) => ({ 
     selected: objSelected && st.selected?.all ? st.selected : { object: o.id, instance: o.instances[0].id, allInstances: true } }));
-  const oneSlot = useStore((s) => slotFilaments(s).length < 2);
   const style = o.project || !Object.keys(o.settings).length ? plateStyle : styleOf({ ...global, ...o.settings });
   return (
     <div onFocusCapture={() => onFocus(o.id)} onBlurCapture={e => {if (!e.currentTarget.contains(e.relatedTarget as Node | null)) onFocus(null);}}>
@@ -130,6 +128,7 @@ const ObjectRows = memo(function ObjectRows({ o, label, selected, linkedInstance
           ) : (
             <span className="ol-expand" />
           )}
+          <Icon name="obj_printable" size={14} />
           {renaming === o.id ? (
             <input className="ol-rename" aria-label="Object name" defaultValue={o.name} autoFocus
               onFocus={(e) => e.target.select()}
@@ -158,7 +157,7 @@ const ObjectRows = memo(function ObjectRows({ o, label, selected, linkedInstance
         </span>
         {printableButton(o.id, o.instances.some((i) => i.printable !== false))}
         {o.project ? <span role="gridcell" className="ol-set" /> : settingsCell(nSettings, label, pickSettings)}
-        <span role="gridcell" className="ol-fila"><SlotPicker label="Filament" value={o.extruder || 1} painted={paintedSlots(o)} bare={oneSlot} disabled={false}
+        <span role="gridcell" className="ol-fila"><SlotPicker label="Filament" value={o.extruder || 1} painted={paintedSlots(o)} disabled={false}
           onChange={(next) => setFilament(o.id, next)} /></span>
         <span role="gridcell" className="ol-status">{sinking && <button className="ol-sinking" aria-label="Drop to bed"
           onClick={(e) => { e.stopPropagation(); updateInstances('Drop to bed', (other) => other.id === o.id, () => ({ z: 0 })); }} disabled={!!o.project?.placeholder}>

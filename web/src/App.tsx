@@ -1,4 +1,3 @@
-import { RailSwitch } from './components/RailSwitch';
 import { openUrlImport } from './url-import';
 import { UrlImportHost } from './components/UrlImport';
 import { Modal, ModalTitle } from './components/Modal';
@@ -31,6 +30,7 @@ const PreviewLoading = preloadable(() => import('./components/PreviewLoading').t
 const Sidebar = preloadable(() => import('./components/Sidebar').then(m => ({default: m.Sidebar})));
 const ControlHints = preloadable(() => import('./components/ControlHints').then(m => ({default: m.ControlHints})));
 const BrimEarsPanel = preloadable(() => import('./components/BrimEarsPanel'));
+const LoadsPanel = preloadable(() => import('./components/LoadsPanel'));
 const TransformPanel = preloadable(() => import('./components/Transform').then(m => ({ default: m.TransformPanel })));
 const ObjectsPanel = preloadable(() => import('./components/ObjectsPanel'));
 const ProfileSlideOut = preloadable(() => import('./profiles/ProfileSlideOut'));
@@ -228,6 +228,7 @@ export default function App() {
       else if (!prepare) return;
       else if (getState().gizmo === 'measure' && (e.key === 'Delete' || e.key === 'Backspace')) setMeasure({});
       else if (getState().gizmo === 'measure' && e.key === 'Escape') { if (!dropLastFeature()) setState({ gizmo: 'none' }); }
+      else if (getState().gizmo === 'loads' && (e.key === 'Delete' || e.key === 'Backspace')) void import('./plater/loadsTool').then((m) => m.removePicked());
       else if (e.key === 'Delete' || e.key === 'Backspace') removeSelected();
       else if (isPaint(getState().gizmo) && !e.altKey && paintKeyTool(getState().gizmo as PaintKind, e.key)) setPaintTool({ tool: paintKeyTool(getState().gizmo as PaintKind, e.key)! });
       else if (e.key.toLowerCase() === 'q') toolbarOperation('orient', e.shiftKey);
@@ -259,7 +260,7 @@ export default function App() {
         if (s.gizmo === 'slant') { setState({ gizmo: 'none', slant: null }); e.preventDefault(); return; }
         if (!s.selected && s.gizmo === 'none' && !assembly().on && document.activeElement instanceof HTMLCanvasElement) document.activeElement.blur();
         if (assembly().on) setAssembly({ on: false });
-        if (s.gizmo === 'move' || s.gizmo === 'rotate' || s.gizmo === 'scale') setState({gizmo: 'none'});
+        if (s.gizmo === 'move' || s.gizmo === 'rotate' || s.gizmo === 'scale' || s.gizmo === 'loads') setState({gizmo: 'none'});
         else setState({ selected: null, gizmo: 'none' });
       }
       else return;
@@ -357,8 +358,7 @@ export default function App() {
         {!sidebarHidden && <RailResizer />}
         <div className="canvas-area" data-viewport={tab}>
           <PageScope page="prepare">{!empty && <div style={{ display: tab === 'prepare' ? 'contents' : 'none' }}><Suspense fallback={null}><ObjectsPanel/></Suspense></div>}
-          {sidebarHidden && tab === 'preview' && <RailSwitch panel="result"/>}
-          {sidebarHidden && tab !== 'preview' && (
+          {sidebarHidden && (
             <button type="button" className="btn sidebar-reveal" aria-expanded={false} onClick={() => toggleSidebar(false)}>Settings</button>
           )}
           <div style={{ display: tab === 'prepare' ? 'contents' : 'none' }}>
@@ -371,6 +371,7 @@ export default function App() {
             {!empty && <Suspense fallback={null}><ObjectInfo /></Suspense>}
             {!empty && <PrintEstimate />}
             {gizmo === 'brimears' && <Suspense fallback={null}><BrimEarsPanel /></Suspense>}
+            {gizmo === 'loads' && <Suspense fallback={null}><LoadsPanel /></Suspense>}
             {gizmo === 'boolean' && <Suspense fallback={null}><BooleanPanel /></Suspense>}
             {gizmo === 'text' && <Suspense fallback={null}><TextPanel /></Suspense>}
             {gizmo === 'svg' && <Suspense fallback={null}><SvgPanel /></Suspense>}

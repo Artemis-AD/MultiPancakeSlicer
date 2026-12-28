@@ -81,6 +81,8 @@ private:
 	void DoRound(const Path64& path, size_t j, size_t k, double angle);
 	void BuildNormals(const Path64& path);
 	void OffsetPolygon(Group& group, const Path64& path);
+	void OffsetCorner(const Path64& path, size_t j, size_t k, size_t next);
+	void OffsetCorners(const Path64& path);
 	void OffsetOpenJoined(Group& group, const Path64& path);
 	void OffsetOpenPath(Group& group, const Path64& path);
 	void OffsetPoint(Group& group, const Path64& path, size_t j, size_t k);

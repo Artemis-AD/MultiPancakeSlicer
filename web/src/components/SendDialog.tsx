@@ -1,4 +1,3 @@
-import { printerCover } from '../profiles/metadata';
 import { stockSetting } from '../engine-warnings';
 import { detailTexts, riskTexts } from '../engine-warning-text';
 import { SEP } from '../separator';
@@ -34,7 +33,6 @@ import '../printers/printers.css';
 import '../printers/device.css';
 import { slotFilaments } from '../profiles/slots';
 import { summarize } from '../flow/slice';
-import { plainName } from '../plater/object-names';
 import { readStatistics, spacedTime } from '../preview/format';
 import { preferenceJson, savePreferences } from '../saved-preferences';
 
@@ -75,7 +73,6 @@ export default function SendDialog({ close: dismiss }: { close: () => void }) {
   const setup = !any && (!connection || editing);
   const live = useStore((s) => s.printerConnections.live);
   const presence = connection && presenceStatus(live, connection, status);
-  const cover = useStore((s) => { const r = s.records.printers.find((p) => p.id === printer); return r ? printerCover(r.vendor, {}, r.model) : undefined; });
   const apart = connections.some((c) => c.printer === plate && c.kind !== 'bambu-connect') ? undefined
     : { printer: plate, name: plateName, state: connections.some((c) => c.printer === plate) ? 'Bambu Connect' : 'Not connected' };
   const count = connections.filter((c) => c.kind !== 'bambu-connect').length + (apart ? 1 : 0);
@@ -84,11 +81,11 @@ export default function SendDialog({ close: dismiss }: { close: () => void }) {
   const head = <>
     {listed ? <section className="send-section" aria-label="Printer"><div className="send-section-head"><h3>Printer</h3><button type="button" className="btn send-action" disabled={any || !connection} onClick={() => setEditing(true)}>Connection</button></div>
       {matches ? <PrinterTargets matches={matches} value={printer} onChange={select} apart={apart} any /> : <TargetSkeleton rows={count + 1} />}</section>
-      : <div className="send-group"><h3>Printer</h3><div className="send-target">{cover && <img src={cover} alt="" width={40} height={40} />}
+      : <div className="send-target">
         <span className="send-target-name">{name}</span>
         <span className="send-target-state status-text" data-tone={presence?.tone ?? 'offline'}>{presence?.label ?? 'Not connected'}</span>
         {connection && <button type="button" className="btn send-action" onClick={() => setEditing(!editing)}>{editing ? 'Done' : 'Connection'}</button>}
-      </div></div>}
+      </div>}
     {setup && <ConnectionEditor key={printer} printer={printer} name={name} onSaved={() => setEditing(false)} />}
   </>;
   return (
@@ -132,7 +129,6 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
   const jobId = useStore((s) => s.job.id);
   const jobReady = useStore((s) => s.job.state === 'done' && !s.job.stale);
   const plateIndex = useStore((s) => s.plateIndex), sent = useStore((s) => s.job), stats = useMemo(() => summarize(sent), [sent]);
-  const jobTitle = useStore((s) => plainName(s.projectName ?? s.project?.name ?? s.objects[0]?.name ?? 'Untitled'));
   const output = useStore(outputKind);
   const kind = connection.kind, bambu = kind === 'bambu-lan';
   const fits = connectionOutput(kind) === output;
@@ -275,10 +271,10 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
   }
   return <>
     <ModalBody className="send-body">
-      <div className="send-group"><div className="send-job" title={exportFilename()}><strong>{jobTitle}</strong><span><span>Plate {plateIndex}</span>{stats.timeS != null && <span>{spacedTime(stats.timeS)}</span>}{stats.grams != null && <span>{stats.grams.toFixed(1)} g</span>}</span></div>
-      {risks.length > 0 && <div className="send-risk">{risks.map((risk) => <div key={risk}>{risk}</div>)}{details.length > 0 && <button type="button" className="text-action" aria-expanded={showDetails} onClick={() => setShowDetails(!showDetails)}>{showDetails ? 'Hide details' : 'Details'}</button>}
-        {showDetails && details.map((line) => <p key={line}>{line}</p>)}</div>}</div>
       {head}
+      {file}
+      {risks.map((risk) => <div key={risk} className="warning-text">{risk}</div>)}
+      {details.length > 0 && <div className="send-meta"><button type="button" className="link" aria-expanded={showDetails} onClick={() => setShowDetails(!showDetails)}>{showDetails ? 'Hide details' : 'Details'}</button>{showDetails && details.map((line) => <div key={line}>{line}</div>)}</div>}
       {(status?.state === 'finished' || status?.state === 'failed') && <>
         <p className="send-note">The last print may still be on the plate.</p>
         <DeviceCamera printer={printer} light={status.light} lightLabel="Light" cameraLabel={capabilities.cameraLabel} busy={!status.online}
@@ -286,7 +282,7 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
       </>}
       {nozzleNote && <div className={nozzleNote.error ? 'warning-text' : 'send-meta'} role={nozzleNote.error ? 'alert' : 'status'}>{nozzleNote.text}</div>}
       {blocked && <div className="warning-text">{blocked}</div>}
-      {bambu && fits && <div className="send-options" role="group" aria-label="Print options"><h3>Print options</h3>
+      {bambu && fits && <div className="send-options" role="group" aria-label="Print options">
         <label className="modal-check"><Check checked={leveling} disabled={busy} onCheckedChange={setLeveling} />Bed leveling</label>
         <label className="modal-check"><Check checked={flowCali} disabled={busy} onCheckedChange={setFlowCali} />Flow calibration</label>
         <label className="modal-check"><Check checked={vibration} disabled={busy} onCheckedChange={setVibration} />Vibration calibration</label>
@@ -301,7 +297,7 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
         <label className="modal-check"><Check checked={leveling} disabled={busy} onCheckedChange={setLeveling} />Bed leveling</label>
         <label className="modal-check"><Check checked={timelapse} disabled={busy} onCheckedChange={setTimelapse} />Timelapse</label>
       </div>}
-      {fits && (mapped ? !ad5x || useIFS : bambu) && <section className="send-section" aria-label="Filaments"><h3>Filaments</h3>
+      {fits && (mapped ? !ad5x || useIFS : bambu) && <section className="send-section" aria-label="Filaments"><div className="send-section-head"><h3>Filaments</h3></div>
         {mapped ? <FilamentMap match={match!} names={filaments.map((f) => f.name)} disabled={busy} onPick={pick} />
           : matchError || amsError ? <p className="warning-text">{`Oops! Couldn't read your printer's slots: ${matchError || amsError}`}</p>
           : <ul className="print-map" role="status" aria-busy="true" aria-label="Checking your printer's slots…">{listed.map(({ f, i }) => <li key={i}><SlotChip n={i + 1} colour={f.color} /><span className="send-filament-name">{f.name || f.type}</span><span/><Skeleton width={96} height={12}/></li>)}</ul>}

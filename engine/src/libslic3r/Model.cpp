@@ -65,6 +65,7 @@
 #include <map>
 #include <utility>
 #include <memory>
+#include <mutex>
 #include <iterator>
 #include <limits>
 #include <sstream>
@@ -2518,6 +2519,28 @@ void ModelVolume::update_extruder_count_when_delete_filament(size_t extruder_cou
     }
 }
 
+struct ModelVolume::ConvexHull
+{
+    std::once_flag once;
+    std::vector<Vec3f> vertices;
+    std::optional<Vec3f> translation;
+    std::shared_ptr<const TriangleMesh> mesh;
+
+    const std::shared_ptr<const TriangleMesh>& get()
+    {
+        std::call_once(once, [this] {
+            if (mesh)
+                return;
+            auto hull = std::make_shared<TriangleMesh>(its_convex_hull(vertices));
+            if (translation)
+                hull->translate(*translation);
+            mesh = std::move(hull);
+            std::vector<Vec3f>().swap(vertices);
+        });
+        return mesh;
+    }
+};
+
 void ModelVolume::center_geometry_after_creation(bool update_source_offset)
 {
     Vec3d shift = this->mesh().bounding_box().center();
@@ -2527,8 +2550,13 @@ void ModelVolume::center_geometry_after_creation(bool update_source_offset)
             const_cast<TriangleMesh*>(m_mesh.get())->translate(-(float)shift(0), -(float)shift(1), -(float)shift(2));
             const_cast<TriangleMesh*>(m_mesh.get())->set_init_shift(shift);
         }
-        if (m_convex_hull)
-			const_cast<TriangleMesh*>(m_convex_hull.get())->translate(-(float)shift(0), -(float)shift(1), -(float)shift(2));
+        if (m_convex_hull) {
+            const Vec3f delta = -shift.cast<float>();
+            if (!m_convex_hull->mesh && !m_convex_hull->translation)
+                m_convex_hull->translation = delta;
+            else
+                const_cast<TriangleMesh&>(get_convex_hull()).translate(delta);
+        }
         translate(shift);
     }
 
@@ -2538,13 +2566,32 @@ void ModelVolume::center_geometry_after_creation(bool update_source_offset)
 
 void ModelVolume::calculate_convex_hull()
 {
-    m_convex_hull = std::make_shared<TriangleMesh>(this->mesh().convex_hull_3d());
-    assert(m_convex_hull.get());
+    set_convex_hull(std::make_shared<TriangleMesh>(this->mesh().convex_hull_3d()));
+}
+
+void ModelVolume::defer_convex_hull()
+{
+    auto hull = std::make_shared<ConvexHull>();
+    hull->vertices = mesh().its.vertices;
+    m_convex_hull = std::move(hull);
+}
+
+void ModelVolume::set_convex_hull(std::shared_ptr<const TriangleMesh> hull)
+{
+    m_convex_hull = hull ? std::make_shared<ConvexHull>() : nullptr;
+    if (m_convex_hull)
+        m_convex_hull->mesh = std::move(hull);
+}
+
+const std::shared_ptr<const TriangleMesh>& ModelVolume::get_convex_hull_shared_ptr() const
+{
+    static const std::shared_ptr<const TriangleMesh> empty;
+    return m_convex_hull ? m_convex_hull->get() : empty;
 }
 
 void  ModelVolume::calculate_convex_hull_2d(const Geometry::Transformation &transformation) const
 {
-    const indexed_triangle_set &its = m_convex_hull->its;
+    const indexed_triangle_set &its = get_convex_hull().its;
 	if (its.vertices.empty())
         return;
 
@@ -2608,7 +2655,7 @@ int ModelVolume::get_repaired_errors_count() const
 
 const TriangleMesh& ModelVolume::get_convex_hull() const
 {
-    return *m_convex_hull.get();
+    return *get_convex_hull_shared_ptr();
 }
 
 ModelVolumeType ModelVolume::type_from_string(const std::string &s)
@@ -2785,10 +2832,10 @@ void ModelVolume::mirror(Axis axis)
 void ModelVolume::scale_geometry_after_creation(const Vec3f& versor)
 {
 	const_cast<TriangleMesh*>(m_mesh.get())->scale(versor);
-    if (m_convex_hull->empty())
+    if (get_convex_hull().empty())
         this->calculate_convex_hull();
     else
-        const_cast<TriangleMesh*>(m_convex_hull.get())->scale(versor);
+        const_cast<TriangleMesh&>(get_convex_hull()).scale(versor);
 }
 
 void ModelVolume::transform_this_mesh(const Transform3d &mesh_trafo, bool fix_left_handed)
@@ -2798,7 +2845,7 @@ void ModelVolume::transform_this_mesh(const Transform3d &mesh_trafo, bool fix_le
 	this->set_mesh(std::move(mesh));
     TriangleMesh convex_hull = this->get_convex_hull();
     convex_hull.transform(mesh_trafo, fix_left_handed);
-    m_convex_hull = std::make_shared<TriangleMesh>(std::move(convex_hull));
+    set_convex_hull(std::make_shared<TriangleMesh>(std::move(convex_hull)));
     this->set_new_unique_id();
 }
 
@@ -2809,7 +2856,7 @@ void ModelVolume::transform_this_mesh(const Matrix3d &matrix, bool fix_left_hand
 	this->set_mesh(std::move(mesh));
     TriangleMesh convex_hull = this->get_convex_hull();
     convex_hull.transform(matrix, fix_left_handed);
-    m_convex_hull = std::make_shared<TriangleMesh>(std::move(convex_hull));
+    set_convex_hull(std::make_shared<TriangleMesh>(std::move(convex_hull)));
     this->set_new_unique_id();
 }
 

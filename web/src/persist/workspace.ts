@@ -46,5 +46,3 @@ export async function loadWorkspace(id: string, signal?: AbortSignal): Promise<W
   }
   return projectJson<Workspace>(appUrl(`/api/workspace?project=${routeKey(id)}`), { signal }, true);
 }
-
-export const readSlices = async (id: string) => (await loadWorkspace(id))?.slices;

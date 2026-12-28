@@ -166,7 +166,7 @@ export function DeviceCamera({ printer, cover, light, lightLabel, cameraLabel, b
   if (error || (!loading && !camera)) {
     const why = error.replace(/^Camera unavailable\.?\s*/i, '');
     return <section className="device-camera device-camera-off" aria-label="Camera"><PrinterStill cover={cover} />
-      {error && <div className="device-camera-why" role="status" title={why ?? undefined}><strong>Camera unavailable</strong>
+      {error && <div className="device-camera-why" role="status"><strong>Camera unavailable</strong>{why && <span>{why}</span>}
         <button type="button" className="btn" onClick={() => retry(attempt + 1)}>Reconnect</button></div>}</section>;
   }
   return <section ref={frame} className={`device-camera ${watching ? '' : 'camera-hidden'}`} aria-label="Camera">
@@ -179,7 +179,7 @@ export function DeviceCamera({ printer, cover, light, lightLabel, cameraLabel, b
       </div><div className="device-camera-toolbar">
         <span className="device-camera-label">{cameraLabel ?? camera?.name ?? 'Camera'}</span>
         {cameras.length > 1 && <select aria-label="Camera" value={camera?.id ?? ''} onChange={(e) => { select(e.target.value); setError(''); }}>{cameras.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>}
-        {light != null && <button type="button" className="device-camera-light" aria-label={lightLabel} aria-pressed={light} disabled={busy} onClick={onLight}><Icon name={light ? 'monitor_lamp_on' : 'monitor_lamp_off'} size={18} /></button>}
+        {light != null && <button type="button" aria-label={lightLabel} aria-pressed={light} disabled={busy} onClick={onLight}><Icon name={light ? 'monitor_lamp_on' : 'monitor_lamp_off'} size={18} /></button>}
         {camera && <button type="button" aria-label="Fullscreen camera" onClick={fullscreen}><Glyph name="fullscreen" size={18} /></button>}
         {camera && <button type="button" aria-label="Hide camera" onClick={() => watch(false)}><Glyph name="minus" size={18} /></button>}
       </div>{fullscreenError && <span className="device-camera-note" role="status">{fullscreenError}</span>}</>}

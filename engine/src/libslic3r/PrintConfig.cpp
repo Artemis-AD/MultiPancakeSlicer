@@ -390,6 +390,13 @@ static t_config_enum_values s_keys_map_TpmsAdaptiveGradient{
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(TpmsAdaptiveGradient)
 
+static t_config_enum_values s_keys_map_AdaptiveStressSource{
+    { "auto",  int(AdaptiveStressSource::Auto) },
+    { "loads", int(AdaptiveStressSource::Loads) },
+    { "file",  int(AdaptiveStressSource::File) },
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(AdaptiveStressSource)
+
 static t_config_enum_values s_keys_map_PrintSequence {
     { "by layer",     int(PrintSequence::ByLayer) },
     { "by object",    int(PrintSequence::ByObject) }
@@ -3738,6 +3745,47 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels.push_back(L("Exponential"));
     def->mode       = comAdvanced;
     def->set_default_value(new ConfigOptionEnum<TpmsAdaptiveGradient>(TpmsAdaptiveGradient::Linear));
+
+    def             = this->add("adaptive_stress_infill", coBool);
+    def->label      = L("Denser infill where it is stressed");
+    def->category   = L("Strength");
+    def->tooltip    = L("Works out where the part is stressed and prints the infill denser there and sparser elsewhere. The sparse infill "
+                        "density is used where there is no stress. The infill is a gyroid whose cells shrink towards the stressed spots.");
+    def->mode       = comSimple;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def             = this->add("adaptive_stress_source", coEnum);
+    def->label      = L("Stress from");
+    def->category   = L("Strength");
+    def->tooltip    = L("Auto: finds where the part gives way most easily when it is bent or twisted.\n"
+                        "Loads: uses the held and loaded spots marked on the part.\n"
+                        "Stress file: uses an FEA result (CalculiX .frd).");
+    def->enum_keys_map = &ConfigOptionEnum<AdaptiveStressSource>::get_enum_values();
+    def->enum_values.push_back("auto");
+    def->enum_values.push_back("loads");
+    def->enum_values.push_back("file");
+    def->enum_labels.push_back(L("Auto"));
+    def->enum_labels.push_back(L("Loads"));
+    def->enum_labels.push_back(L("Stress file"));
+    def->mode       = comSimple;
+    def->set_default_value(new ConfigOptionEnum<AdaptiveStressSource>(AdaptiveStressSource::Auto));
+
+    def             = this->add("adaptive_stress_max_density", coPercent);
+    def->label      = L("Densest infill");
+    def->category   = L("Strength");
+    def->tooltip    = L("Infill density where the part is stressed most.");
+    def->sidetext   = "%";
+    def->min        = 1;
+    def->max        = 100;
+    def->mode       = comSimple;
+    def->set_default_value(new ConfigOptionPercent(50));
+
+    def             = this->add("adaptive_stress_loads", coString);
+    def->label      = L("Loads");
+    def->category   = L("Strength");
+    def->tooltip    = L("Held and loaded spots on the part, as JSON.");
+    def->mode       = comAdvanced;
+    def->set_default_value(new ConfigOptionString(""));
 
     def             = this->add("gyroid_optimized", coBool);
     def->label      = L("Z-buckling bias optimization (experimental)");

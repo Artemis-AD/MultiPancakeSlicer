@@ -3,6 +3,8 @@
 #include "ExtrusionEntityCollection.hpp"
 #include "Layer.hpp"
 
+#include <boost/core/bit.hpp>
+
 #include <array>
 #include <cstring>
 #include <typeinfo>
@@ -74,7 +76,22 @@ public:
 class Reader
 {
 public:
+    static constexpr size_t Slack = sizeof(uint64_t);
+
     explicit Reader(const uint8_t *bytes) : m_at(bytes) {}
+    std::pair<int64_t, int64_t> two_signed_numbers()
+    {
+        uint64_t word;
+        std::memcpy(&word, m_at, sizeof(word));
+        const uint64_t ends = ~word & high_bits, later_ends = ends & (ends - 1);
+        if (ends == 0 || later_ends == 0) {
+            const int64_t first = this->signed_number();
+            return { first, this->signed_number() };
+        }
+        const size_t shift = 8 * size_to(ends);
+        m_at += size_to(later_ends);
+        return { without_sign_bit(joined(word, ends)), without_sign_bit(joined(word >> shift, later_ends >> shift)) };
+    }
     uint64_t number()
     {
         uint64_t value = 0;
@@ -85,11 +102,7 @@ public:
                 return value;
         }
     }
-    int64_t signed_number()
-    {
-        const uint64_t value = this->number();
-        return int64_t(value >> 1) ^ -int64_t(value & 1);
-    }
+    int64_t signed_number() { return without_sign_bit(this->number()); }
     template<class T> void raw(T &value)
     {
         std::memcpy(&value, m_at, sizeof(T));
@@ -105,6 +118,18 @@ public:
     }
 
 private:
+    static constexpr uint64_t high_bits = 0x8080808080808080ull;
+
+    static size_t   size_to(uint64_t ends) { return size_t(boost::core::countr_zero(ends)) / 8 + 1; }
+    static int64_t  without_sign_bit(uint64_t value) { return int64_t(value >> 1) ^ -int64_t(value & 1); }
+    static uint64_t joined(uint64_t word, uint64_t ends)
+    {
+        word &= (ends ^ (ends - 1)) & ~high_bits;
+        word = (word & 0x007f007f007f007full) | (word & 0x7f007f007f007f00ull) >> 1;
+        word = (word & 0x00003fff00003fffull) | (word & 0x3fff00003fff0000ull) >> 2;
+        return (word & 0x000000000fffffffull) | (word & 0x0fffffff00000000ull) >> 4;
+    }
+
     const uint8_t *m_at;
 };
 
@@ -331,11 +356,15 @@ private:
     void ring(Points &points)
     {
         points.resize(size_t(m_in.number()));
+        Reader  in = m_in;
+        int64_t x = m_point.x(), y = m_point.y();
         for (Point &point : points) {
-            m_point.x() = coord_t(int64_t(m_point.x()) + m_in.signed_number());
-            m_point.y() = coord_t(int64_t(m_point.y()) + m_in.signed_number());
-            point       = Point(m_point.x(), m_point.y());
+            const auto [dx, dy] = in.two_signed_numbers();
+            point.x() = coord_t(x += dx);
+            point.y() = coord_t(y += dy);
         }
+        m_in    = in;
+        m_point = Point3(x, y, int64_t(m_point.z()));
     }
     void polygon(ExPolygon &expolygon)
     {
@@ -425,12 +454,16 @@ private:
 
         const uint64_t shape = m_in.number();
         const bool     level = (shape & 2) != 0;
-        path.polyline.points.reserve(size_t(shape >> 2));
-        for (uint64_t i = 0; i < shape >> 2; ++i) {
-            const int64_t x = m_in.signed_number(), y = m_in.signed_number(), z = level ? 0 : m_in.signed_number();
-            m_point = Point3(int64_t(m_point.x()) + x, int64_t(m_point.y()) + y, int64_t(m_point.z()) + z);
-            path.polyline.points.push_back(m_point);
+        path.polyline.points.resize(size_t(shape >> 2));
+        Reader  in = m_in;
+        int64_t x = m_point.x(), y = m_point.y(), z = m_point.z();
+        for (Point3 &point : path.polyline.points) {
+            point.x() = coord_t(x += in.signed_number());
+            point.y() = coord_t(y += in.signed_number());
+            point.z() = coord_t(z += level ? 0 : in.signed_number());
         }
+        m_in    = in;
+        m_point = Point3(x, y, z);
         if ((shape & 1) == 0)
             return;
         path.polyline.fitting_result.resize(size_t(m_in.number()));
@@ -441,6 +474,12 @@ private:
         }
     }
 };
+
+PackedBytes pack_padded(std::vector<uint8_t> &bytes)
+{
+    bytes.insert(bytes.end(), Reader::Slack, 0);
+    return pack_bytes(bytes.data(), bytes.size());
+}
 
 }
 
@@ -457,8 +496,8 @@ bool PackedLayer::pack(const Layer &layer)
         if (!infill.collection(region->thin_fills))
             return false;
     }
-    m_walls      = pack_bytes(walls.out.bytes.data(), walls.out.bytes.size());
-    m_infill     = pack_bytes(infill.out.bytes.data(), infill.out.bytes.size());
+    m_walls      = pack_padded(walls.out.bytes);
+    m_infill     = pack_padded(infill.out.bytes);
     extruded_box = walls.extruded_box;
     extruded_box.merge(infill.extruded_box);
 
@@ -486,7 +525,7 @@ bool PackedLayer::pack(const Layer &layer)
         slices.surfaces(region->fill_surfaces.surfaces);
         slices.polygons(region->raw_slices);
     }
-    m_slices = pack_bytes(slices.out.bytes.data(), slices.out.bytes.size());
+    m_slices = pack_padded(slices.out.bytes);
     return true;
 }
 

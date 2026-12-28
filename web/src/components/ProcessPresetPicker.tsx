@@ -8,7 +8,6 @@ import { listProfiles } from '../profiles/pickerSource';
 import { currentEntry, hiddenMeta, PickerSkeleton, presets, sameStateGroups, usePickerPending } from '../profiles/Pickers';
 import { Picker, type PickerGroup, type PickerItem } from './picker/Picker';
 import { addPrintMaster, usePrintMasters } from '../profiles/print-catalog';
-import { availableHeights } from '../profiles/context';
 import './process-settings.css';
 export function ProcessPresetPicker() {
   const process = useStore(s => s.process);
@@ -29,11 +28,10 @@ export function ProcessPresetPicker() {
     else requestPreset('process', 0, id);
   };
   const info = useStore((s) => profileInfo(s, 'process', s.process)), pending = usePickerPending(!!info.name);
-  const removed = info.archived ? info.name : '', steps = useStore((s) => availableHeights(s).length > 0);
-  const shown = steps ? info.name.replace(/^\d+(\.\d+)?\s?mm\s+(?=\S)/, '') : info.name;
+  const removed = info.archived ? info.name : '';
   const [adding, setAdding] = useState(false), trigger = useRef<HTMLButtonElement>(null);
   return <AddPrintMenu anchor={trigger} open={adding} onOpenChange={setAdding} onOpen={(key) => requestPreset('process', 0, key)}
     onCreated={(key) => { requestPreset('process', 0, key); openSlideOutEditor('process', key); }}>
-    <div className="process-preset-picker"><Picker label="Print settings" value={process} sections groups={sameStateGroups('process', groups)} memory="orca.parity.process" onPick={pick} triggerProps={{ ref: trigger }} footer={[{ label: 'Add', run: () => requestAnimationFrame(() => setAdding(true)) }, presets('process', process)]}>{removed ? <><span className="pk-name pk-empty">Choose print settings</span><span className="pk-sub">{removed} was removed</span></> : pending ? <PickerSkeleton/> : <span className="pk-name">{shown || 'Choose print settings'}</span>}</Picker></div>
+    <div className="process-preset-picker"><Picker label="Print settings" value={process} sections groups={sameStateGroups('process', groups)} memory="orca.parity.process" onPick={pick} triggerProps={{ ref: trigger }} footer={[{ label: 'Add', run: () => requestAnimationFrame(() => setAdding(true)) }, presets('process', process)]}>{removed ? <><span className="pk-name pk-empty">Choose print settings</span><span className="pk-sub">{removed} was removed</span></> : pending ? <PickerSkeleton/> : <span className="pk-name">{info.name || 'Choose print settings'}</span>}</Picker></div>
   </AddPrintMenu>;
 }

@@ -85,7 +85,7 @@ function filamentGroups(slot: number | null): PickerGroup[] {
   return groups;
 }
 
-export function FilamentPicker({ slot, bare = false }: { slot: number; bare?: boolean }) {
+export function FilamentPicker({ slot }: { slot: number }) {
   const name = useStore((s) => slotFilaments(s)[slot] ?? '');
   useStore((s) => s.filamentEdits);
   useStore((s) => s.records);
@@ -94,7 +94,7 @@ export function FilamentPicker({ slot, bare = false }: { slot: number; bare?: bo
   const b = brandName(label, resolved.base?.vendor ?? ''), pending = usePickerPending(!!resolved.name);
   return (
     <span className="pk-slot">
-      {!bare && <FilamentColourMenu slot={slot}/>}
+      <FilamentColourMenu slot={slot}/>
       <Picker label={`Filament ${slot + 1}`} value={name} sections memory="orca.web.picker.filament" facetHeads groups={sameStateGroups(`filament:${slot}`, () => filamentGroups(slot))}
         empty={listProfiles('filament').length ? 'No filaments here yet' : 'No filaments in your library yet'}
         onPick={(id) => id !== name && requestPreset('filament', slot, id)} footer={[addFilament, presets('filament', name)]}>
@@ -126,8 +126,7 @@ export function PrinterPicker() {
       const v = vendorLabel({}, e.vendor);
       byVendor.set(v, [...(byVendor.get(v) ?? []), { id: e.key, label: e.mine ? e.name : shortName(e.name), sub: rowDetail(e.name, [{ value: modelLabel({}, e.vendor, e.model) }, nozzleField(e.nozzle ? String(e.nozzle) : '')], [v]) || undefined, search: e.name, image: printerCover(e.vendor, {}, e.model) ?? null, status: pickerStatus(connections, e.key) }]);
     }
-    const all = [...byVendor.values()].flat();
-    return all.length <= 8 ? [{ id: 'all', title: 'Printers', items: all.sort((a, b) => a.label.localeCompare(b.label)) }] : byVendorRail(byVendor);
+    return byVendorRail(byVendor);
   };
   const selected = resolvePreset(getState(), 'machine', printer), pending = usePickerPending(!!selected.name);
   const record = useStore((s) => s.records.printers.find((p) => p.id === s.printer));
@@ -137,7 +136,7 @@ export function PrinterPicker() {
     <Picker label="Printer" value={printer} memory="orca.web.picker.printers" groups={sameStateGroups('printer', profileGroups)} onPick={(name) => name !== printer && requestPreset('machine', 0, name)}
       footer={[{ label: 'Add printer', run: () => openLibrary('machine', { add: true }) }, presets('machine', printer)]}>
       {removed ? <><span className="pk-name pk-empty">Choose printer</span><span className="pk-sub">{removed} was removed</span></>
-        : pending ? <PickerSkeleton/> : <span className="pk-name" title={lines ? record!.nozzles[0].variant : undefined}>{record?.name || lines?.name || 'Choose printer'}</span>}
+        : pending ? <PickerSkeleton/> : <span className="pk-name" title={lines ? record!.nozzles[0].variant : undefined}>{lines?.name || 'Choose printer'}</span>}
       {!removed && !pending && lines?.sub && <span className="pk-sub">{lines.sub}</span>}
     </Picker>
   );

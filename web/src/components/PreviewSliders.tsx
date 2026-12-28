@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import type { LayerRec } from '../preview/format';
 import { Glyph } from './Glyph';
+import { Sep } from '../separator';
 
 export interface SliderTick {
   layer: number;
@@ -73,7 +74,7 @@ export function LayerSlider({ layers, lo, hi, onChange, ticks = [], onPlus, oneL
   const label = (i: number) => (
     <>
       <b>{i + 1}</b>
-      <span>{layers[i]?.z.toFixed(2)} mm</span>
+      <span><Sep/>{layers[i]?.z.toFixed(2)} mm</span>
     </>
   );
   return (

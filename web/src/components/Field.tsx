@@ -10,7 +10,7 @@ import { effectiveConfig, getState, resetOption, setOption, toast, useStore } fr
 import { fieldIssue, fieldNumber, fieldRange } from './field-validation';
 import { Glyph } from './Glyph';
 import { MODE_HELP, MODE_LABELS } from '../nonplanar-mode';
-import { LabelTip } from './InfoTip';
+import { LabelTip, SourceGlyph } from './InfoTip';
 import { displayLabel } from './fields/labels';
 import { display } from '../profiles/format';
 import { ScopeMark } from '../profiles/Scope';
@@ -137,7 +137,8 @@ export const Field = memo(function Field(props: {
   const fullLabel = props.label ?? (def.label || def.full_label || key);
   const label = props.label === undefined ? displayLabel(key, fullLabel) : fullLabel;
   const modified = !!props.dirty;
-  const sourced = props.source === 'auto' || props.source === 'printer';
+  const sourced = props.source === 'auto' || props.source === 'printer', glyph = <SourceGlyph text={props.sourceText}/>;
+  const glyphInUnit = sourced && !props.widget && NUMERIC.has(def.type) && !def.multiline && !(props.mixed && !unmixed);
   const checked = !props.overrideDisabled && (props.overrideChecked ?? (value != null && value !== 'nil' && value !== ''));
   const inherited = props.inheritedValue;
   const real = (v: ConfigValue | undefined) => v != null && v !== 'nil' && v !== '' ? v : undefined;
@@ -157,8 +158,8 @@ export const Field = memo(function Field(props: {
       <span className={`opt-label ${modified ? 'modified' : ''} ${props.hideLabel ? 'field-label-hidden' : ''}`} id={labelId}>
         {def.nullable && <Check className="nullable-toggle" aria-label={`Override ${label}`} checked={checked} disabled={props.overrideDisabled}
         onCheckedChange={(next) => { if (!next) commit('nil'); else if (!rejectField(asText(fallback), asText(value ?? ''), def, label)) commit(fallback); }} />}
-        {props.hideLabel ? <span className="opt-label-text">{label}</span> : <LabelTip label={sourced ? <>{label} <span className="opt-auto">auto</span></> : label} full={fullLabel}>
-          <strong>{fullLabel}</strong>{sourced && <p>{props.sourceText ?? 'Calculated by this profile'}</p>}{hint && !help?.includes(hint) && <p>{hint}</p>}{help && <HelpText text={help} current={hint}/>}
+        {props.hideLabel ? <span className="opt-label-text">{label}</span> : <LabelTip label={label} full={fullLabel}>
+          <strong>{fullLabel}</strong>{hint && !help?.includes(hint) && <p>{hint}</p>}{help && <HelpText text={help} current={hint}/>}
           {defaultText(def) && <p className="info-meta">Default {defaultText(def)}</p>}
           {!def.enum_values?.length && fieldRange(def) && <p className="info-meta">{fieldRange(def)}</p>}
           <code>{key}</code></LabelTip>}
@@ -169,13 +170,14 @@ export const Field = memo(function Field(props: {
             ? <button type="button" className="field-mixed" aria-label={`${label}: mixed values ${props.mixed}; set one value`}
               onClick={() => { setUnmixed(true); requestAnimationFrame(() => fieldRef.current?.querySelector<HTMLElement>('input, button, [role=combobox]')?.focus()); }}>
               <span>Mixed</span><span className="field-mixed-values">{props.mixed}</span></button>
-            : <Widget def={def} label={label} value={def.nullable && !checked ? fallback : value} onCommit={commit} />)}
+            : <Widget def={def} label={label} value={def.nullable && !checked ? fallback : value} onCommit={commit} glyph={glyphInUnit ? glyph : undefined} />)}
         </LabelId.Provider>
         {def.sidetext && (props.widget || !NUMERIC.has(def.type)) && <span className="opt-side">{def.sidetext}</span>}
         {modified && !props.scope && <button type="button" className="reset-icon field-reset" title={was} aria-label={`${label}: ${was}`}
           onClick={() => reset(key)}><Glyph name="undo" size={14} /></button>}
       </fieldset>
       <span className="opt-undo">
+        {sourced && !glyphInUnit && glyph}
         {props.scope ? <ScopeMark type={props.type} slot={props.slot} optKey={key} target={props.scope.target} /> : props.extra}
       </span>
     </div>
@@ -195,7 +197,7 @@ function SlotChoice({ value, onCommit }: { value: string; onCommit: (v: ConfigVa
   );
 }
 
-function Widget({ def, label, value, onCommit }: { def: OptionDef; label: string; value: ConfigValue | undefined; onCommit: (v: ConfigValue) => void }) {
+function Widget({ def, label, value, onCommit, glyph }: { def: OptionDef; label: string; value: ConfigValue | undefined; onCommit: (v: ConfigValue) => void; glyph?: React.ReactNode }) {
   const named = useLabel();
   const base = def.type.replace(/s$/, '');
   if (FILAMENT_SLOT_KEYS.has(def.key)) return <SlotChoice value={asText(value) || '0'} onCommit={onCommit} />;
@@ -226,7 +228,7 @@ function Widget({ def, label, value, onCommit }: { def: OptionDef; label: string
   if (def.multiline || (base === 'string' && /gcode|notes|post_process/.test(def.key))) {
     return <TextBox value={asText(value)} multiline onCommit={onCommit} readOnly={def.readonly} placeholder={DESKTOP_ONLY.has(def.key) ? DESKTOP_ONLY_HINT : undefined} />;
   }
-  return <TextBox value={asText(value)} label={label} numeric={NUMERIC.has(def.type)} spin={base === 'int'} def={def} onCommit={onCommit} readOnly={def.readonly} placeholder={DESKTOP_ONLY.has(def.key) ? DESKTOP_ONLY_HINT : undefined} />;
+  return <TextBox value={asText(value)} label={label} numeric={NUMERIC.has(def.type)} spin={base === 'int'} def={def} onCommit={onCommit} readOnly={def.readonly} glyph={glyph} placeholder={DESKTOP_ONLY.has(def.key) ? DESKTOP_ONLY_HINT : undefined} />;
 }
 
 function OpenNumber({ def, label, value, onCommit }: { def: OptionDef; label: string; value: string; onCommit: (v: ConfigValue) => void }) {
@@ -250,20 +252,20 @@ const flushCommit = () => { const run = pendingCommit; pendingCommit = null; run
 if (typeof window !== 'undefined') for (const type of ['pointerdown', 'keydown', 'pagehide'] as const) window.addEventListener(type, flushCommit, true);
 const afterPaint = (run: () => void) => { flushCommit(); pendingCommit = run; requestAnimationFrame(() => setTimeout(flushCommit, 0)); };
 
-export function NumberBox({ labelledBy, label, value, min, max, unit, off, readOnly, onCommit }: { labelledBy: string; label: string; value: number; min: number; max: number; unit: string; off?: string; readOnly?: boolean; onCommit(value: number): void }) {
+export function NumberBox({ labelledBy, label, value, min, max, unit, readOnly, onCommit }: { labelledBy: string; label: string; value: number; min: number; max: number; unit: string; readOnly?: boolean; onCommit(value: number): void }) {
   const def = { key: '', type: 'int', label, min, max, sidetext: unit, mode: 'simple' } as unknown as OptionDef;
-  return <LabelId.Provider value={labelledBy}><span className="opt-field number-box"><TextBox numeric spin value={String(Math.round(value))} label={label} def={def} off={off} readOnly={readOnly} onCommit={(v) => onCommit(Number(v))} /></span></LabelId.Provider>;
+  return <LabelId.Provider value={labelledBy}><span className="opt-field number-box"><TextBox numeric spin value={String(Math.round(value))} label={label} def={def} readOnly={readOnly} onCommit={(v) => onCommit(Number(v))} /></span></LabelId.Provider>;
 }
 
 const DESKTOP_ONLY_HINT = 'Runs in the desktop app';
 
-function TextBox(props: { value: string; label?: string; multiline?: boolean; numeric?: boolean; spin?: boolean; def?: OptionDef; readOnly?: boolean; list?: string; off?: string; placeholder?: string; onCommit: (v: ConfigValue) => void }) {
+function TextBox(props: { value: string; label?: string; multiline?: boolean; numeric?: boolean; spin?: boolean; def?: OptionDef; readOnly?: boolean; list?: string; glyph?: React.ReactNode; placeholder?: string; onCommit: (v: ConfigValue) => void }) {
   const named = useLabel();
   const errorId = useId();
   const label = props.label ?? props.def?.label ?? 'Value';
   const percentOnly = !!props.numeric && /^percents?$/.test(props.def?.type ?? '') && props.def?.sidetext?.trim() === '%';
   const shown = (v: string) => percentOnly ? v.replace(/\s*%\s*$/, '') : v;
-  const [text, setText] = useState(shown(props.value)), [typing, setTyping] = useState(false);
+  const [text, setText] = useState(shown(props.value));
   const issue = props.numeric && props.def && text.trim() !== '' ? fieldIssue(text, bounded(props.def)) : undefined;
   const latest = useRef(text), byKey = useRef(false);
   latest.current = text;
@@ -311,8 +313,8 @@ function TextBox(props: { value: string; label?: string; multiline?: boolean; nu
         onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') { byKey.current = true; (e.target as HTMLInputElement).blur(); } }} />
     </span>
   );
-  const side = props.def?.sidetext?.trim().replace(/^money(?=\/)/, ''), either = side?.match(/^(.+?) or %$/)?.[1], pct = text.trim().endsWith('%'), split = pct && !typing && (side === '%' || !!either), offShown = !!props.off && !typing && Number(text) === 0;
-  const unit = offShown ? undefined : split ? '%' : !side ? undefined : pct ? (side === '%' || either ? undefined : side) : either ?? side;
+  const side = props.def?.sidetext?.trim().replace(/^money(?=\/)/, ''), either = side?.match(/^(.+?) or %$/)?.[1], pct = text.trim().endsWith('%');
+  const unit = !side ? undefined : pct ? (side === '%' || either ? undefined : side) : either ?? side;
   return (
     <span className="control-number">
       <input
@@ -323,17 +325,16 @@ function TextBox(props: { value: string; label?: string; multiline?: boolean; nu
         aria-invalid={!!issue || undefined}
         aria-describedby={issue ? errorId : undefined}
         className={`text num ${unit ? 'has-unit' : ''}`}
-        value={offShown ? props.off : split ? text.trim().slice(0, -1) : text}
+        value={text}
         readOnly={props.readOnly}
         onChange={(e) => { latest.current = e.target.value; setText(e.target.value); }}
-        onFocus={() => setTyping(true)}
-        onBlur={() => { setTyping(false); commit(); }}
+        onBlur={commit}
         onKeyDown={(e) => {
           if (e.key === 'Enter') { byKey.current = true; (e.target as HTMLInputElement).blur(); }
           else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); stepNumber(e.key === 'ArrowUp' ? 1 : -1, e.shiftKey, true); }
         }}
       />
-      {unit && <span className="control-unit"><span aria-hidden>{unit}</span></span>}
+      {(unit || props.glyph) && <span className="control-unit"><span aria-hidden>{unit}</span>{props.glyph}</span>}
       <span className="number-steps"><button type="button" tabIndex={-1} aria-label="Increase value" disabled={props.readOnly} onMouseDown={e => e.preventDefault()} onClick={(e) => stepNumber(1, e.shiftKey)}>+</button><button type="button" tabIndex={-1} aria-label="Decrease value" disabled={props.readOnly} onMouseDown={e => e.preventDefault()} onClick={(e) => stepNumber(-1, e.shiftKey)}>−</button></span>
       {issue && <span className="control-error" id={errorId} role="status">{issue.inline}</span>}
     </span>

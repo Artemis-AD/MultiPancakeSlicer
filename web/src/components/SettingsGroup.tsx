@@ -15,13 +15,12 @@ export function setGroupOpen(id: string, open: boolean) {
 export const isGroupOpen = (id: string, byDefault = false) => expanded.has(id) || (byDefault && !folded.has(id));
 export const useSettingsGroups = () => useSyncExternalStore(subscribe, () => version);
 
-const SHOWN: Record<string, string> = { 'Layer height': 'Layers', 'Curved tops': 'Top surface' };
 export type Mark = 'unsaved' | undefined;
 export const markOf = (keys: string[], unsaved: (key: string) => boolean): Mark => keys.some(unsaved) ? 'unsaved' : undefined;
 export const GroupHead = memo(function GroupHead({ id, title, modified, open, aside, tag, onReset }: { id: string; title: string; modified: Mark; open: boolean; aside?: ReactNode; tag?: string;  onReset?: () => void }) {
   const content = <>
     <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-    <span>{SHOWN[title] ?? title}</span>
+    <span>{title}</span>
     {tag && <span className="optgroup-tag">{tag}</span>}
     {modified && <span className="field-label-hidden">(changed)</span>}
   </>;

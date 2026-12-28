@@ -7,7 +7,7 @@
 :where(.orca-parity) .as-search::-webkit-search-cancel-button { appearance: none; }
 :where(.orca-parity) .as-category { min-height: var(--h-control); padding: 0 6px; border: 0; border-radius: var(--control-radius); background: none; color: var(--ink-2); font: var(--t-body); text-align: left; white-space: nowrap; cursor: pointer; }
 :where(.orca-parity) .as-category:hover { background: var(--hover); color: var(--ink); }
-:where(.orca-parity) .as-category[aria-current] { background: var(--selection-fill); color: var(--ink); font-weight: 600; }
+:where(.orca-parity) .as-category[aria-current] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 
 :where(.orca-parity) .as-pane { min-width: 0; min-height: 0; overflow: auto; scrollbar-width: none; padding: var(--s-6) var(--s-7) 64px; container: settings / inline-size; }
 :where(.orca-parity) .as-pane::-webkit-scrollbar, :where(.orca-parity) .as-nav::-webkit-scrollbar { display: none; }
@@ -63,7 +63,7 @@
 :where(.orca-parity) .as-row:has(.as-path) > .as-control { grid-column: 2 / -1; }
 :where(.orca-parity) .as-row:has(.as-path) > .as-side { grid-column: 2 / -1; }
 :where(.orca-parity) .as-row:has(.as-path) > .as-side:not(:has(button, .as-note:not(:empty))) { display: none; }
-:where(.orca-parity) .topbar .settings-button[aria-pressed=true] { background: var(--selected); }
+:where(.orca-parity) .topbar .settings-button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
 
 @container settings (max-width: 720px) {
   :where(.orca-parity) .as-section { --as-label: 200px; }

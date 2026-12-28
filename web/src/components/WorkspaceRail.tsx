@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode, type PointerEvent } from 'react';
-import { Glyph } from './Glyph';
 import { setSettingsSheet, setSettingsSnap, useOverlayRail, usePhoneSheet, useSettingsSnap, type SettingsSnap } from '../workspace-sheet';
+import { Glyph } from './Glyph';
 
 const snaps: SettingsSnap[] = ['peek', 'full'];
 
@@ -62,7 +62,7 @@ export default function WorkspaceRail({ children }: { children: ReactNode }) {
   };
 
   return <>
-    {overlay && !phone && !open && <button ref={launch} type="button" className="btn canvas-chip workspace-settings-launch" aria-controls="workspace-settings" aria-expanded={false} onClick={() => setSettingsSheet(true)}><Glyph name="settings"/>Settings</button>}
+    {overlay && !phone && !open && <button ref={launch} type="button" className="icon-btn canvas-chip workspace-settings-launch" aria-label="Settings" aria-controls="workspace-settings" aria-expanded={false} onClick={() => setSettingsSheet(true)}><Glyph name="rail" /></button>}
     {modal && <div className="workspace-scrim" aria-hidden onClick={close} />}
     <div ref={panel} id="workspace-settings" className="workspace-rail" data-overlay={overlay} data-phone={phone} data-open={open} data-snap={snap}
       role={modal ? 'dialog' : undefined} aria-modal={modal || undefined} aria-label={overlay ? 'Settings' : undefined}
@@ -88,7 +88,7 @@ export default function WorkspaceRail({ children }: { children: ReactNode }) {
             const direction = ['ArrowUp', 'ArrowRight'].includes(event.key) ? 1 : ['ArrowDown', 'ArrowLeft'].includes(event.key) ? -1 : 0;
             if (phone && direction) { event.preventDefault(); setSettingsSnap(snaps[Math.max(0, Math.min(snaps.length - 1, snaps.indexOf(snap) + direction))]); }
           }}><span className="workspace-sheet-grip" /><strong>Settings</strong><span className="workspace-sheet-caret" /></button>
-        {open && <button type="button" className="icon-btn workspace-sheet-done" aria-label="Close settings" onClick={close}><Glyph name="close" size={14}/></button>}
+        {open && <button type="button" className="btn workspace-sheet-done" onClick={close}>Done</button>}
       </header>}
       <div id="workspace-settings-body" className="workspace-settings-body" inert={overlay && !open} aria-hidden={overlay && !open || undefined}>{children}</div>
     </div>

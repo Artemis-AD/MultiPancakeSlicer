@@ -10,7 +10,7 @@ const plain = (color: string) => {
   return m;
 };
 
-const BACKDROP = 0x2a2a2a, WIDTH = 320, HEIGHT = 240, SCALE = 2;
+const WIDTH = 320, HEIGHT = 240, SCALE = 2;
 const SRGB = Uint8Array.from({ length: 256 }, (_, i) => { const c = i / 255; return Math.round(255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055)); });
 
 let last: { shown: unknown[]; image: string } | null = null;
@@ -48,15 +48,13 @@ export async function projectThumbnail(): Promise<string | null> {
   }
   // Render offscreen: drawing into the visible canvas (even for one task) shows up as a flicker in Firefox.
   const w = WIDTH * SCALE, h = HEIGHT * SCALE, target = new THREE.WebGLRenderTarget(w, h, { samples: 4 });
-  const pixels = new Uint8Array(w * h * 4), previous = p.renderer.getRenderTarget(), clear = p.renderer.getClearColor(new THREE.Color());
+  const pixels = new Uint8Array(w * h * 4), previous = p.renderer.getRenderTarget();
   let read: Promise<unknown>;
   try {
-    p.renderer.setClearColor(BACKDROP);
     p.renderer.setRenderTarget(target);
     p.renderer.render(p.scene, cam);
     read = p.renderer.readRenderTargetPixelsAsync(target, 0, 0, w, h, pixels);
   } finally {
-    p.renderer.setClearColor(clear);
     p.renderer.setRenderTarget(previous);
     for (const child of hidden) child.visible = true;
     for (const [mesh, material] of swapped) mesh.material = material;

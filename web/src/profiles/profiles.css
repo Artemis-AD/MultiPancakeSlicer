@@ -100,7 +100,7 @@
 :where(.orca-parity) .dyn-table .n { text-align: right; }
 :where(.orca-parity) .dyn-nozzle th { background: var(--chrome-raised); }
 :where(.orca-parity) .dyn-nozzle button { padding: 0; border: 0; background: none; color: var(--ink); font: var(--t-label); cursor: pointer; }
-:where(.orca-parity) .dyn-table tr.is-current td { background: var(--selected); color: var(--selected-foreground); }
+:where(.orca-parity) .dyn-table tr.is-current td { background: var(--accent); color: var(--on-accent); }
 :where(.orca-parity) .dyn-table td[data-clamped] { color: var(--changed); }
 :where(.orca-parity) .dyn-group { font: var(--t-small); font-weight: 600; color: var(--ink-3); }
 :where(.orca-parity) .dyn-printer .dyn-expr { color: var(--ink); }

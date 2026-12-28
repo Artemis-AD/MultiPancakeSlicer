@@ -32,11 +32,12 @@ const trashRestores = new Map<string,number|undefined>();
 const commandVerb = {rename:'Rename',duplicate:'Duplicate',archive:'Delete',restore:'Restore'};
 
 type ProjectMeta = ListedProject;
-type Place = {kind:'home'|'favorites'|'unsorted'|'trash'} | {kind:'folder';id:string};
+type Place = {kind:'home'|'recent'|'favorites'|'unsorted'|'trash'} | {kind:'folder';id:string};
 type Sort = 'edited'|'name'|'objects';
 type View = 'grid'|'list';
-const PLACES = [{kind:'home',label:'All projects'},{kind:'favorites',label:'Favorites'},{kind:'unsorted',label:'Unsorted'}] as const;
+const PLACES = [{kind:'home',label:'Home'},{kind:'recent',label:'Recent'},{kind:'favorites',label:'Favorites'},{kind:'unsorted',label:'Unsorted'}] as const;
 const SORTS = [{value:'edited',label:'Last edited'},{value:'name',label:'Name'},{value:'objects',label:'Objects'}] as const;
+const RECENT_MS = 7 * 86400_000, HOME_RECENT = 18;
 const DRAG = 'application/x-orca-projects', FOLDER_DRAG = 'application/x-orca-folder';
 let lastPlace: Place = {kind:'home'};
 const collapsed = new Set<string>();
@@ -133,6 +134,7 @@ function ProjectsSkeleton({ view, home }: { view: string; home: boolean }) {
   return <div className="pj-scroll" role="status" aria-busy="true" aria-label="Loading projects">
     {folders.length > 0 && <div className="pj-tiles" aria-hidden="true">{folders.map((name, i) => <div key={i} className="pj-tile"><button type="button" className="pj-tile-open" disabled tabIndex={-1}><span className="pj-tile-text">
       <HeldText className="pj-name" text={name}/><HeldText className="pj-sub" text="0 projects"/></span></button><button type="button" className="icon-btn pj-icon" disabled tabIndex={-1}/></div>)}</div>}
+    {home && rows.length > 0 && <div className="pj-section"><h2>Recent</h2><button type="button" className="link" disabled tabIndex={-1}>Show all</button></div>}
     {view === 'list'
       ? <div className="pj-list">{rows.map((i) => <div key={i} className="pj-item pj-skel"><span className="pj-cell"><span className="pj-mini"><Skeleton block width="100%" height="100%"/></span></span>
           <span className="pj-cell pj-title"><Skeleton width="50%" height={12}/></span><span className="pj-cell"><Skeleton width={48} height={10}/></span><span className="pj-cell"><Skeleton width={72} height={10}/></span><span/></div>)}</div>
@@ -163,11 +165,11 @@ function Projects() {
   const phone=usePhoneSheet(),[slot,setSlot]=useState<HTMLElement|null>(null);
   useEffect(()=>setSlot(document.getElementById('topbar-slot')),[phone]);
   const barActions=<>
-    <div className="seg slant-seg pj-view" role="group" aria-label="View">
+    <div className="seg pj-view" role="group" aria-label="View">
       <button type="button" aria-pressed={view==='grid'} aria-label="Grid" onClick={()=>savePreferences({'projects.view':'grid'})}><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden><path d="M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z" fill="currentColor"/></svg></button>
       <button type="button" aria-pressed={view==='list'} aria-label="List" onClick={()=>savePreferences({'projects.view':'list'})}><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden><path d="M2 3h12v2H2zM2 7h12v2H2zM2 11h12v2H2z" fill="currentColor"/></svg></button>
     </div>
-    <button type="button" className="btn" onClick={fileVerbs.import}>Open project</button>
+    <button type="button" className="btn" onClick={fileVerbs.import}>Import</button>
     <button type="button" className="btn-primary" onClick={fileVerbs.new}>New project</button>
   </>;
   const go=(next:Place)=>{lastPlace=next;setPlaceState(next);setRenaming(null);setMenu(null);setProjectsQuery('');closeRail();};
@@ -181,18 +183,18 @@ function Projects() {
   const known=useMemo(()=>new Set(folders.map(f=>f.id)),[folders]);
   const folderOf=(p:ProjectMeta)=>p.folderId && known.has(p.folderId)?p.folderId:null;
   const counts=useMemo(()=>{
-    const all=list??[],inFolder=new Map<string,number>();
+    const now=Date.now(),all=list??[],inFolder=new Map<string,number>();
     for(const p of all){const f=folderOf(p);if(f)inFolder.set(f,(inFolder.get(f)??0)+1);}
-    return {home:all.length,favorites:all.filter(p=>favorites.has(p.id)).length,unsorted:all.filter(p=>!folderOf(p)).length,trash:trash?.length,inFolder} as const;
+    return {recent:all.filter(p=>now-p.savedAt<RECENT_MS).length,favorites:all.filter(p=>favorites.has(p.id)).length,unsorted:all.filter(p=>!folderOf(p)).length,trash:trash?.length,inFolder} as const;
   },[list,trash,favoriteKey,known]);
   const searching=!!q && !inTrash;
   const shown=useMemo(()=>{
-    const match=(p:ProjectMeta)=>!q || p.name.toLocaleLowerCase().includes(q);
+    const now=Date.now(),match=(p:ProjectMeta)=>!q || p.name.toLocaleLowerCase().includes(q);
     if(inTrash)return (trash??[]).filter(match).sort(sorters[sort]);
     const all=list??[];
     if(searching)return all.filter(match).sort(sorters[sort]);
-    if(place.kind==='home')return [...all].sort(sorters[sort]);
-    return all.filter(p=>place.kind==='favorites'?favorites.has(p.id):place.kind==='unsorted'?!folderOf(p):place.kind==='folder' && folderOf(p)===place.id).sort(sorters[sort]);
+    if(place.kind==='home')return [...all].sort(sorters.edited).slice(0,HOME_RECENT);
+    return all.filter(p=>place.kind==='recent'?now-p.savedAt<RECENT_MS:place.kind==='favorites'?favorites.has(p.id):place.kind==='unsorted'?!folderOf(p):place.kind==='folder' && folderOf(p)===place.id).sort(sorters[sort]);
   },[list,trash,place,inTrash,searching,q,sort,favoriteKey,known]);
   const subfolders=searching?folders.filter(f=>f.name.toLocaleLowerCase().includes(q)):place.kind==='home'?childFolders(folders,null):placeFolder?childFolders(folders,placeFolder.id):[];
   const folderName=(p:ProjectMeta)=>{const f=folderOf(p);return f?folders.find(x=>x.id===f)!.name:'Unsorted';};
@@ -380,16 +382,16 @@ function Projects() {
     {label:'Move to Trash',shortcut:'Del',disabled:busy || blocked(p.id),action:()=>void remove(selected.length>1 && selected.includes(p.id)?selected:[p.id])},
   ];
   const crumbs=placeFolder?folderPath(folders,placeFolder.id):[];
-  const title=searching?'Search':placeFolder?placeFolder.name:inTrash?'Trash':PLACES.find(x=>x.kind===place.kind)?.label ?? 'All projects';
+  const title=searching?'Search':placeFolder?placeFolder.name:inTrash?'Trash':PLACES.find(x=>x.kind===place.kind)?.label ?? 'Home';
   const loading=inTrash?!trash && !trashError:!list || place.kind==='home' && folderState.state==='loading';
   const failed=inTrash?trashError:status.state==='failed'?status.error:folderState.state==='failed'?folderState.error:null;
-  const empty=inTrash?'Trash is empty':place.kind==='favorites'?'No favorites':place.kind==='unsorted'?'Nothing unsorted':placeFolder?'Drag projects here':'No projects yet';
+  const empty=inTrash?'Trash is empty':place.kind==='favorites'?'No favorites':place.kind==='recent'?'Nothing edited this week':place.kind==='unsorted'?'Nothing unsorted':placeFolder?'Drag projects here':'No projects yet';
   const item=(p:ProjectMeta)=><Item key={p.id} p={p} view={view} trash={inTrash} current={!inTrash && p.id===current} selected={selectedSet.has(p.id)} selecting={selected.length>0} focused={p.id===focusKey} favorite={favorites.has(p.id)} canFavorite={prefsLoaded} renaming={renaming===p.id} blocked={blocked(p.id) || retrying===p.id}
     folder={searching?folderName(p):undefined} setRenaming={on=>{if(!on || !blocked(p.id))setRenaming(on?p.id:null);}} select={event=>dispatch(event)} onMenu={at=>setMenu({id:p.id,...at})} onFavorite={()=>toggleFavorite(p.id)} onRestore={()=>void restoreFromTrash(p)} onDrag={onDrag(p.id)} onDragEnd={endDrag}/>;
   const head=view==='list' && <div className="pj-head" role="row"><span role="columnheader" className="pj-lead"/><span role="columnheader">Name</span><span role="columnheader" className="pj-col-objects">Objects</span><span role="columnheader" className="pj-col-edited">Edited</span><span role="columnheader" className="pj-row-actions"/></div>;
   const railItem=(key:string,label:string,on:boolean,n:number|undefined,open:()=>void,target?:Target)=>
     <button key={key} type="button" className={`pj-filter${on?' on':''}`} aria-current={on?'page':undefined} onClick={open} {...(target?dropTarget(target):{})}>
-      <span>{label}</span>{!!n && <span className="pj-n">{n}</span>}
+      <span>{label}</span>{n!==undefined && <span className="pj-n">{n}</span>}
     </button>;
   const tileEditing=!inTrash && (place.kind==='home' || !!placeFolder || searching) && subfolders.some(f=>f.id===editing);
   const tree=folderTree(folders).filter(({folder})=>!folderPath(folders,folder.parentId ?? null).some(a=>collapsed.has(a.id)));
@@ -406,7 +408,7 @@ function Projects() {
   return <div className={`projects${dragging?` dragging-${dragging}`:''}`} onDragOver={e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault();}} onDrop={onDrop}><div className="pj-layout">
     {railOpen && <div className="pj-scrim" aria-hidden onClick={closeRail}/>}
     <nav className="pj-side" id="pj-rail" aria-label="Projects" data-open={railOpen} onKeyDown={e=>{if(railOpen && e.key==='Escape'){e.stopPropagation();closeRail();}}}>
-      {PLACES.filter(x=>x.kind!=='unsorted' || folders.length>0).map(x=>railItem(x.kind,x.label,place.kind===x.kind && !searching,counts[x.kind],()=>go({kind:x.kind}),x.kind==='unsorted'?{folder:null}:x.kind==='home'?{folder:null}:undefined))}
+      {PLACES.filter(x=>x.kind!=='recent').map(x=>railItem(x.kind,x.label,place.kind===x.kind && !searching,x.kind==='home'?undefined:counts[x.kind],()=>go({kind:x.kind}),x.kind==='unsorted'?{folder:null}:x.kind==='home'?{folder:null}:undefined))}
       <div className="pj-tree" role="tree" aria-label="Folders">
         {tree.map(({folder:f,depth})=>{const has=childFolders(folders,f.id).length>0,open=!collapsed.has(f.id),on=place.kind==='folder' && place.id===f.id && !searching;
           return <div key={f.id} className="pj-node" role="treeitem" aria-level={depth+1} aria-expanded={has?open:undefined} aria-selected={on} style={{paddingLeft:`${depth*12}px`}}
@@ -423,11 +425,11 @@ function Projects() {
       <header className="pj-bar">
         <button type="button" className="btn pj-place" aria-expanded={railOpen} aria-controls="pj-rail" onClick={()=>setRailOpen(true)}><span>{title}</span><Caret/></button>
         {crumbs.length && !searching ? <nav className="pj-crumbs" aria-label="Folder path">
-          <button type="button" className="btn-ghost" onClick={()=>go({kind:'home'})}>All projects</button>
+          <button type="button" className="btn-ghost" onClick={()=>go({kind:'home'})}>Home</button>
           {crumbs.map((f,i)=>i<crumbs.length-1
             ? <span key={f.id}><span aria-hidden>›</span><button type="button" className="btn-ghost" onClick={()=>go({kind:'folder',id:f.id})}>{f.name}</button></span>
             : <span key={f.id}><span aria-hidden>›</span><h1>{f.name}</h1></span>)}
-        </nav> : <h1 className="pj-title">{title}</h1>}
+        </nav> : <h1>{title}</h1>}
         <input className="text pj-search" type="search" placeholder="Search" aria-label="Search all projects" value={query} onChange={e=>setProjectsQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Escape' && query){e.stopPropagation();setProjectsQuery('');}}}/>
         <div className="pj-tools">
           <Dropdown className="pj-sort" aria-label="Sort by" options={SORTS} value={sort} onValueChange={v=>savePreferences({'projects.sort':v})}/>
@@ -456,6 +458,7 @@ function Projects() {
       {loading ? <ProjectsSkeleton view={view} home={place.kind==='home'}/>
         : <div className="pj-scroll scroll-fade">
           {tiles}
+          {place.kind==='home' && !searching && shown.length>0 && <div className="pj-section"><h2>Recent</h2><button type="button" className="link" onClick={()=>go({kind:'recent'})}>Show all</button></div>}
           {grid_ || (!(tiles && !searching && place.kind==='home') && <div className="pj-empty">{failed ? null : q ? <><strong>No matches</strong><button type="button" className="btn" onClick={()=>setProjectsQuery('')}>Clear search</button></>
             : <><strong>{empty}</strong>{place.kind==='home' && <div className="pj-empty-actions"><button type="button" className="btn-primary" onClick={fileVerbs.new}>New project</button><button type="button" className="btn" onClick={fileVerbs.import}>Import model</button></div>}</>}</div>)}
         </div>}

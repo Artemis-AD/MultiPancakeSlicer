@@ -12,9 +12,9 @@ export const inkOn = (hex: string) => {
   return m && 0.2126 * parseInt(m[1], 16) + 0.7152 * parseInt(m[2], 16) + 0.0722 * parseInt(m[3], 16) > 150 ? 'dark' : 'light';
 };
 
-export function SlotChip({ n, colour, bare = false }: { n: number; colour: string; bare?: boolean }) {
+export function SlotChip({ n, colour }: { n: number; colour: string }) {
   if (colour === EMPTY_SLOT_COLOUR) return <span className="slot-chip is-empty" aria-hidden>{n}</span>;
-  return <span className="slot-chip" aria-hidden data-ink={inkOn(colour)} style={{ backgroundColor: colour }}>{bare ? '' : n}</span>;
+  return <span className="slot-chip" aria-hidden data-ink={inkOn(colour)} style={{ backgroundColor: colour }}>{n}</span>;
 }
 
 export const slotsOf = (s: State) => slotFilaments(s).map((id, i) => ({ n: i + 1, colour: filamentColor(s, i + 1), name: profileInfo(s, 'filament', id).name || 'Unknown filament' }));
@@ -24,14 +24,13 @@ export function useSlots() {
   return slotsOf(getState());
 }
 
-export function SlotPicker({ value, onChange, label, disabled = false, inherit, painted = [], bare = false }: {
+export function SlotPicker({ value, onChange, label, disabled = false, inherit, painted = [] }: {
   value: number;
   onChange(slot: number): void;
   label: string;
   disabled?: boolean;
   inherit?: number;
   painted?: number[];
-  bare?: boolean;
 }) {
   const slots = useSlots();
   const shown = value || inherit || 1, colour = slots[shown - 1]?.colour ?? '#808080';
@@ -39,7 +38,7 @@ export function SlotPicker({ value, onChange, label, disabled = false, inherit, 
   const parts = [shown, ...paints];
   const chip = paints.length ? <span className="slot-split" aria-hidden>{parts.map((n) => { const c = slots[n - 1]?.colour ?? '#808080';
     return <span key={n} data-ink={inkOn(c)} style={{ backgroundColor: c }}>{n}</span>; })}</span>
-    : <SlotChip n={shown} colour={colour} bare={bare} />;
+    : <SlotChip n={shown} colour={colour} />;
   const named = `${label}: slot ${shown}${paints.length ? `, painted ${paints.join(', ')}` : ''}`;
   if (slots.length < 2 && !inherit) return <span className="slot-pick" role="img" aria-label={named}>{chip}</span>;
   return (

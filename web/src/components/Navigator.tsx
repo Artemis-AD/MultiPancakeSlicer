@@ -1,17 +1,24 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
-import { cameraCommand } from '../camera';
+import { cameraCommand, type CameraView } from '../camera';
 import { activeCamera } from '../plater/CameraViews';
 import { useViewOptions } from '../plater/viewOptions';
-import { Caret } from './Caret';
 import { MenuButton } from './Menu';
-import { CAMERA_FACES, useViewItems } from './view-menu';
+import { Glyph } from './Glyph';
 
+const FACES: { view: CameraView; label: string; n: [number, number, number]; u: [number, number, number]; v: [number, number, number] }[] = [
+  { view: 'top', label: 'Top', n: [0, 0, 1], u: [1, 0, 0], v: [0, -1, 0] },
+  { view: 'bottom', label: 'Bottom', n: [0, 0, -1], u: [1, 0, 0], v: [0, 1, 0] },
+  { view: 'front', label: 'Front', n: [0, -1, 0], u: [1, 0, 0], v: [0, 0, -1] },
+  { view: 'rear', label: 'Back', n: [0, 1, 0], u: [-1, 0, 0], v: [0, 0, -1] },
+  { view: 'left', label: 'Left', n: [-1, 0, 0], u: [0, -1, 0], v: [0, 0, -1] },
+  { view: 'right', label: 'Right', n: [1, 0, 0], u: [0, 1, 0], v: [0, 0, -1] },
+];
 const SIZE = 56;
 
 export function Navigator() {
-  const { navigator } = useViewOptions(), items = useViewItems();
-  const faces = useRef<(HTMLButtonElement | null)[]>([]), names = useRef<(HTMLSpanElement | null)[]>([]);
+  const { navigator } = useViewOptions();
+  const faces = useRef<(HTMLButtonElement | null)[]>([]);
   const cube=useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!navigator) return;
@@ -20,24 +27,19 @@ export function Navigator() {
     const tick = () => {
       frame = requestAnimationFrame(tick);
       const cam = activeCamera();
-      if (!cam) {if(cube.current)cube.current.style.visibility='hidden';names.current.forEach((el)=>{if(el)el.style.visibility='hidden';});last='';return;}
+      if (!cam) {if(cube.current)cube.current.style.visibility='hidden';last='';return;}
       const key = cam.quaternion.toArray().map((x) => x.toFixed(4)).join();
       if (key === last) return;
       last = key;
       m.makeRotationFromQuaternion(cam.quaternion).invert().premultiply(new THREE.Matrix4().makeScale(1, -1, 1));
-      CAMERA_FACES.forEach((f, k) => {
+      FACES.forEach((f, k) => {
         const el = faces.current[k];
         if (!el) return;
         a.fromArray(f.u).applyMatrix4(m);
         b.fromArray(f.v).applyMatrix4(m);
         c.fromArray(f.n).applyMatrix4(m);
         t.copy(c).multiplyScalar(SIZE / 2);
-        el.toggleAttribute('data-active', c.z > 0.999);
         el.style.transform = `matrix3d(${a.x},${a.y},${a.z},0,${b.x},${b.y},${b.z},0,${c.x},${c.y},${c.z},0,${t.x},${t.y},${t.z},1)`;
-        const name = names.current[k];
-        if (!name) return;
-        name.style.visibility = c.z > 0.3 ? 'visible' : 'hidden';
-        name.style.transform = `translate(-50%, -50%) translate(${Math.round(t.x)}px, ${Math.round(t.y)}px)`;
       });
       if(cube.current)cube.current.style.visibility='visible';
     };
@@ -47,10 +49,10 @@ export function Navigator() {
   if (!navigator) return null;
   return (
     <><div ref={cube} className="nav3d" style={{visibility:'hidden'}} aria-hidden="true">
-      {CAMERA_FACES.map((f, k) => (
+      {FACES.map((f, k) => (
         <button key={f.view} type="button" tabIndex={-1} ref={(el) => { faces.current[k] = el; }} className="nav3d-face"
-          onClick={() => cameraCommand(f.view)}/>
+          onClick={() => cameraCommand(f.view)}>{f.label}</button>
       ))}
-    </div><div className="nav3d-names" aria-hidden="true">{CAMERA_FACES.map((f, k) => <span key={f.view} ref={(el) => { names.current[k] = el; }}>{f.label}</span>)}</div><MenuButton className="btn canvas-chip nav-view-control" label="View options" items={items}>View<Caret/></MenuButton></>
+    </div><MenuButton className="icon-btn canvas-chip nav-view-control" label="Camera view" items={[{label:'Default view',action:()=>cameraCommand('plate')},...FACES.map(face=>({label:`${face.label} view`,action:()=>cameraCommand(face.view)}))]}><Glyph name="view"/></MenuButton></>
   );
 }

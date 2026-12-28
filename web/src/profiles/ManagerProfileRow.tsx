@@ -1,5 +1,3 @@
-import { useStore } from '../state/store';
-import { connectionOf, presenceStatus } from '../printers/connections';
 import { memo, useState } from 'react';
 import { Check } from '../components/Check';
 import { DynamicBadge } from '../components/DynamicBadge';
@@ -46,10 +44,9 @@ export const ManagerProfileRow = memo(function ManagerProfileRow({ item, listId,
   dispatch(event: SelectionEvent): void;
 }) {
   const [failedCover,setFailedCover]=useState<string>();
-  const state=useStore(s=>{if(item.cover === undefined)return '';const c=s.printerConnections,own=connectionOf(c,item.key),shown=own && presenceStatus(c.live,own,c.status[item.key],true);return shown ? `${shown.tone}|${shown.label}` : '';});
   const [head,tail]=splitName(item.name);
   const label=<span role="gridcell" className="pf-row-label"><span className="pf-item-name" {...(item.lead !== undefined && item.fullName && item.fullName !== item.name ? {'data-truncated': 'true', 'data-full-text': item.fullName} : {})}>{head && <span className="pf-name-head">{head}</span>}<span className="pf-name-tail">{tail}</span></span>{item.dynamic && <DynamicBadge/>}
-      {item.meta && item.cover === undefined && <span className="pf-item-meta">{item.meta}</span>}{item.note && item.cover === undefined && <span className="pf-item-note">{item.note}</span>}</span>;
+      {item.meta && <span className="pf-item-meta">{item.meta}</span>}{item.note && <span className="pf-item-note">{item.note}</span>}</span>;
   return <div id={`${listId}:${item.key}`} data-profile-key={item.key} role="row" aria-label={item.label ?? item.fullName} aria-selected={selected} data-child={item.child || undefined}
     data-invalid={item.problem ? true : undefined} className={`pf-item pf-selectable${open ? ' is-on' : selected ? ' is-checked' : ''}`} tabIndex={focused ? 0 : -1}
     onMouseDown={event => { if (event.shiftKey) event.preventDefault(); }}
@@ -60,7 +57,6 @@ export const ManagerProfileRow = memo(function ManagerProfileRow({ item, listId,
     {item.cover !== undefined && <span role="gridcell" className="pf-row-cover">{item.cover && failedCover !== item.cover ? <img src={item.cover} alt="" width={52} height={52} loading="lazy" decoding="async" onError={()=>setFailedCover(item.cover ?? undefined)}/> : null}</span>}
     {item.lead !== undefined && <span role="gridcell" className="pf-row-lead">{item.lead}</span>}
     {item.problem ? <span className="pf-row-stack">{label}<ProblemLine role="gridcell" className="pf-row-sub" text={item.problem}/></span>
-      : state ? <span className="pf-row-stack">{label}<span role="gridcell" className="pf-row-sub status-text" data-tone={state.split('|')[0]}>{state.split('|')[1]}</span></span>
       : item.loaded ? <span className="pf-row-stack">{label}<span role="gridcell" className="pf-row-sub">{item.loaded}</span></span> : label}
     {item.method && <span role="gridcell" className="pf-row-method" aria-label={item.method} data-truncated="true" data-full-text={item.method}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden><path d={METHOD[item.method] ?? METHOD.Flat}/></svg></span>}
   </div>;

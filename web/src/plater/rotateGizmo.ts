@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 export type RotateAxis = 0 | 1 | 2;
 const AXES = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
-export const AXIS_COLORS = [0xe5484d, 0x46a758, 0x3e7ee8];
+const COLORS = [0xe5484d, 0x46a758, 0x3e7ee8];
 const HOVER = [0xff8a8d, 0x86d993, 0x8bb4ff];
 const LINE_PX = 2, HOVER_PX = 3.5, PICK_PX = 9, PICK_TOUCH_PX = 20;
 const OFFSET_MM = 5;
@@ -29,7 +29,7 @@ export class RotateGizmo {
   constructor(private readonly dom: HTMLElement, private readonly camera: () => THREE.Camera, private readonly changed: () => void,
     private readonly events: { start(axis: RotateAxis): void; change(axis: RotateAxis, angle: number): void; end(): void }) {
     for (let a = 0; a < 3; a++) {
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(1, 0.01, 6, 128), new THREE.MeshBasicMaterial({ color: AXIS_COLORS[a], depthTest: false, transparent: true }));
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(1, 0.01, 6, 128), new THREE.MeshBasicMaterial({ color: COLORS[a], depthTest: false, transparent: true }));
       ring.renderOrder = 20;
       if (a === 0) ring.rotation.y = Math.PI / 2;
       if (a === 1) ring.rotation.x = Math.PI / 2;
@@ -93,7 +93,7 @@ export class RotateGizmo {
   private setHover(axis: RotateAxis | null) {
     if (this.hover === axis) return;
     this.hover = axis;
-    this.rings.forEach((ring, a) => (ring.material as THREE.MeshBasicMaterial).color.setHex(axis === a ? HOVER[a] : AXIS_COLORS[a]));
+    this.rings.forEach((ring, a) => (ring.material as THREE.MeshBasicMaterial).color.setHex(axis === a ? HOVER[a] : COLORS[a]));
     this.dom.style.cursor = axis === null ? '' : 'grab';
     this.changed();
   }
@@ -222,7 +222,7 @@ export class RotateGizmo {
     }
     this.ticks.geometry.dispose();
     this.ticks.geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    (this.ticks.material as THREE.LineBasicMaterial).color.setHex(AXIS_COLORS[axis]);
+    (this.ticks.material as THREE.LineBasicMaterial).color.setHex(COLORS[axis]);
     this.ticks.visible = true;
   }
 

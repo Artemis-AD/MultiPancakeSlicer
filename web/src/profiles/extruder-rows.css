@@ -1,6 +1,6 @@
 :where(.orca-parity) .extruder-rows { display: flex; flex-direction: column; gap: var(--s-2); padding-inline: var(--s-5); }
 :where(.orca-parity) .pf-full-editor .extruder-rows, :where(.orca-parity) .settings-tab .extruder-rows { padding-inline: 0; }
-:where(.orca-parity) .extruder-row:not(.opt-line) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); min-height: var(--h-control); }
+:where(.orca-parity) .extruder-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); min-height: var(--h-control); }
 :where(.orca-parity) .extruder-name { flex: none; min-width: 48px; color: var(--ink-2); font: var(--t-body); }
 :where(.orca-parity) .extruder-row > .combo { flex: 1 1 180px; min-width: 0; }
 :where(.orca-parity) .sidebar .extruder-rows { gap: var(--s-2); margin-top: var(--s-2); padding: 0 var(--s-3) 0 var(--space-section); }

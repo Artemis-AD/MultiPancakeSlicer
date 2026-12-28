@@ -41,7 +41,7 @@ export default function ObjectInfo() {
     idle(next);
     return () => { stop = true; };
   }, [objects, statsVersion]);
-  const o = sel && !sel.all && sel.volume === undefined && (gizmo === 'none' || gizmo === 'move' || gizmo === 'rotate')
+  const o = sel && !sel.all && sel.volume === undefined && (gizmo === 'none' || gizmo === 'move' || gizmo === 'rotate' || gizmo === 'scale')
     ? objects.find((ob) => ob.id === sel.object) : undefined;
   if (!o || o.project?.placeholder || o.native) return null;
   const st = objectStats(o), inst = o.instances.find((i) => i.id === sel!.instance) ?? o.instances[0];

@@ -12,8 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/OrcaSlicer/OrcaSlicer/server/resolve"
 )
 
 var (
@@ -45,7 +43,6 @@ type liveFeed struct {
 	mu      sync.Mutex
 	head    uint64
 	ring    []liveEvent
-	latest  map[string]liveEvent
 	full    []byte
 	changed chan struct{}
 	viewers int
@@ -61,14 +58,14 @@ type liveFeed struct {
 func newLiveFeed(s *Server) *liveFeed {
 	epoch := make([]byte, 6)
 	rand.Read(epoch)
-	return &liveFeed{server: s, epoch: hex.EncodeToString(epoch), latest: map[string]liveEvent{}, changed: make(chan struct{}), sent: map[string]time.Time{}}
+	return &liveFeed{server: s, epoch: hex.EncodeToString(epoch), changed: make(chan struct{}), sent: map[string]time.Time{}}
 }
 
 func (f *liveFeed) publish(kind, key string, transition bool, value any) {
 	data, _ := json.Marshal(value)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.latest[kind] = f.push(kind, key, transition, data)
+	f.push(kind, key, transition, data)
 	f.full, _ = json.Marshal(f.published)
 }
 
@@ -76,7 +73,7 @@ func (f *liveFeed) announce(kind, key string, value any) {
 	data, _ := json.Marshal(value)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.push(kind, key, false, data)
+	f.push(kind, key, true, data)
 }
 
 func (f *liveFeed) push(kind, key string, transition bool, data []byte) liveEvent {
@@ -97,16 +94,6 @@ func sameJSON(a, b any) bool {
 	return string(x) == string(y)
 }
 
-func (f *liveFeed) publishRevision(kind string, revision uint64) {
-	f.mu.Lock()
-	last, seen := f.latest[kind]
-	f.mu.Unlock()
-	value := map[string]uint64{"revision": revision}
-	if data, _ := json.Marshal(value); !seen || string(last.data) != string(data) {
-		f.publish(kind, "", false, value)
-	}
-}
-
 func (f *liveFeed) ready(key string, now time.Time, wait *time.Duration) bool {
 	left := liveCoalesce - now.Sub(f.sent[key])
 	if left <= 0 {
@@ -122,14 +109,6 @@ func (f *liveFeed) sample() time.Duration {
 	f.sampling.Lock()
 	defer f.sampling.Unlock()
 	s := f.server
-	s.library.mu.Lock()
-	e, err := s.library.read()
-	s.library.mu.Unlock()
-	if err == nil {
-		f.publishRevision("revision", resolve.LibraryRevision(e.Document))
-	}
-	f.publishRevision("session", s.workspace.sessionRevision())
-
 	snap, now, wait := s.snapshot(), time.Now(), time.Duration(0)
 	same := f.started && snap.Enabled == f.published.Enabled && snap.Queue == f.published.Queue && sameJSON(snap.Connections, f.published.Connections) &&
 		slices.EqualFunc(snap.Status, f.published.Status, func(a, b PrinterStatus) bool { return a.Printer == b.Printer })
@@ -206,7 +185,6 @@ func (f *liveFeed) attach() func() {
 func (f *liveFeed) run(stop chan struct{}) {
 	hub := f.server.sends.hub
 	for {
-		library, session := f.server.library.wait(), f.server.workspace.sessionWait()
 		hub.mu.Lock()
 		wake := hub.wake
 		hub.mu.Unlock()
@@ -219,8 +197,6 @@ func (f *liveFeed) run(stop chan struct{}) {
 			return
 		case <-streamsClosing:
 			return
-		case <-library:
-		case <-session:
 		case <-wake:
 		case <-tick:
 		}
@@ -238,15 +214,9 @@ func (f *liveFeed) since(after uint64, resume, deltas bool) ([]liveEvent, uint64
 	defer f.mu.Unlock()
 	if !resume || after > f.head || len(f.ring) > 0 && after+1 < f.ring[0].id {
 		var out []liveEvent
-		for _, kind := range []string{"revision", "session"} {
-			if e, ok := f.latest[kind]; ok {
-				out = append(out, e)
-			}
-		}
 		if f.full != nil {
 			out = append(out, liveEvent{id: f.head, kind: "connections", data: f.full})
 		}
-		out = append(out, liveEvent{id: f.head, kind: "sync", data: []byte("{}")})
 		return out, f.head, f.changed
 	}
 	start, _ := slices.BinarySearchFunc(f.ring, after+1, func(e liveEvent, id uint64) int { return int(int64(e.id) - int64(id)) })

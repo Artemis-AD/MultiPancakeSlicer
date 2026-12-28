@@ -1,6 +1,6 @@
 #include "ThreadSeams.hpp"
 
-#include "libslic3r/AABBTreeLines.hpp"
+#include "SeamOutline.hpp"
 #include "libslic3r/ExPolygon.hpp"
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Print.hpp"
@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -28,7 +29,7 @@ void sink_seams_into_threads(const PrintObject &po, std::vector<PrintObjectSeamD
     };
     constexpr double reach = 6.;
     constexpr float shallowest = 0.2f;
-    using Outlines = std::vector<AABBTreeLines::LinesDistancer<Linef>>;
+    using Outlines = std::vector<SeamDistancer>;
     Outlines outsides(layers.size()), holes(layers.size());
     std::vector<std::vector<Groove>> grooves(layers.size());
     struct Ring {
@@ -100,8 +101,8 @@ void sink_seams_into_threads(const PrintObject &po, std::vector<PrintObjectSeamD
             for (const Polygon &polygon : island.holes)
                 hole.emplace_back(polygon);
         }
-        outsides[i] = AABBTreeLines::LinesDistancer<Linef>(to_unscaled_linesf(outside));
-        holes[i] = AABBTreeLines::LinesDistancer<Linef>(to_unscaled_linesf(hole));
+        outsides[i] = SeamDistancer(to_unscaled_linesf(outside));
+        holes[i] = SeamDistancer(to_unscaled_linesf(hole));
     });
     tbb::parallel_for(size_t(0), layers.size(), [&](size_t i) {
         if (!has_round[i])
@@ -129,13 +130,14 @@ void sink_seams_into_threads(const PrintObject &po, std::vector<PrintObjectSeamD
             center = origin + center / area;
 
             const Vec2d edge_point = at(0).position.head<2>().cast<double>();
-            const bool is_hole = holes[i].distance_from_lines<false>(edge_point) < outsides[i].distance_from_lines<false>(edge_point);
+            const bool is_hole = holes[i].nearest(edge_point) < outsides[i].nearest(edge_point);
             const Outlines &outlines = is_hole ? holes : outsides;
             auto bump = [&](const Vec2d &point, int step) {
                 float peak = 0.f, back = 0.f;
                 int layers_to_crest = 0;
-                for (int j = int(i) + step; j >= 0 && j < int(layers.size()) && !outlines[j].get_lines().empty() && std::abs(po.layers()[j]->print_z - po.layers()[i]->print_z) < reach; j += step) {
-                    const float out = std::max(0.f, (is_hole ? 1.f : -1.f) * float(outlines[j].distance_from_lines<true>(point)) - 0.5f * perimeter.flow_width);
+                for (int j = int(i) + step; j >= 0 && j < int(layers.size()) && !outlines[j].empty() && std::abs(po.layers()[j]->print_z - po.layers()[i]->print_z) < reach; j += step) {
+                    const double distance = outlines[j].distance(point, is_hole ? 1 : -1);
+                    const float out = std::max(0.f, (is_hole ? 1.f : -1.f) * float(distance) - 0.5f * perimeter.flow_width);
                     if (out > peak + 0.02f) {
                         peak = out;
                         layers_to_crest = std::abs(j - int(i));
@@ -149,18 +151,21 @@ void sink_seams_into_threads(const PrintObject &po, std::vector<PrintObjectSeamD
                 return std::max(bump(point, 1), bump(point, -1));
             };
             const size_t stride = std::max<size_t>(1, count / 24);
+            std::vector<float> depth(count, -1.f);
+            std::vector<int> layers_to_crest(count);
+            const auto measure = [&](size_t k) {
+                std::tie(depth[k], layers_to_crest[k]) = depth_at(k);
+            };
             bool grooved = false;
-            for (size_t k = 0; k < count && !grooved; k += stride)
-                grooved = depth_at(k).first >= shallowest;
+            for (size_t k = 0; k < count && !grooved; k += stride) {
+                measure(k);
+                grooved = depth[k] >= shallowest;
+            }
             if (!grooved)
                 continue;
-            std::vector<float> depth;
-            std::vector<int> layers_to_crest;
-            for (size_t k = 0; k < count; ++k) {
-                const auto [deep, layers_away] = depth_at(k);
-                depth.push_back(deep);
-                layers_to_crest.push_back(layers_away);
-            }
+            for (size_t k = 0; k < count; ++k)
+                if (depth[k] < 0.f)
+                    measure(k);
             const auto [crest, root] = std::minmax_element(depth.begin(), depth.end());
             if (*root < shallowest || *crest > 0.25f * *root)
                 continue;

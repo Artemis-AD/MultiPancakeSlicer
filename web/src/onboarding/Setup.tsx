@@ -33,18 +33,17 @@ const toModels = (vendors: CatalogVendor[]): PrinterModel[] => vendors.flatMap((
 const selectedPrinter = (s: State) => { const r = recordOf(s, 'machine', s.printer) as PrinterRecord | undefined; return r && !r.archived ? r : undefined; };
 
 const STEPS = ['printer', 'profiles', 'connect', 'filaments'] as const;
-const STEP_NAMES: Record<(typeof STEPS)[number], string> = { printer: 'Printer', profiles: 'Print settings', connect: 'Connection', filaments: 'Filaments' };
 function Frame({ step, children, foot, title }: { step: string; children: ReactNode; foot?: ReactNode; title?: string }) {
   const at = STEPS.indexOf(step as (typeof STEPS)[number]);
   return (
     <div className="setup" role="dialog" aria-modal="true" aria-label="Setup">
       <div className={`setup-panel${step === 'welcome' ? ' setup-panel-welcome' : ''}`}>
         <header className="setup-head">
-          {at >= 0 ? <strong className="setup-name">Setup</strong> : <img src={appUrl('/logo.svg')} width={24} height={24} alt="" />}
+          <img src={appUrl('/logo.svg')} width={24} height={24} alt="" />
           {title && <h1 className="setup-title">{title}</h1>}
+          {at >= 0 && <div className="setup-dots" aria-label={`Step ${at + 1} of ${STEPS.length}`}>{STEPS.map((s, i) => <span key={s} className={i <= at ? 'on' : ''} />)}</div>}
           <button type="button" className="icon-btn setup-close" aria-label="Close setup" onClick={() => send({ type: 'CLOSE' })}><Glyph name="close" /></button>
         </header>
-        {at >= 0 && <ol className="setup-steps" aria-label={`Step ${at + 1} of ${STEPS.length}`}>{STEPS.map((s, i) => <li key={s} data-done={i < at || undefined} aria-current={i === at ? 'step' : undefined}>{i + 1}. {STEP_NAMES[s]}</li>)}</ol>}
         <div className="setup-body">{children}</div>
         {foot && <footer className="setup-foot">{foot}</footer>}
       </div>
@@ -117,8 +116,9 @@ function Printer() {
   }, [models]);
   const toggle = (n: number) => setNozzles((list) => list.includes(n) ? list.filter((x) => x !== n) : [...list, n].sort((a, b) => a - b));
   const next = () => { if (model) { choices = { ...choices, model, nozzles }; send({ type: 'NEXT' }); } };
-  return <Frame step="printer" foot={<><span className="setup-grow" />{failed && <span className="setup-test bad">{failed}</span>}
-    <Next disabled={!model || !nozzles.length} onClick={next} /></>}>
+  return <Frame step="printer" foot={<><Back /><span className="setup-grow" />{failed && <span className="setup-test bad">{failed}</span>}
+    {model && <span className="setup-count">{model.model}<Sep/>{nozzles.join(', ')} mm</span>}<Next disabled={!model || !nozzles.length} onClick={next} /></>}>
+    <h2>Your printer</h2>
     <input className="text setup-search" type="search" placeholder="Search printers" aria-label="Search printers" value={search} onChange={(e) => setSearch(e.target.value)} />
     <div className="setup-printer">
       {!q && <div className="setup-brands" role="tablist" aria-label="Brand">{vendors.map(([id, name]) =>
@@ -126,12 +126,12 @@ function Printer() {
       <div className="setup-models">{!models && !failed && <span className="setup-count">Loading printers…</span>}{shown.map((m, i) => (
         <button key={m.id} type="button" className="setup-model" aria-pressed={model?.id === m.id} onClick={() => pick(m)}>
           {m.cover ? <img src={m.cover} alt="" loading={i < FIRST_SCREEN ? 'eager' : 'lazy'} onError={(e) => { (e.currentTarget as HTMLImageElement).style.visibility = 'hidden'; }} /> : <span className="setup-model-blank" />}
-          <span>{q || !m.model.startsWith(`${m.vendorName} `) ? m.model : m.model.slice(m.vendorName.length + 1)}</span>
+          <span>{q ? `${m.vendorName} ` : ''}{m.model}</span>
         </button>
       ))}</div>
     </div>
-    {model && model.nozzles.length > 0 && <div className="setup-nozzles" role="group" aria-label="Nozzle"><strong className="setup-picked">{model.model} nozzle</strong>{model.nozzles.map((n) =>
-      <label key={n} className="modal-check"><Check checked={nozzles.includes(n)} onCheckedChange={() => toggle(n)} />{n} mm</label>)}</div>}
+    {model && model.nozzles.length > 0 && <div className="setup-row"><span className="setup-k">Nozzle</span><div className="setup-chips" role="group" aria-label="Nozzle">{model.nozzles.map((n) =>
+      <label key={n} className="modal-check"><Check checked={nozzles.includes(n)} onCheckedChange={() => toggle(n)} />{n} mm</label>)}</div></div>}
   </Frame>;
 }
 
@@ -143,6 +143,7 @@ function Profiles() {
   const flip = (k: string) => setOn(() => { const n = new Set(picked); if (n.has(k)) n.delete(k); else n.add(k); return n; });
   const next = () => { choices = { ...choices, profiles: picked }; send({ type: 'NEXT' }); };
   return <Frame step="profiles" foot={<><Back /><span className="setup-grow" />{error && <span className="setup-test bad">{error}</span>}<span className="setup-count">{picked.size} selected</span><Next disabled={!picked.size} onClick={next} /></>}>
+    <h2>Print profiles</h2>
     <div className="setup-list">{!data && !error && <span className="setup-count">Loading print profiles…</span>}{rows.map((m) => (
       <label key={m.id} className="setup-check"><input type="checkbox" checked={picked.has(m.id)} onChange={() => flip(m.id)} /><span>{m.name}</span></label>))}</div>
   </Frame>;
@@ -166,6 +167,7 @@ function Connect() {
   const filled = edit.kind === 'bambu-lan' ? !!(edit.host && edit.serial && edit.access_code) : edit.kind === 'flashforge' || edit.kind === 'creality' ? !!edit.host : !!edit.url;
   const next = () => { choices = { ...choices, connection: filled ? edit : null }; send({ type: 'NEXT' }); };
   return <Frame step="connect" foot={<><Back /><button type="button" className="btn-ghost" onClick={() => { choices = { ...choices, connection: null }; send({ type: 'SKIP' }); }}>Skip</button><span className="setup-grow" /><Next disabled={!filled} onClick={next} /></>}>
+    <h2>Connect your printer</h2>
     <div className="setup-row">
       <button type="button" className="btn" disabled={found === 'looking'} onClick={() => void discover()}>{found === 'looking' ? 'Looking…' : 'Find printers'}</button>
       {typeof found === 'string' && found !== 'looking' && <span className="setup-count">{found}</span>}
@@ -248,6 +250,7 @@ function Filaments({ error }: { error: string | null }) {
   const active = brands.length + materials.length;
   const item = (r: FilamentRow) => <label key={r.key} className="setup-check"><Check checked={chosen.has(r.key)} onCheckedChange={(v) => setMany([r.key], v)} /><span>{r.name}</span><span className="setup-n">{r.material}</span></label>;
   return <Frame step="filaments" foot={<><Back /><span className="setup-grow" />{(error ?? readError) && <span className="setup-test bad">{error ?? readError}</span>}<span className="setup-count">{selected.length} selected</span><Next disabled={!selected.length} onClick={apply} /></>}>
+    <h2>Your filaments</h2>
     <div className={`setup-filaments${filtersOpen ? ' filters-open' : ''}`}>
       <aside className="facets setup-facets" aria-label="Filters">
         <FacetsHead active={active} onClear={() => { setBrands([]); setMaterials([]); }} />

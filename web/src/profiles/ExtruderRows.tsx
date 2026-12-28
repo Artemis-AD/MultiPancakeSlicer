@@ -25,8 +25,8 @@ export function ExtruderRows({ printerId, disabled, grid }: { printerId?: string
     .catch((error) => toast('extruderrows_failed', { detail: error instanceof Error ? error.message : String(error) }));
   return <div className={grid ? 'extruder-rows grid' : 'extruder-rows'} role="group" aria-label="Extruders">{rows.map((row, i) => {
     const label = rows.length > 1 ? extruderLabel(i, rows.length, bambu).replace(/ nozzle$/, '') : 'Extruder';
-    const control = row.options.length > 1 ? <Dropdown className={rows.length > 1 ? 'combo two-line' : 'combo'} aria-label={`${label} extruder`} disabled={disabled} value={row.installed}
-      options={row.options.map((value) => ({ value, label: value, short: value.replace(/^Direct Drive /, ''), sub: rows.length > 1 ? `${row.nozzle} mm` : undefined }))} onValueChange={(value) => value !== row.installed && set(i, value)}/>
+    const control = row.options.length > 1 ? <Dropdown className="combo two-line" aria-label={`${label} extruder`} disabled={disabled} value={row.installed}
+      options={row.options.map((value) => ({ value, label: value, short: value.replace(/^Direct Drive /, ''), sub: `${row.nozzle} mm` }))} onValueChange={(value) => value !== row.installed && set(i, value)}/>
       : <span className="extruder-variant"><span className="dropdown-value">{row.installed.replace(/^Direct Drive /, '')}<span className="dropdown-sub">{row.nozzle} mm</span></span></span>;
     return <div key={i} className={grid ? 'opt-line extruder-row' : 'extruder-row'}>
       <span className={grid ? 'opt-label' : 'extruder-name'}>{label}</span>{grid ? <span className="opt-field">{control}</span> : control}

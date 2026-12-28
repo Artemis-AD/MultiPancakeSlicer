@@ -7,13 +7,10 @@ import { bedBounds, parsePoints } from './geometry';
 import { nozzleAreas, nozzleStrips } from './nozzleReach';
 import { isCanvasDark, isDark } from '../theme';
 
-export const token = (name: string, fallback: number) => {
-  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return value ? new THREE.Color(value).getHex() : fallback;
-};
+const token = (name: string, fallback: number) => { const v = parseInt(getComputedStyle(document.documentElement).getPropertyValue(name).trim().slice(1), 16); return Number.isNaN(v) ? fallback : v; };
 export const sceneColors = () => {
   const outline = token('--bed-outline', 0x9e9e9e);
-  return { background: token('--canvas', 0xd3d3d3), plate: token('--bed-plate', 0x363636), texture: token('--bed-texture', 0x323232), grid: token('--bed-grid', 0x646464), mark: token('--bed-mark', 0xffffff), outline, model: token('--bed-texture', 0x2c2c2c), shell: outline };
+  return { background: token('--canvas', 0xd3d3d3), plate: token('--bed-plate', 0x363636), texture: token('--bed-texture', 0x323232), grid: token('--bed-grid', 0x646464), outline, model: token('--bed-texture', 0x2c2c2c), shell: outline };
 };
 
 function bedAssetUrl(machine: PrinterPreset | undefined, kind: 'model' | 'texture') {
@@ -183,7 +180,7 @@ export function buildBed(machine: PrinterPreset | undefined, onReady: () => void
     void acquire(texCache, textureUrl, () => loadSvgTexture(textureUrl), releases).then((t) => {
       if (!t || disposed) return;
       texMat.map = t;
-      texMat.color.set(colors.mark);
+      texMat.color.set(0xffffff);
       texMat.needsUpdate = true;
       onReady();
     });

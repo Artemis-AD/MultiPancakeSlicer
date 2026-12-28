@@ -1,4 +1,3 @@
-import { Caret } from '../components/Caret';
 import { setupOf } from '../printers/device-slots';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Popover } from 'radix-ui';
@@ -14,7 +13,7 @@ import { InLayer } from '../components/PageLayer';
 const PALETTE = FILAMENT_PALETTE.map((c) => c.hex);
 const normal = (v: string) => /^#?[\da-f]{6}$/i.test(v) ? `#${v.replace('#', '').toUpperCase()}` : null;
 
-export function FilamentColourMenu({ slot, printer, band = false }: { slot: number; printer?: string; band?: boolean }) {
+export function FilamentColourMenu({ slot, printer }: { slot: number; printer?: string }) {
   const errorId = useId();
   const key = useStore((s) => printer ?? s.printer);
   useStore((s) => s.records); useStore((s) => slotFilaments(s));
@@ -33,8 +32,8 @@ export function FilamentColourMenu({ slot, printer, band = false }: { slot: numb
   const name = empty ? 'empty' : colourName(colour);
   return <Popover.Root open={open} onOpenChange={(next) => { if (busy) return; setOpen(next); if (next) { setDraft(empty ? PALETTE[0] : colour); if (m.get().value === 'failed') m.send({ type: 'DISMISS' }); } }}>
     <Popover.Trigger asChild>{empty
-      ? <button type="button" className={band ? 'tile-band is-empty' : 'color-trigger is-empty'} aria-label={`Slot ${slot + 1} colour: empty`}>{slot + 1}{band && <Caret/>}</button>
-      : <button type="button" className={band ? 'tile-band' : 'color-trigger'} style={{ backgroundColor: colour }} data-ink={inkOn(colour)} aria-label={`Slot ${slot + 1} colour: ${name}${fromPrinter ? ', from the printer' : ''}`}>{slot + 1}{band && <Caret/>}</button>}
+      ? <button type="button" className="color-trigger is-empty" aria-label={`Slot ${slot + 1} colour: empty`}>{slot + 1}</button>
+      : <button type="button" className="color-trigger" style={{ backgroundColor: colour }} data-ink={inkOn(colour)} aria-label={`Slot ${slot + 1} colour: ${name}${fromPrinter ? ', from the printer' : ''}`}>{slot + 1}</button>}
     </Popover.Trigger>
     <InLayer portal={Popover.Portal}><Popover.Content className="orca-menu color-popover" aria-label={`Slot ${slot + 1} colour`} side="bottom" align="start" sideOffset={4} collisionPadding={12} onKeyDown={(e) => e.stopPropagation()}>
       <div className="color-heading"><span>{picked ? colourName(picked) : 'Colour'}</span><span className="color-preview" style={{ backgroundColor: picked ?? colour }}/></div>

@@ -71,7 +71,7 @@ export function ViewSwitches({ ui, setUi, hasSurfaceGrid }: { ui: PreviewUi; set
       <Check checked={highlight} onCheckedChange={(next) => { const on = next === true;
         if (on) previous.current = { view: ui.view, nonplanar: ui.nonplanar };
         setUi((u) => ({ ...u, ...(on ? { view: 'nonplanar', nonplanar: 'curved' } : previous.current) }));
-      }} />Curved areas
+      }} />Highlight curved
     </label>
     {hasSurfaceGrid && (
       <label className="lg-switch">
@@ -132,9 +132,10 @@ export function ExplainLegend(props: {
   return (
     <section className="lg-section np-legend" aria-label="Curved">
       <div className="np-head">
-      <div className="lg-section-title" role="status"><span>Curved surface</span>{summary?.includes('%') && <span className="lg-section-value">{summary.replace(/ curved$/, '')}</span>}</div>
+      <div className="lg-section-title">Curved</div>
+      {summary && <div className="np-summary-line" role="status">{summary}</div>}
       <div className="np-toggles">
-        <label className="lg-switch"><Check checked={compare} onCheckedChange={(next) => setCompare(next === true)} />Standard comparison</label>
+        <label className="lg-switch"><Check checked={compare} onCheckedChange={(next) => setCompare(next === true)} />Compare with Standard</label>
         <ViewSwitches ui={ui} setUi={setUi} hasSurfaceGrid={hasSurfaceGrid} />
       </div>
       </div>

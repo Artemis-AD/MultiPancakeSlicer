@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"html"
@@ -27,7 +26,6 @@ const (
 	resumeInlineLimit  = 512 << 10
 	resumeAssetHints   = 12
 	draftLiveWindow    = 5 * time.Second
-	resumeSliceWait    = 30 * time.Minute
 )
 
 var (
@@ -293,7 +291,7 @@ func (s *Server) patchWorkspace(w http.ResponseWriter, r *http.Request) {
 		workspaceFailure(w, 400, "workspace_invalid", "That workspace view can't be saved.", "reload", 0)
 		return
 	}
-	st, project, sliced := s.workspace, "", []*Job{}
+	st := s.workspace
 	st.locked(w, func(d *workspaceData) {
 		t, now := st.resumeTable(), time.Now().UnixMilli()
 		if in.Project == "" {
@@ -321,9 +319,6 @@ func (s *Server) patchWorkspace(w http.ResponseWriter, r *http.Request) {
 				}
 				if view.Plates[index] != plate && (len(view.Plates) < resumePlateLimit || view.Plates[index].Job != "") {
 					view.Plates[index] = plate
-					if j := s.jobs.Get(plate.Job); j != nil {
-						project, sliced = id, append(sliced, j)
-					}
 				}
 			}
 			t.Project, t.At, view.At = id, now, now
@@ -334,29 +329,13 @@ func (s *Server) patchWorkspace(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(204)
 	})
-	if len(sliced) > 0 {
-		go s.announceSliced(project, r.Header.Get(sessionHeader), sliced)
-	}
-}
-
-func (s *Server) announceSliced(project, session string, jobs []*Job) {
-	ctx, cancel := context.WithTimeout(context.Background(), resumeSliceWait)
-	defer cancel()
-	for _, j := range jobs {
-		if j.AwaitFinished(ctx) == StateDone {
-			s.live.announce("sliced", project, map[string]string{"project": project, "session": session})
-		}
-	}
 }
 
 func (s *Server) projectChanged(id string, p workspaceProject, session string) {
-	change := map[string]any{"project": id, "revision": p.Revision, "session": session}
-	if p.Archived || p.Record == nil {
-		change["deleted"] = true
-	} else {
-		change["meta"] = projectMeta(p)
+	if session != mcpSession && !strings.HasPrefix(session, "script-") || p.Archived || p.Record == nil {
+		return
 	}
-	s.live.announce("project", id, change)
+	s.live.announce("project", id, map[string]any{"project": id, "revision": p.Revision, "meta": projectMeta(p)})
 }
 
 func rootPage(path string) bool { return strings.Trim(path, "/") == "" }

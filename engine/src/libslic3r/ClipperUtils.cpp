@@ -255,9 +255,14 @@ C2::Paths64 to_paths64(PathsProvider &&paths)
     out.reserve(paths.size());
     for (const Points &path : paths) {
         C2::Path64 &dst = out.emplace_back();
-        dst.reserve(path.size());
-        for (const Point &pt : path)
-            dst.emplace_back(pt.x(), pt.y());
+        if constexpr (sizeof(Point) == sizeof(C2::Point64) && std::is_same_v<coord_t, int64_t>) {
+            const C2::Point64 *first = reinterpret_cast<const C2::Point64*>(path.data());
+            dst.assign(first, first + path.size());
+        } else {
+            dst.reserve(path.size());
+            for (const Point &pt : path)
+                dst.emplace_back(pt.x(), pt.y());
+        }
     }
     return out;
 }
@@ -277,10 +282,18 @@ bool append_offset_path(C2::Paths64 &out, const PathT &path, double shortest, C2
     if (end == C2::EndType::Polygon || end == C2::EndType::Joined)
         while (high > 0 && same(path[high], path[0]))
             -- high;
+    int apart = 1;
+    while (apart <= high && ! same(path[apart], path[apart - 1]))
+        ++ apart;
     C2::Path64 dst;
     dst.reserve(high + 1);
-    dst.emplace_back(px(path[0]), py(path[0]));
-    for (int i = 1, last = 0; i <= high; ++ i)
+    if constexpr (sizeof(path[0]) == sizeof(C2::Point64) && std::is_same_v<coord_t, int64_t>) {
+        const C2::Point64 *first = reinterpret_cast<const C2::Point64*>(path.data());
+        dst.assign(first, first + apart);
+    } else
+        for (int i = 0; i < apart; ++ i)
+            dst.emplace_back(px(path[i]), py(path[i]));
+    for (int i = apart, last = apart - 1; i <= high; ++ i)
         if (! same(path[i], path[last])) {
             dst.emplace_back(px(path[i]), py(path[i]));
             last = i;
@@ -293,6 +306,10 @@ bool append_offset_path(C2::Paths64 &out, const PathT &path, double shortest, C2
 
 inline Points c2_to_points(const C2::Path64 &path)
 {
+    if constexpr (sizeof(Point) == sizeof(C2::Point64) && std::is_same_v<coord_t, int64_t>) {
+        const Point *first = reinterpret_cast<const Point*>(path.data());
+        return Points(first, first + path.size());
+    }
     Points out;
     out.reserve(path.size());
     for (const C2::Point64 &pt : path)

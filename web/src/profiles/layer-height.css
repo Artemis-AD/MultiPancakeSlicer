@@ -1,2 +1,2 @@
-:where(.orca-parity) .layer-heights { row-gap: var(--s-2); margin: var(--s-5) 0 var(--s-2); }
+:where(.orca-parity) .layer-heights { row-gap: var(--s-1); }
 :where(.orca-parity) .layer-heights > .seg.choice { width: 100%; }

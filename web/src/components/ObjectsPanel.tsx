@@ -1,6 +1,6 @@
-import { Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { useStore } from '../state/store';
-import { phoneSheetQuery } from '../workspace-sheet';
+import { narrowQuery } from '../workspace-sheet';
 import { ObjectList } from './ObjectList';
 import { preloadable } from '../preloadable';
 import { Caret } from './Caret';
@@ -15,26 +15,18 @@ export default function ObjectsPanel() {
   const selected = useStore((s) => !!s.selected);
   const count = useStore((s) => s.objects.length);
   const gizmo = useStore((s) => !!s.gizmo && s.gizmo !== 'none');
-  const [open, setOpen] = useState(() => (saved() ?? (phoneSheetQuery.matches ? '0' : '1')) === '1');
+  const [open, setOpen] = useState(() => (saved() ?? (narrowQuery.matches ? '0' : '1')) === '1');
   const [peek, setPeek] = useState(false);
   useEffect(() => setPeek(false), [gizmo]);
-  const shown = open && (!gizmo || peek || count <= 4), panel = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    const el = panel.current, area = el?.closest<HTMLElement>('.canvas-area');
-    if (!el || !area) return;
-    const measure = () => area.style.setProperty('--op-h', `${Math.round(el.getBoundingClientRect().height)}px`);
-    const sizes = new ResizeObserver(measure);
-    sizes.observe(el); measure();
-    return () => { sizes.disconnect(); area.style.removeProperty('--op-h'); };
-  }, []);
+  const shown = open && (!gizmo || peek);
   const toggle = () => {
-    if (gizmo && open && !shown) return setPeek(true);
+    if (gizmo && open && !peek) return setPeek(true);
     try { sessionStorage.setItem(KEY, shown ? '0' : '1'); } catch {  }
     setOpen(!shown);
     setPeek(!shown);
   };
   return (
-    <section ref={panel} className="objects-panel" data-open={shown || undefined} aria-label="Objects">
+    <section className="objects-panel" data-open={shown || undefined} aria-label="Objects">
       <div className="op-bar">
         <button type="button" className="op-head" aria-expanded={shown} onClick={toggle}>
           <span className="op-title">Objects</span><span className="op-count">{count}</span><Caret dir={shown ? 'up' : 'down'} />

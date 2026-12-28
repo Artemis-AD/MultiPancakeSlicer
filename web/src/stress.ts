@@ -4,6 +4,7 @@ import { mutation, type ApiError } from './api/access';
 import { blobDigest, withBlobs } from './api/blobs';
 import type { Config, ConfigValue } from './api/types';
 import { savePreferences, preferenceJson } from './saved-preferences';
+import { ADAPTIVE, ADAPTIVE_SOURCE } from './plater/stressLoads';
 import { effectiveConfig, type PlateObject, type State } from './state/store';
 
 export const STRESS_FILE = 'nonplanar_stress_file', STRESS_THRESHOLD = 'nonplanar_stress_threshold', STRESS_RATIO = 'nonplanar_stress_tension_ratio';
@@ -39,6 +40,19 @@ export function stressQuery(config: Config): StressQuery | null {
 export function followsStress(s: State): (o: PlateObject) => boolean {
   const mode = text(effectiveConfig(s, 'process').nonplanar_mode);
   return (o) => (text(o.settings.nonplanar_mode) || mode) === 'stress';
+}
+
+const isOn = (v: ConfigValue | undefined) => ['1', 'true'].includes(text(v));
+export function readsStressFile(s: State): (o: PlateObject) => boolean {
+  const process = effectiveConfig(s, 'process'), layers = followsStress(s);
+  return (o) => layers(o) || isOn(o.settings[ADAPTIVE] ?? process[ADAPTIVE]) && text(o.settings[ADAPTIVE_SOURCE] ?? process[ADAPTIVE_SOURCE]) === 'file';
+}
+
+let previews = true;
+export const canPreviewStress = () => previews;
+export function previewUnsupported() {
+  previews = false;
+  emit();
 }
 
 const keyOf = (q: StressQuery) => `${q.sha256}:${q.threshold}:${q.tension_ratio}`;

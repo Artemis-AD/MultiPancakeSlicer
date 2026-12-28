@@ -2,6 +2,7 @@
 #include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/Exception.hpp"
+#include "libslic3r/FlexFill.hpp"
 #include "libslic3r/ExPolygon.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Nonplanar/ConformalShells.hpp"
@@ -135,6 +136,34 @@ struct PreviewSummary
                  { "overhang_supported_area_mm2", measured(std::max(0., overhang - overhang_curved)) } };
     }
 };
+
+void write_stress_preview(const Args &args, const Model &model, const DynamicPrintConfig &config)
+{
+    nlohmann::json out = { { "schema", "pancake.stress-preview.v1" }, { "objects", nlohmann::json::array() } };
+    for (size_t o = 0; o < model.objects.size(); ++o) {
+        const ModelObject &object = *model.objects[o];
+        DynamicPrintConfig own    = config;
+        own.apply(object.config.get(), true);
+        if (!own.opt_bool("adaptive_stress_infill"))
+            continue;
+        std::string       why;
+        const FlexPreview preview = preview_flex_infill(object, own, why);
+        nlohmann::json    entry   = { { "index", o }, { "name", object.name }, { "source", own.opt_serialize("adaptive_stress_source") } };
+        if (why.empty()) {
+            entry["cell"]  = preview.cell;
+            entry["min"]   = { preview.corner.x(), preview.corner.y(), preview.corner.z() };
+            entry["size"]  = preview.size;
+            entry["level"] = base64_values(preview.level);
+        } else
+            entry["error"] = why;
+        out["objects"].push_back(std::move(entry));
+    }
+    boost::nowide::ofstream file(args.stress_preview, std::ios::binary | std::ios::trunc);
+    file << out.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) << '\n';
+    file.close();
+    if (!file)
+        throw std::runtime_error("cannot write " + args.stress_preview);
+}
 
 void write_patch_preview(const Args &args, const Model &model, const DynamicPrintConfig &config)
 {
