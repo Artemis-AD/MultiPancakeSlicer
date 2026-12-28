@@ -1476,9 +1476,9 @@ private:
         for (const Offset &offset : m_offsets) {
             const double off  = offset.z - offset.wanted;
             const auto   from = std::lower_bound(m_slopes.begin(), m_slopes.end(), offset.path > 2 ? offset.path - 2 : 0);
-            const bool   near = from != m_slopes.end() && *from <= offset.path + 2;
+            const bool   nearby = from != m_slopes.end() && *from <= offset.path + 2;
             const bool   same = std::binary_search(m_slopes.begin(), m_slopes.end(), offset.path);
-            if ((same || (offset.length < 1. && near)) && off < 0. && -off < 1.05 * std::max(offset.height, m_settings.layer))
+            if ((same || (offset.length < 1. && nearby)) && off < 0. && -off < 1.05 * std::max(offset.height, m_settings.layer))
                 continue;
             this->report(true, "wrong_height", std::abs(off), offset.at, [&] {
                 return "Prints " + number(std::abs(off), "%.2f") + " mm " + (off > 0. ? "above" : "below") + " its layer for " + number(offset.length, "%.1f") + " mm";
@@ -2106,8 +2106,8 @@ private:
     void stringing(const Layer &layer, const Bits &now, bool on_bed)
     {
         const double least = std::max(8., 2. * Settings::pick(m_settings.min_travel, 0, 2.));
-        Bits         near;
-        grow(now, near);
+        Bits         nearby;
+        grow(now, nearby);
         for (const Hop &hop : layer.open_travel) {
             const double dx = hop.x1 - hop.x0, dy = hop.y1 - hop.y0, length = std::hypot(dx, dy);
             if (length < least)
@@ -2130,7 +2130,7 @@ private:
                     continue;
                 bool open = true;
                 this->cells(hop.x0 + dx * from, hop.y0 + dy * from, hop.x0 + dx * to, hop.y0 + dy * to, [&](int i, int j) {
-                    open = open && near.inside(i, j) && !near.get(i, j) && (on_bed || !m_reach.get(i, j));
+                    open = open && nearby.inside(i, j) && !nearby.get(i, j) && (on_bed || !m_reach.get(i, j));
                 });
                 if (!open)
                     continue;
