@@ -2,31 +2,30 @@ import { useRef } from 'react';
 import { saveProject } from '../actions';
 import { useMachine } from '../flow/fsm';
 import { keepProjectVersion, project, reloadProject, restoreAndSave, retryProject, saveAsNewProject, showProjects, useProject } from '../flow/project';
-import { useProjectLease } from '../flow/project-lease';
-import { bootRecovered } from '../boot-shape';
-import { DRAFT_CONFLICT_MESSAGE, RECOVERED_MESSAGE } from '../flow/project-recovery';
+import { useLeaseHeld } from '../flow/project-lease';
+import { bootConflict } from '../boot-shape';
+import { DRAFT_CONFLICT_MESSAGE } from '../flow/project-recovery';
 import { inNoticeLane, useNoticeLane, useTokenAsked } from '../components/Notices';
 
 export function HeldProjectBanner() {
   const opening = useMachine(project, (p) => p.value === 'blank' || p.value === 'opening');
-  const recovered = opening && bootRecovered();
-  const lane = useNoticeLane(recovered);
-  if (!recovered) return null;
-  const conflict = recovered === 'conflict';
+  const conflict = opening && bootConflict();
+  const lane = useNoticeLane(conflict);
+  if (!conflict) return null;
   return inNoticeLane(<div role="alert" className="toast toast-error" aria-busy="true">
-    <div className="toast-text"><div>{conflict ? DRAFT_CONFLICT_MESSAGE : RECOVERED_MESSAGE}</div></div>
-    {(conflict ? ['Reload latest', 'Keep mine'] : ['Retry', 'Reload saved']).map((label) => <button key={label} type="button" className="btn" disabled>{label}</button>)}
+    <div className="toast-text"><div>{DRAFT_CONFLICT_MESSAGE}</div></div>
+    {['Reload latest', 'Keep mine'].map((label) => <button key={label} type="button" className="btn" disabled>{label}</button>)}
   </div>, lane);
 }
 
 export function ProjectBanner() {
   const { value, context: now } = useProject();
-  const lease = useProjectLease().value;
-  const held = useRef<{ context: typeof now; conflict: boolean } | null>(null);
-  if (value === 'failed' || value === 'conflict') held.current = { context: now, conflict: value === 'conflict' };
-  else if (value !== 'saving') held.current = null;
+  const held = useLeaseHeld();
+  const stopped = useRef<{ context: typeof now; conflict: boolean } | null>(null);
+  if (value === 'failed' || value === 'conflict') stopped.current = { context: now, conflict: value === 'conflict' };
+  else if (value !== 'saving') stopped.current = null;
   const token = useTokenAsked();
-  const shown = lease !== 'viewing' && lease !== 'lost' && !token ? held.current : null;
+  const shown = !held && !token && stopped.current?.context.failure?.name !== 'ProjectInterruptedError' ? stopped.current : null;
   const lane = useNoticeLane(!!shown);
   if (!shown) return null;
   const { context } = shown, conflict = shown.conflict || /another tab/.test(context.error ?? '');

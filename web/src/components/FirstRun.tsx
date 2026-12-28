@@ -11,6 +11,7 @@ import { currentRoute } from '../flow/routes';
 import { recordOf } from '../profiles/view';
 import { openSetup } from '../onboarding/setup-flow';
 import { documentGeneration, onLeaveDocument } from '../state/history';
+import { slowLink } from '../api/reconnect';
 import './first-run.css';
 import { slotFilaments } from '../profiles/slots';
 
@@ -56,7 +57,7 @@ function warmSamples() {
   if (warmed) return;
   const idle = window.requestIdleCallback ?? ((f: () => void) => setTimeout(f, 200));
   idle(() => {
-    if (warmed || !emptyForGood()) return;
+    if (warmed || slowLink() || !emptyForGood()) return;
     warmed = true;
     for (const s of SAMPLES) warmPreview(s.variants[0].preview);
     idle(() => { for (const s of SAMPLES) modelBlobUrl(s.variants[0].model).catch(() => {}); });

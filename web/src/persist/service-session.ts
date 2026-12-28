@@ -19,11 +19,4 @@ export const sessionDocument = () => session.snapshot().document;
 export const loadServiceSession = session.hydrate;
 export function patchServiceSession(document: SessionDocument): void { session.patch(structuredClone(document)); }
 export const retryServiceSession = () => session.flush(true);
-export const flushServiceSession = session.flush;
-export const sessionSettled = (): Promise<void> => new Promise((resolve) => {
-  const settled = () => !['debounced', 'writing'].includes(session.snapshot().state);
-  if (settled()) return resolve();
-  const stop = session.subscribe(() => { if (settled()) { stop(); resolve(); } });
-});
-export const reloadServiceSession = session.reload;
 export const serviceSessionUnreachable = () => session.machine.get().context.transient;

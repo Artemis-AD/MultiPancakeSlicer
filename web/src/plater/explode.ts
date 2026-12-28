@@ -1,14 +1,10 @@
-import { appUrl } from '../app-url';
 import * as THREE from 'three';
 import { unzip, strFromU8 } from 'fflate';
 import type { Config } from '../api/types';
-import { responseError } from '../api/access';
-import { getState, newId, type Instance, type LayerEvent, type LayerRange, type NativeObject, type PlateObject, type SeamMode, type Volume, type VolumeType } from '../state/store';
+import { type NativeObject, type PlateObject } from '../state/store';
 import type { PlateJson } from '../api/types';
-import { instanceBox, instanceMatrix, setNativePlate } from './geometry';
-import { archivePainting, paintJson, type PaintKind } from './paint';
-import { appendLibrary } from '../slice-input';
-import { attachFiles, postJob, type SliceInput } from '../api/blobs';
+import { engineSettings, instanceBox, instanceMatrix, setNativePlate } from './geometry';
+import { paintJson, type PaintKind } from './paint';
 
 type Json = Record<string, unknown>;
 type Rows = number[][];
@@ -54,107 +50,15 @@ function rawGeometry(mesh: THREE.BufferGeometry, frame: THREE.Matrix4, transform
   return markPristine(g);
 }
 
-function worldBox(mesh: THREE.BufferGeometry, inst: Json, transform: Rows): THREE.Box3 {
-  return new THREE.Box3().setFromBufferAttribute(mesh.clone().applyMatrix4(fromRows(inst.transform as Rows).multiply(fromRows(transform))).attributes.position as THREE.BufferAttribute);
-}
 
-const EVENT: Record<string, LayerEvent['type']> = { PausePrint: 'pause', Custom: 'custom', Template: 'template', ColorChange: 'colour', ToolChange: 'change' };
-function plateEvents(plate: Json): LayerEvent[] {
-  const list = ((plate.custom_gcode as Json | undefined)?.gcodes ?? []) as Json[];
-  return list.flatMap((g) => {
-    const type = EVENT[String(g.type)];
-    if (!type) return [];
-    const text = type === 'custom' ? String(g.extra ?? '') : type === 'change' ? String(g.extruder ?? 1) : undefined;
-    return [{ z: Number(g.print_z), type, ...(text !== undefined ? { text } : {}) }];
-  });
-}
 
-function plateObject(entry: Json, group: Json[], meshes: THREE.BufferGeometry[], files: Record<string, Blob>): PlateObject {
-  const volumes = entry.volumes as Json[];
-  const main = Math.max(0, volumes.findIndex((v) => v.type === 'part'));
-  const first = group[0];
-  const linear = fromRows(first.transform as Rows).setPosition(0, 0, 0);
-  const m = new THREE.Matrix4().makeRotationZ((-Number(first.rot ?? 0) * Math.PI) / 180).multiply(linear);
-  const mirrored = m.determinant() < 0;
-  const frame = mirrored ? new THREE.Matrix4().makeScale(-1, 1, 1).multiply(m) : m;
-  const base = { rotX: 0, rotY: 0, scale: [mirrored ? -1 : 1, 1, 1] as [number, number, number] };
-  const instances: Instance[] = group.map((inst) => {
-    const box = worldBox(meshes[main], inst, volumes[main].transform as Rows);
-    const x = (box.min.x + box.max.x) / 2, y = (box.min.y + box.max.y) / 2, z = box.min.z, rotZ = Number(inst.rot ?? 0);
-    return { id: newId(), x, y, z, rotZ, printable: inst.printable !== false, native: { json: inst, x, y, z, rotZ } };
-  });
-  const parts: Volume[] = volumes.flatMap((v, k) => k === main ? [] : [{
-    id: newId(), name: String(v.name ?? `volume ${k + 1}`), ...volumeType(v),
-    geometry: rawGeometry(meshes[k], frame, v.transform as Rows), matrix: new THREE.Matrix4().elements,
-    extruder: Number(v.extruder ?? 0), settings: (v.settings ?? {}) as Config,
-    ...(v.paint ? { paint: archivePainting(v.paint as Record<PaintKind, Record<string, string>>) ?? undefined } : {}), native: k,
-  }]);
-  const ranges: LayerRange[] = ((entry.ranges ?? []) as Json[]).map((r) => ({ id: newId(), z: r.z as [number, number], layer_height: Number(r.layer_height ?? 0.2), settings: (r.settings ?? {}) as Config }));
-  const layerProfile = entry.layer_height_profile as number[] | undefined;
-  const mainFile = String(volumes[main].file);
-  const native: NativeObject = { entry: { ...entry, instances: undefined }, frame: frame.elements, base, main, files, ...(layerProfile ? { layerProfile } : {}) };
-  return {
-    id: newId(), name: String(entry.name ?? 'object'), geometry: rawGeometry(meshes[main], frame, volumes[main].transform as Rows), ...base,
-    extruder: Number(entry.extruder ?? 1), instances, source: files[mainFile] as File, settings: (entry.settings ?? {}) as Config,
-    ...(parts.length ? { volumes: parts } : {}), ...(ranges.length ? { ranges } : {}), ...(layerProfile ? { layerProfile } : {}),
-    ...(volumes[main].paint ? { paint: archivePainting(volumes[main].paint as Record<PaintKind, Record<string, string>>) ?? undefined } : {}), native,
-  };
-}
 
 export async function nativeGeometry(n: NativeObject): Promise<THREE.BufferGeometry> {
   const v = (n.entry.volumes as Json[])[n.main];
   return rawGeometry(await volumeMesh(n.files[String(v.file)]), new THREE.Matrix4().fromArray(n.frame), v.transform as Rows);
 }
 
-function volumeType(v: Json): { type: VolumeType; seamMode?: SeamMode } {
-  const t = String(v.type);
-  const m = /^precise_seam_(center|left|right|enforced|blocked|neutral)$/.exec(t);
-  if (m) return { type: 'seam', seamMode: m[1] as SeamMode };
-  return t === 'seam' ? { type: 'seam', seamMode: (String(v.seam_mode ?? 'center') as SeamMode) } : { type: t as VolumeType };
-}
 
-export async function explodeProject(file: File): Promise<{ settings: Config; plates: { index: number; name: string; settings: Config; locked?: boolean; objects: PlateObject[]; events: LayerEvent[] }[] }> {
-  const s = getState();
-  const fd = {} as SliceInput;
-  fd.operation = 'explode';
-  await attachFiles(fd, [{ name: file.name, blob: file }]);
-  appendLibrary(fd, s);
-  const response = await postJob(fd);
-  if (!response.ok) throw await responseError(response);
-  const { id } = await response.json() as { id: string };
-  try {
-    const record = await new Promise<Json>((resolve, reject) => {
-      const stop = s.api!.events(id, { progress() {}, done(st) { stop(); resolve((st.record ?? {}) as Json); }, error(m) { stop(); reject(new Error(m)); } });
-    });
-    const objects = (record.objects ?? []) as Json[];
-    const files: Record<string, Blob> = {};
-    await Promise.all(objects.flatMap((o) => (o.volumes as Json[]).map(async (v) => {
-      const r = await fetch(appUrl(`/api/jobs/${id}/exploded/${encodeURIComponent(String(v.file))}`));
-      if (!r.ok) throw await responseError(r);
-      files[String(v.file)] = new File([await r.blob()], String(v.file));
-    })));
-    const meshes = new Map<string, THREE.BufferGeometry>();
-    await Promise.all(Object.entries(files).map(async ([name, blob]) => meshes.set(name, await volumeMesh(blob))));
-    const plates = ((record.plates ?? []) as Json[]).map((p) => ({ index: Number(p.index), name: String(p.name ?? ''), settings: (p.settings ?? {}) as Config, ...(p.locked === true ? { locked: true } : {}), objects: [] as PlateObject[], events: plateEvents(p) }));
-    if (!plates.length) plates.push({ index: 1, name: '', settings: {}, objects: [], events: [] });
-    for (const o of objects) {
-      const vols = o.volumes as Json[];
-      const own = Object.fromEntries(vols.map((v) => [String(v.file), files[String(v.file)]]));
-      const byPlate = new Map<number, Json[]>();
-      for (const inst of (o.instances ?? []) as Json[]) {
-        const p = Number(inst.plate ?? 1);
-        byPlate.set(p, [...(byPlate.get(p) ?? []), inst]);
-      }
-      for (const [p, group] of byPlate) {
-        const plate = plates.find((x) => x.index === p) ?? plates[0];
-        plate.objects.push(plateObject(o, group, vols.map((v) => meshes.get(String(v.file))!), own));
-      }
-    }
-    return { settings: (record.settings ?? {}) as Config, plates };
-  } finally {
-    await s.api!.cancel(id);
-  }
-}
 
 const KINDS: PaintKind[] = ['support', 'seam', 'fuzzy', 'color'];
 function nativePaint(target: { geometry: THREE.BufferGeometry; paint?: PlateObject['paint'] }, original: unknown) {
@@ -211,7 +115,7 @@ function nativeEntry(o: PlateObject, settings: (c: Config) => Record<string, str
   const lh = o.layerProfile === n.layerProfile ? lhp : profile();
   return {
     entry: {
-      ...rest, name: o.name, extruder: o.extruder, settings: settings(o.settings), volumes: out, instances,
+      ...rest, name: o.name, extruder: o.extruder, settings: settings(engineSettings(o, inverse)), volumes: out, instances,
       ...(o.ranges?.length ? { ranges: o.ranges.map((r) => ({ z: r.z, layer_height: r.layer_height, settings: settings(r.settings) })) } : {}),
       ...(lh ? { layer_height_profile: lh } : {}),
     } as unknown as PlateJson['objects'][number],
@@ -232,4 +136,4 @@ function rawStl(g: THREE.BufferGeometry): Blob {
   return new Blob([buf]);
 }
 
-setNativePlate(nativeEntry);
+setNativePlate(nativeEntry, (o) => o.native && pristine.has(o.geometry) ? new THREE.Matrix4().fromArray(o.native.frame).invert() : null);

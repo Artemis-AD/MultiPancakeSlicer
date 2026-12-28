@@ -40,9 +40,14 @@ type DiscoveredPrinter struct {
 const discoveryWindow = 4 * time.Second
 
 func (s *Server) discoverPrinters(w http.ResponseWriter, r *http.Request) {
-	m := s.sends
-	if m.store == nil {
+	m, live := s.sends, s.cfg.live()
+	hosts := m.hosts()
+	if hosts == nil {
 		fail(w, 403, "printer_network_connections_disabled")
+		return
+	}
+	if !live.PrinterDiscovery {
+		fail(w, 403, "printer_discovery_off")
 		return
 	}
 	if ok, retry := m.allowBurst("discover "+s.clientIP(r), 3, sendRate); !ok {
@@ -52,7 +57,7 @@ func (s *Server) discoverPrinters(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), discoveryWindow+2*time.Second)
 	defer cancel()
-	found, notes := discover(ctx, m.store.hosts, discoveryEnv{s.cfg.Resources, s.catalog})
+	found, notes := discover(ctx, hosts, discoveryEnv{resources: s.cfg.Resources, catalog: s.catalog, subnets: live.DiscoverySubnets})
 	for i := range found {
 		d := &found[i]
 		for _, p := range m.connections() {
@@ -68,6 +73,8 @@ func (s *Server) discoverPrinters(w http.ResponseWriter, r *http.Request) {
 type discoveryEnv struct {
 	resources string
 	catalog   *resolve.Catalog
+	policy    *hostPolicy
+	subnets   []netip.Prefix
 }
 
 func discover(ctx context.Context, policy *hostPolicy, env discoveryEnv) ([]DiscoveredPrinter, []string) {
@@ -87,6 +94,7 @@ func discover(ctx context.Context, policy *hostPolicy, env discoveryEnv) ([]Disc
 		found[key] = d
 	}
 	note := func(text string) { mu.Lock(); notes = append(notes, text); mu.Unlock() }
+	env.policy = policy
 	var wg sync.WaitGroup
 	for _, run := range []func(context.Context, func(DiscoveredPrinter, netip.Addr), func(string), discoveryEnv){discoverBambu, discoverMDNS, probeLocal} {
 		wg.Add(1)
@@ -344,6 +352,19 @@ func parseDNS(msg []byte) ([]dnsRecord, error) {
 
 func probeLocal(ctx context.Context, add func(DiscoveredPrinter, netip.Addr), note func(string), env discoveryEnv) {
 	var targets []netip.Addr
+	seen := map[netip.Addr]bool{}
+	search := func(prefix netip.Prefix) {
+		first := prefix.Masked().Addr()
+		if prefix.Bits() < 31 {
+			first = first.Next()
+		}
+		for ip := first; prefix.Contains(ip) && (prefix.Bits() >= 31 || ip != lastAddr(prefix)); ip = ip.Next() {
+			if !seen[ip] && (env.policy == nil || env.policy.check(ip, false) == "") {
+				seen[ip] = true
+				targets = append(targets, ip)
+			}
+		}
+	}
 	ifaces, _ := net.Interfaces()
 	for _, iface := range ifaces {
 		name := iface.Name
@@ -359,11 +380,11 @@ func probeLocal(ctx context.Context, add func(DiscoveredPrinter, netip.Addr), no
 			}
 			ones, _ := ipnet.Mask.Size()
 			own, _ := netip.AddrFromSlice(ipnet.IP.To4())
-			prefix := netip.PrefixFrom(own, max(ones, 24)).Masked()
-			for ip := prefix.Addr().Next(); prefix.Contains(ip) && ip != lastAddr(prefix); ip = ip.Next() {
-				targets = append(targets, ip)
-			}
+			search(netip.PrefixFrom(own, max(ones, 24)).Masked())
 		}
+	}
+	for _, subnet := range env.subnets {
+		search(subnet.Masked())
 	}
 	roots := x509.NewCertPool()
 	if pem, err := os.ReadFile(filepath.Join(env.resources, "cert", "printer.cer")); err == nil {
@@ -372,7 +393,7 @@ func probeLocal(ctx context.Context, add func(DiscoveredPrinter, netip.Addr), no
 	models := bambuModels(env.catalog)
 	work := make(chan netip.Addr)
 	var wg sync.WaitGroup
-	for i := 0; i < 64; i++ {
+	for range min(512, max(64, len(targets)/2)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

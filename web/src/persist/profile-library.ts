@@ -2,6 +2,7 @@ import { appUrl } from '../app-url';
 import { mutation, responseError } from '../api/access';
 import { LIBRARY_SCHEMA, type LibraryRecords } from '../profiles/records';
 import { setState, type State } from '../state/store';
+import { cachedLibraryAnswer, loadedBuild, rememberLibraryAnswer } from './library-cache';
 
 export interface LibraryProblem { code: string; message: string }
 export interface LibraryHealth { problems: Record<string, LibraryProblem>; notices: LibraryProblem[] }
@@ -25,10 +26,20 @@ export function recordProblems(s: Pick<State, 'libraryHealth' | 'records'>, kind
   return out.filter((t): t is string => !!t);
 }
 
+const healthOf = (answer: LibraryAnswer): LibraryHealth => ({ problems: answer.problems ?? {}, notices: answer.notices ?? [] });
 function adopted(answer: LibraryAnswer): LibraryRecords {
   const doc = checked(answer.document);
-  setState({ libraryHealth: { problems: answer.problems ?? {}, notices: answer.notices ?? [] } });
+  setState({ libraryHealth: healthOf(answer) });
+  const build = loadedBuild();
+  if (build) rememberLibraryAnswer({ schema: LIBRARY_SCHEMA, epoch: doc.epoch ?? '', build }, doc.revision,
+    { document: doc, problems: answer.problems, notices: answer.notices } satisfies LibraryAnswer);
   return doc;
+}
+export async function cachedLibrary(epoch: string): Promise<{ records: LibraryRecords; health: LibraryHealth } | null> {
+  const build = loadedBuild();
+  if (!build) return null;
+  const answer = await cachedLibraryAnswer({ schema: LIBRARY_SCHEMA, epoch, build }) as LibraryAnswer | undefined;
+  return answer ? { records: checked(answer.document), health: healthOf(answer) } : null;
 }
 
 export const CLIENT_OUTDATED = 'PancakeSlicer got an update!';
