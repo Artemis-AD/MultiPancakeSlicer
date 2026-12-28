@@ -54,6 +54,7 @@ jobs:
     permissions:
       contents: write
       packages: write
+      actions: read
     with:
       targets: linux-x64
       image_tags: ${{ needs.tags.outputs.tags }}
