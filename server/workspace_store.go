@@ -26,47 +26,19 @@ import (
 )
 
 type workspaceStore struct {
-	mu             sync.Mutex
-	root           string
-	cached         *workspaceData
-	index          []byte
-	fresh          *workspaceData
-	stamp          [2]int64
-	blocked        error
-	blockedAt      time.Time
-	views          map[string]any
-	leases         map[string]*projectLease
-	watch          sync.Mutex
-	sessionChanged chan struct{}
-	blobs          *blobStore
-}
-
-func (st *workspaceStore) sessionWritten() {
-	st.watch.Lock()
-	if st.sessionChanged != nil {
-		close(st.sessionChanged)
-	}
-	st.sessionChanged = make(chan struct{})
-	st.watch.Unlock()
-}
-
-func (st *workspaceStore) sessionWait() <-chan struct{} {
-	st.watch.Lock()
-	defer st.watch.Unlock()
-	if st.sessionChanged == nil {
-		st.sessionChanged = make(chan struct{})
-	}
-	return st.sessionChanged
-}
-
-func (st *workspaceStore) sessionRevision() uint64 {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	d, err := st.read()
-	if err != nil {
-		return 0
-	}
-	return d.Values["session"].Revision
+	mu        sync.Mutex
+	root      string
+	cached    *workspaceData
+	index     []byte
+	fresh     *workspaceData
+	stamp     [2]int64
+	blocked   error
+	blockedAt time.Time
+	views     map[string]any
+	leases    map[string]*projectLease
+	resume    *resumeTable
+	changed   func(id string, p workspaceProject, session string)
+	blobs     *blobStore
 }
 
 type workspaceProject struct {
@@ -157,13 +129,6 @@ func (d *workspaceData) check() error {
 		}
 	}
 	return nil
-}
-func durableJSON(path string, value any) error {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	return durableWrite(path, raw)
 }
 
 var durableWrites [64]sync.Mutex
@@ -533,7 +498,7 @@ func projectMeta(p workspaceProject) json.RawMessage {
 	raw, _ := json.Marshal(meta)
 	return raw
 }
-func (st *workspaceStore) register(mux *http.ServeMux) {
+func (st *workspaceStore) register(mux router) {
 	st.leaseRoutes(mux)
 	st.folderRoutes(mux)
 	st.thumbnailRoutes(mux)
@@ -724,7 +689,7 @@ func (st *workspaceStore) projectWrite(w http.ResponseWriter, r *http.Request, a
 			return
 		}
 		p, exists := d.Projects[id]
-		if action != "duplicate" && st.leaseConflict(w, id, r.Header.Get(sessionHeader), p.Revision) {
+		if action != "duplicate" && st.leaseConflict(w, id, writeSession(r), p.Revision) {
 			return
 		}
 		if state := workspaceProjectStateOf(p, exists); !workspaceProjectActions[state][action] {
@@ -808,8 +773,8 @@ func (st *workspaceStore) projectWrite(w http.ResponseWriter, r *http.Request, a
 		if !st.commit(w, d, in.OperationID, digest, response) {
 			return
 		}
-		if action == "save" {
-			st.claimLease(id, r.Header.Get(sessionHeader))
+		if st.changed != nil {
+			st.changed(id, next, writeSession(r))
 		}
 		st.pruneVersionFiles(id, next.Versions)
 	})
@@ -913,9 +878,7 @@ func (st *workspaceStore) putValue(w http.ResponseWriter, r *http.Request, kind 
 		}
 		v = workspaceValue{v.Revision + 1, in.Document}
 		d.Values[kind] = v
-		if st.commit(w, d, in.OperationID, digest, map[string]any{"revision": v.Revision, "operationId": in.OperationID}) && kind == "session" {
-			st.sessionWritten()
-		}
+		st.commit(w, d, in.OperationID, digest, map[string]any{"revision": v.Revision, "operationId": in.OperationID})
 	})
 }
 func (st *workspaceStore) assetPath(key string) string {
@@ -1147,52 +1110,4 @@ func (st *workspaceStore) sweepAssets(grace time.Duration) {
 	if removed > 0 {
 		log.Printf("asset sweep: removed %d unreferenced assets", removed)
 	}
-}
-
-func workspaceHasReference(d *workspaceData, id string) bool {
-	if d == nil {
-		return false
-	}
-	var contains func(any) bool
-	contains = func(v any) bool {
-		switch x := v.(type) {
-		case string:
-			return x == id
-		case []any:
-			for _, item := range x {
-				if contains(item) {
-					return true
-				}
-			}
-		case map[string]any:
-			for key, item := range x {
-				if key == id || contains(item) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	check := func(raw json.RawMessage) bool { var v any; return json.Unmarshal(raw, &v) == nil && contains(v) }
-	for _, p := range d.Projects {
-		if check(p.Record) {
-			return true
-		}
-	}
-	for _, draft := range d.Drafts {
-		if check(draft.Document) || check(draft.Metadata) {
-			return true
-		}
-	}
-	for _, v := range d.Values {
-		if check(v.Document) {
-			return true
-		}
-	}
-	for _, raw := range d.Adoptions {
-		if check(raw) {
-			return true
-		}
-	}
-	return false
 }

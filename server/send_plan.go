@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/OrcaSlicer/OrcaSlicer/server/resolve"
@@ -21,49 +23,58 @@ type sendSlot struct {
 	Expected sendMaterial  `json:"expected"`
 	Reported *sendMaterial `json:"reported,omitempty"`
 	tray     *AMSTray
+	material string
+	nozzle   int
+	auto     bool
 }
 
 type sendPlan struct {
 	Slots []sendSlot `json:"slots"`
 }
 
-func sendPlanOf(lib *resolve.Library, req *resolve.Request, destination string, sliced *BambuJobMapping, trays []AMSTray) (sendPlan, error) {
-	if req == nil {
-		return sendPlan{}, fmt.Errorf("This job names no library printer. Slice again.")
-	}
-	printer := lib.Printers[req.Printer]
-	target := lib.Printers[destination]
-	if printer == nil || target == nil || len(req.Slots) != len(req.Filaments) {
-		return sendPlan{}, fmt.Errorf("This job's printer or slots are no longer in your library. Slice again.")
+func sendPlanOf(lib *resolve.Library, req *resolve.Request, sliced *BambuJobMapping, target string, trays []AMSTray, picks map[int]string) sendPlan {
+	var source, destination *resolve.Printer
+	rows := len(sliced.Filaments)
+	if req != nil {
+		source = lib.Printers[req.Printer]
+		destination = lib.Printers[target]
+		rows = max(rows, len(req.Slots))
 	}
 	plan := sendPlan{Slots: []sendSlot{}}
-	for i, id := range req.Slots {
-		row := sendSlot{Filament: i + 1, Slot: id}
+	for i := range rows {
+		row := sendSlot{Filament: i + 1, Slot: fmt.Sprintf("filament%d", i+1), nozzle: -1}
+		if i < len(sliced.Filaments) {
+			row.nozzle = sliced.Filaments[i] - 1
+		}
+		if req != nil && i < len(req.Slots) {
+			row.Slot = req.Slots[i]
+			if source != nil && req.Printer == target {
+				at := source.SlotIndex(row.Slot)
+				if m := source.MixByID(row.Slot); at < 0 && m != nil && len(m.Components) > 0 {
+					at = source.SlotIndex(m.Components[0])
+				}
+				if at >= 0 {
+					row.Tray = source.Slots[at].Tray
+				}
+			}
+		}
 		for _, m := range sliced.Materials {
 			if m.Slot == i+1 {
 				row.Used = m.Object || m.Support
-				row.Expected = sendMaterial{m.Type, m.Color}
+				row.Expected, row.material = sendMaterial{m.Type, m.Color}, m.ID
 			}
 		}
-		at := printer.SlotIndex(id)
-		mix := printer.MixByID(id)
-		if destination == req.Printer {
-			if at < 0 && mix != nil && len(mix.Components) > 0 {
-				at = printer.SlotIndex(mix.Components[0])
-			}
-			if at < 0 {
-				return sendPlan{}, fmt.Errorf("Filament %d's slot is no longer on %s. Slice again.", i+1, printer.Name)
-			}
-			row.Tray = printer.Slots[at].Tray
-		} else if row.Used {
-			if mix != nil || strings.HasPrefix(id, "mix:") {
-				return sendPlan{}, fmt.Errorf("Filament %d is a mix. Slice for %s to use its mix and tray assignments.", i+1, target.Name)
-			}
-			if slot := destinationSlot(target, req.Filaments[i], row.Expected.Color, trays); slot != nil {
+		if row.Used && source != nil && destination != nil && req.Printer != target && i < len(req.Slots) && i < len(req.Filaments) &&
+			source.MixByID(row.Slot) == nil && !strings.HasPrefix(row.Slot, "mix:") {
+			if slot := destinationSlot(destination, req.Filaments[i], row.Expected.Color, trays); slot != nil {
 				row.Slot, row.Tray = slot.ID, slot.Tray
 			}
 		}
 		if row.Used {
+			picked := picks[i+1]
+			if picked != "" {
+				row.Tray = picked
+			}
 			row.State = "assigned"
 			ref, ok := resolve.ParseTray(row.Tray)
 			switch {
@@ -73,18 +84,84 @@ func sendPlanOf(lib *resolve.Library, req *resolve.Request, destination string, 
 				row.State = "mismatch"
 				for k := range trays {
 					if slotID(trays[k]) == ref.String() {
-						row.tray = &trays[k]
-						row.Reported = &sendMaterial{trays[k].Type, trays[k].Color}
-						if trays[k].Type != "" && strings.EqualFold(trays[k].Type, row.Expected.Type) {
-							row.State = "confirmed"
-						}
+						row.use(&trays[k])
 					}
 				}
 			}
+			row.auto = picked == "" && (row.State != "confirmed" || !row.reaches(*row.tray))
 		}
 		plan.Slots = append(plan.Slots, row)
 	}
-	return plan, nil
+	if trays != nil {
+		plan.match(trays)
+	}
+	return plan
+}
+
+func (row *sendSlot) reaches(t AMSTray) bool {
+	return t.Extruder == nil || row.nozzle < 0 || *t.Extruder == row.nozzle
+}
+
+func (row *sendSlot) use(t *AMSTray) {
+	row.tray, row.Tray, row.State = t, slotID(*t), "mismatch"
+	row.Reported = &sendMaterial{t.Type, t.Color}
+	if sameMaterial(t.Type, row.Expected.Type) {
+		row.State = "confirmed"
+	}
+}
+
+func sameMaterial(a, b string) bool {
+	return strings.TrimSpace(a) != "" && strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
+func colorDistance(a, b string) int {
+	ar, ag, ab := flashforgeRGB(a)
+	br, bg, bb := flashforgeRGB(b)
+	return (ar-br)*(ar-br) + (ag-bg)*(ag-bg) + (ab-bb)*(ab-bb)
+}
+
+func (plan sendPlan) match(trays []AMSTray) {
+	used, taken := 0, map[string]bool{}
+	for _, row := range plan.Slots {
+		if row.Used {
+			used++
+		}
+		if row.Used && !row.auto && row.tray != nil {
+			taken[slotID(*row.tray)] = true
+		}
+	}
+	type pair struct {
+		row, tray, distance int
+		other               bool
+	}
+	pairs := func(sameType bool) []pair {
+		out := []pair{}
+		for i, row := range plan.Slots {
+			if !row.Used || !row.auto || !sameType && row.tray != nil && row.tray.Type != "" {
+				continue
+			}
+			for k, t := range trays {
+				if t.Type == "" || sameType && !sameMaterial(t.Type, row.Expected.Type) ||
+					!row.reaches(t) || t.Kind == "external" && t.Extruder == nil && used > 1 {
+					continue
+				}
+				out = append(out, pair{i, k, colorDistance(t.Color, row.Expected.Color), t.FilamentID != row.material})
+			}
+		}
+		slices.SortStableFunc(out, func(a, b pair) int {
+			return cmp.Or(cmp.Compare(a.distance, b.distance), cmp.Compare(boolInt(a.other), boolInt(b.other)), cmp.Compare(boolInt(trays[a.tray].Kind == "external"), boolInt(trays[b.tray].Kind == "external")))
+		})
+		return out
+	}
+	for _, sameType := range []bool{true, false} {
+		for _, p := range pairs(sameType) {
+			if id := slotID(trays[p.tray]); plan.Slots[p.row].auto && !taken[id] {
+				taken[id] = true
+				plan.Slots[p.row].use(&trays[p.tray])
+				plan.Slots[p.row].auto = false
+			}
+		}
+	}
 }
 
 func destinationSlot(printer *resolve.Printer, filament, colour string, trays []AMSTray) *resolve.Slot {

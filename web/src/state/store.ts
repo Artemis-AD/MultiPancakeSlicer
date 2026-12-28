@@ -12,8 +12,8 @@ import type { Config, ConfigValue, JobStatus, PresetType } from '../api/types';
 import type { ProjectPlate } from '../plater/threemf';
 import { OPTIONS, type OptionMode } from '../options';
 import { undo, undoable } from './history';
-import { selectChanges } from './changes';
 import type { PaintKind, Painting } from '../plater/paint';
+import type { Spot } from '../plater/testPiece';
 import type { EngineWarning } from '../engine-warnings';
 import { NOTICES, noticeText, type NoticeCode, type NoticeKind, type NoticeParams } from '../notice-codes';
 import { type ProjectProfileReferences, type ProfileRecovery } from '../profiles/ownership';
@@ -134,9 +134,9 @@ export interface LibraryTarget { type: PresetType; name?: string; edit?: boolean
   stage?: import('../profiles/project-draft').ProfileSave; at: number }
 
 export interface SlideOutTarget { type: PresetType; key: string; setting?: string; aux?: string; at: number }
-export type MainTab = 'projects' | 'prepare' | 'preview' | 'device' | 'library';
+export type MainTab = 'projects' | 'prepare' | 'preview' | 'device' | 'library' | 'settings';
 export type CalibMenu = 'temperature' | 'max-flowrate' | 'pressure-advance' | 'flow-ratio' | 'retraction' | 'cornering' | 'input-shaping-freq' | 'input-shaping-damp' | 'vfa' | 'nonplanar';
-export type Gizmo = 'none' | 'move' | 'rotate' | 'scale' | 'flatten' | 'cut' | 'slant' | 'measure' | 'layers' | 'brimears' | 'boolean' | 'text' | 'svg' | PaintKind;
+export type Gizmo = 'none' | 'move' | 'rotate' | 'scale' | 'flatten' | 'cut' | 'slant' | 'measure' | 'layers' | 'brimears' | 'loads' | 'boolean' | 'text' | 'svg' | PaintKind;
 
 export interface JobView {
   id?: string;
@@ -229,14 +229,15 @@ export interface State {
   selected: Selected | null;
   gizmo: Gizmo;
   uniformScale: boolean;
-  contextMenu: { x: number; y: number; object?: number; instance?: number; volume?: number } | null;
+  keepHoles: boolean;
+  contextMenu: { x: number; y: number; object?: number; instance?: number; volume?: number; spot?: Spot & { instance: number } } | null;
   renaming: number | null;
   meshErrors: Record<number, number>;
   clipboard: PlateObject[];
   processVariant: { layerHeight: number } | null;
   projectMaterials: { colours: string[]; matrix: number[] | null; multiplier: number | null; builds?: { object: number; instance: number }[] } | null;
   flushDialog: boolean;
-  appDialog: 'about' | 'preferences' | 'shortcuts' | 'send' | 'setup' | 'plate' | 'clone' | 'simplify' | 'objectTable' | 'createPrinter' | 'mixed' | 'what' | null;
+  appDialog: 'about' | 'shortcuts' | 'send' | 'setup' | 'plate' | 'clone' | 'stack' | 'simplify' | 'objectTable' | 'createPrinter' | 'mixed' | 'what' | null;
   calibDialog: CalibMenu | `save:${import('../calibration-result').CalibrationTest}` | null;
   printerConnections: PrinterConnections;
   events: LayerEvent[];
@@ -260,6 +261,7 @@ export interface State {
   slideOut: SlideOutTarget | null;
   device: { printer: string; at: number };
   settingsFocus: { type: PresetType; page: string; key: string; nonce: number } | null;
+  appSettings: { category?: import('../app-settings/open').SettingsCategory; focus?: string; at: number };
   sessionDialog: 'recent' | null;
   orientPrompts: Record<number, OrientPrompt>;
   orientDismissed: number[];
@@ -323,11 +325,13 @@ let state: State = {
   developerMode: false,
   mixedTemperatures: false,
   tab: 'prepare',
+  appSettings: { at: 0 },
   dialog: null,
   objects: [],
   selected: null,
   gizmo: 'none',
   uniformScale: true,
+  keepHoles: false,
   contextMenu: null,
   renaming: null,
   meshErrors: {},
@@ -363,7 +367,7 @@ let state: State = {
   sessionDialog: null,
 };
 
-const SLICE_INPUTS = ['objects', 'projectPlates', 'plateIndex', 'project', 'projectMaterials', 'projectPresets', 'events', 'wipeTowerPos',
+export const SLICE_INPUTS = ['objects', 'projectPlates', 'plateIndex', 'project', 'projectMaterials', 'projectPresets', 'events', 'wipeTowerPos',
   'printer', 'process', 'processVariant', 'dirty', 'filamentEdits', 'mixedTemperatures', 'records', 'resolved', 'catalogReads',
 ] as const satisfies readonly (keyof State)[];
 const sliceInputsChanged = (a: State, b: State) => SLICE_INPUTS.some((k) => a[k] !== b[k])
@@ -387,7 +391,7 @@ export function setState(patch: Partial<State> | ((s: State) => Partial<State>))
   const edited = sliceInputsChanged(state, next), { job } = next;
   next.docRevision = state.docRevision + Number(edited);
   const checked = !edited && !state.job.stale && state.job.plateSignature === job.plateSignature;
-  if (job.plateSignature && !job.stale && !checked && job.plateSignature !== plateSignature(next)) next.job = { ...job, stale: true };
+  if (job.plateSignature && !job.stale && !checked && job.plateSignature !== plateSignature(next)) next = { ...next, job: { ...job, stale: true } };
   state = next;
   if ((app.get().value === 'empty' && next.objects.length) || (app.get().value === 'ready' && !next.objects.length))
     app.send({ type: 'DOCUMENT', hasObjects: next.objects.length > 0 });
@@ -409,8 +413,6 @@ let nextId = 1;
 export const newId = () => nextId++;
 export const reserveIds = (max: number) => { nextId = Math.max(nextId, max + 1); };
 
-export const DEMO_MODELS = ['Bambu Lab A1 mini', 'Bambu Lab A1', 'Bambu Lab P1S', 'Prusa MINI', 'Prusa MINI IS', 'Prodcan3 5-axis BC table', 'Fairino FR3 cell'];
-export const DEFAULT_PRINTER = 'Bambu Lab A1 mini 0.4 nozzle';
 
 
 export function resolvePreset(s: State, type: PresetType, key: string) { return resolvedProfile(s, type, key); }
@@ -499,10 +501,6 @@ export function resetOption(type: PresetType, key: string, slot = 0) {
   }));
 }
 
-export function hasUnsavedEdits(s: State, type: PresetType, slot: number) {
-  if (!selectChanges(s, type, slot).some((c) => c.scope === 'project' && c.owner.plate === undefined)) return false;
-  return type !== 'filament' || !slotFilaments(s).some((f, i) => i !== slot && f === slotFilaments(s)[slot]);
-}
 
 
 export interface NoticeEntry { id: number; message: string; kind: NoticeKind }
@@ -512,7 +510,7 @@ type NoticeArgs<C extends NoticeCode> = NoticeParams<C> extends undefined ? [par
 export function logNotice<C extends NoticeCode>(code: C, ...[params]: NoticeArgs<C>) {
   recordNotice(noticeText(code, params as NoticeParams<C>), NOTICES[code].kind);
 }
-function recordNotice(message: string, kind: NoticeKind) {
+export function recordNotice(message: string, kind: NoticeKind) {
   setState((s) => ({ noticeLog: [...s.noticeLog.slice(-99), { id: (s.noticeLog.at(-1)?.id ?? 0) + 1, message, kind }] }));
 }
 
@@ -563,6 +561,13 @@ export function updateInstance(objectId: number, instanceId: number, patch: Part
     objects: s.objects.map((o) =>
       o.id === objectId ? { ...o, instances: o.instances.map((i) => (i.id === instanceId ? { ...i, ...patch } : i)) } : o,
     ),
+  })));
+}
+
+export function updateInstances(name: string, picked: (o: PlateObject, i: Instance) => boolean, patch: (i: Instance) => Partial<Instance>) {
+  undoable(name, () => setState((s) => ({
+    objects: s.objects.map((o) => o.instances.some((i) => picked(o, i))
+      ? { ...o, instances: o.instances.map((i) => (picked(o, i) ? { ...i, ...patch(i) } : i)) } : o),
   })));
 }
 

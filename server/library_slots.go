@@ -256,14 +256,6 @@ func slotLayout(feed resolve.Feed, want []int) ([]resolve.Unit, []string, bool) 
 	return units, trays, len(units) <= feed.MaxUnits
 }
 
-func slotTrays(slots []map[string]json.RawMessage) []string {
-	out := make([]string, len(slots))
-	for i, s := range slots {
-		out[i] = stringValue(s["tray"])
-	}
-	return out
-}
-
 func oneBased(want []int) []int {
 	out := make([]int, len(want))
 	for i, e := range want {

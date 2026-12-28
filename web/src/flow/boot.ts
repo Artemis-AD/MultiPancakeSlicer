@@ -1,4 +1,4 @@
-import { getState, setState, subscribeStore, toast } from '../state/store';
+import { getState, recordNotice, setState, subscribeStore, toast } from '../state/store';
 import { documentGeneration, onLeaveDocument } from '../state/history';
 import { plateSignature } from '../slice-input';
 import { followJob, job, jobTerminal, type TrackedJob } from './job';
@@ -7,9 +7,11 @@ import { probeEngine } from './engine-health';
 import { initialiseRecovery, readRecovery, recoverySignature, rememberRecovery } from './recovery';
 import { restorePrinterSend, printerSend } from './transfer';
 import { startSliceTracking } from './slice';
+import { startAutoSlice } from './auto-slice';
 import { loadSource } from './viewer';
 
 let adoptTracking = () => {};
+let resumed = false;
 let started = false, active: ReturnType<typeof followJob> | null = null;
 export async function retryTrackedJob() {
   try { adoptTracking(); await active?.retry(); } catch (e) { toast('job_retry_failed', { detail: e instanceof Error ? e.message : '' }); }
@@ -26,7 +28,7 @@ export async function startFlows() {
   const watch = (tracked: TrackedJob, seq = -1, restoring = false) => {
     const api = getState().api;
     if (!api || api.mock) return;
-    active?.stop(); seenId = tracked.id;
+    active?.stop(); seenId = tracked.id; resumed = restoring;
     let recovering = restoring;
     adoptTracking = () => { recovering = true; };
     const ownGeneration = documentGeneration(), ownProject = tracked.projectId;
@@ -55,6 +57,7 @@ export async function startFlows() {
       failed: (message) => {
         if (!current()) return;
         if (recovering) setState((s) => ({ job: { ...s.job, state: 'failed', error: message } }));
+        if (['prepare', 'preview'].includes(getState().tab)) return recordNotice(message, 'error');
         toast('tracked_job_failed', { detail: message }, { action: { label: 'Retry', run: () => void retryTrackedJob() } });
       },
     });
@@ -80,11 +83,11 @@ export async function startFlows() {
   };
   subscribeStore(observe); observe();
   onLeaveDocument(() => {
-    if (active && !jobTerminal(job.get().value)) void active.cancel().catch(() => {});
+    if (active && !resumed && !jobTerminal(job.get().value)) void active.cancel().catch(() => {});
     active?.stop(); active = null; seenId = undefined;
     if (!jobTerminal(job.get().value)) job.send({ type: 'RESET' });
     rememberRecovery({ job: undefined, send: undefined });
     printerSend.reset(); loadSource(null);
   });
-  startSliceTracking(); restorePrinterSend(); void probeEngine();
+  startSliceTracking(); startAutoSlice(); restorePrinterSend(); void probeEngine();
 }

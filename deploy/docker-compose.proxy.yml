@@ -10,8 +10,6 @@ services:
     expose:
       - "6868"
     environment:
-      ORCA_WEB_MAX_JOBS: "2"
-      ORCA_WEB_PRINTER_NETWORK: lan
       ORCA_WEB_TRUSTED_PROXIES: 172.16.0.0/12  # Docker bridge range; Caddy's X-Forwarded-For is trusted
       ORCA_WEB_BEARER_TOKEN: ${PANCAKE_TOKEN:?set PANCAKE_TOKEN to an access token of 20+ characters}
     volumes:

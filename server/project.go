@@ -23,8 +23,8 @@ type projectInstance struct {
 	Delta     []float64 `json:"transform"`
 }
 
-func projectTransformsWorkaround(ctx context.Context, path string, edits []projectInstance) error {
-	source, err := savedProjectInstances(ctx, path)
+func projectTransformsWorkaround(ctx context.Context, parts modelParts, path string, edits []projectInstance) error {
+	source, err := savedProjectInstances(ctx, parts, path)
 	if err != nil {
 		return err
 	}
@@ -223,7 +223,9 @@ func rewriteProject(path string, match func(name string) bool, edit func(data []
 			break
 		}
 		var w io.Writer
-		w, err = dst.CreateHeader(&f.FileHeader)
+		header := f.FileHeader
+		header.Method = zip.Store
+		w, err = dst.CreateHeader(&header)
 		if err != nil {
 			break
 		}
@@ -233,9 +235,6 @@ func rewriteProject(path string, match func(name string) bool, edit func(data []
 	}
 	if closeErr := dst.Close(); err == nil {
 		err = closeErr
-	}
-	if err == nil {
-		err = tmp.Sync()
 	}
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
@@ -249,10 +248,10 @@ func rewriteProject(path string, match func(name string) bool, edit func(data []
 	if err = os.Rename(name, path); err != nil {
 		return false, err
 	}
-	return found, syncWorkspaceDirectory(filepath.Dir(path))
+	return found, nil
 }
 
-func savedProjectInstances(ctx context.Context, path string) ([]projectInstance, error) {
+func savedProjectInstances(ctx context.Context, parts modelParts, path string) ([]projectInstance, error) {
 	src, err := openProject(ctx, path)
 	if err != nil {
 		return nil, err
@@ -262,58 +261,61 @@ func savedProjectInstances(ctx context.Context, path string) ([]projectInstance,
 		if !strings.HasSuffix(strings.ToLower(f.Name), ".model") {
 			continue
 		}
-		r, err := f.Open()
-		if err != nil {
+		var out []projectInstance
+		if _, err := parts.read(src, f, func(d *xml.Decoder) (err error) {
+			out, err = buildInstances(d)
+			return err
+		}); err != nil {
 			return nil, err
 		}
-		decoder := src.decoder(r)
-		var out []projectInstance
-		inBuild := false
-		for {
-			token, parseErr := decoder.Token()
-			if parseErr == io.EOF {
-				break
-			}
-			if parseErr != nil {
-				r.Close()
-				return nil, parseErr
-			}
-			switch t := token.(type) {
-			case xml.StartElement:
-				if t.Name.Local == "build" {
-					inBuild = true
-				}
-				if inBuild && t.Name.Local == "item" {
-					state := projectInstance{}
-					for _, a := range t.Attr {
-						if a.Name.Local == "transform" {
-							state.Transform = a.Value
-						}
-						if a.Name.Local == "objectid" {
-							state.Object = a.Value
-						}
-						if a.Name.Local == "printable" {
-							v := a.Value != "0"
-							state.Printable = &v
-						}
-					}
-					if state.Transform == "" {
-						state.Transform = "1 0 0 0 1 0 0 0 1 0 0 0"
-					}
-					out = append(out, state)
-				}
-			case xml.EndElement:
-				if t.Name.Local == "build" {
-					inBuild = false
-				}
-			}
-		}
-		r.Close()
 		if len(out) > 0 {
 			return out, nil
 		}
 	}
 	return nil, fmt.Errorf("project has no build items")
+}
+
+func buildInstances(decoder *xml.Decoder) ([]projectInstance, error) {
+	var out []projectInstance
+	inBuild := false
+	for {
+		token, parseErr := decoder.Token()
+		if parseErr == io.EOF {
+			return out, nil
+		}
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		switch t := token.(type) {
+		case xml.StartElement:
+			if t.Name.Local == "build" {
+				inBuild = true
+			}
+			if inBuild && t.Name.Local == "item" {
+				state := projectInstance{}
+				for _, a := range t.Attr {
+					if a.Name.Local == "transform" {
+						state.Transform = a.Value
+					}
+					if a.Name.Local == "objectid" {
+						state.Object = a.Value
+					}
+					if a.Name.Local == "printable" {
+						v := a.Value != "0"
+						state.Printable = &v
+					}
+				}
+				if state.Transform == "" {
+					state.Transform = "1 0 0 0 1 0 0 0 1 0 0 0"
+				}
+				out = append(out, state)
+			}
+		case xml.EndElement:
+			if t.Name.Local == "build" {
+				inBuild = false
+			}
+		}
+	}
 }
 
 func writeProjectEdits(dir string, files []string, uploaded map[string]bool, raw string) error {
@@ -372,7 +374,7 @@ func writeProjectEdits(dir string, files []string, uploaded map[string]bool, raw
 	return os.WriteFile(filepath.Join(dir, "edits.json"), data, 0600)
 }
 
-func projectEditBounds(ctx context.Context, dir, project string, plate int) (map[int]bool, string, error) {
+func projectEditBounds(ctx context.Context, parts modelParts, dir, project string, plate int) (map[int]bool, string, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "edits.json"))
 	if err != nil {
 		return nil, "", err
@@ -383,7 +385,7 @@ func projectEditBounds(ctx context.Context, dir, project string, plate int) (map
 	if err := json.Unmarshal(data, &list); err != nil {
 		return nil, "", err
 	}
-	items, err := savedProjectInstances(ctx, filepath.Join(dir, project))
+	items, err := savedProjectInstances(ctx, parts, filepath.Join(dir, project))
 	if err != nil {
 		return nil, "", err
 	}

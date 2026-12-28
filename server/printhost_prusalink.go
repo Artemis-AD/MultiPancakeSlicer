@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
+	"time"
 )
 
 type prusalinkDriver struct{ baseDriver }
@@ -28,9 +30,6 @@ func (d prusalinkDriver) validate(p *PrinterConfig, resources string) error {
 	if p.Auth == "digest" && p.Username == "" {
 		return errors.New("HTTP Digest login needs a username!")
 	}
-	if p.Storage == "" {
-		p.Storage = "usb"
-	}
 	return nil
 }
 
@@ -47,8 +46,14 @@ func (prusalinkDriver) send(ctx context.Context, u *upload) (string, error) {
 	if err := h.preflight(ctx, base.JoinPath("/api/version").String()); err != nil {
 		return "", err
 	}
+	storage := u.printer.Storage
+	if storage == "" {
+		if storage, err = prusaLinkStorage(ctx, h, base); err != nil {
+			return "", err
+		}
+	}
 	resp, err := h.upload(u, func(body io.Reader) (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, "PUT", base.JoinPath("api/v1/files", u.printer.Storage, u.filename).String(), body)
+		req, err := http.NewRequestWithContext(ctx, "PUT", base.JoinPath("api/v1/files", storage, u.filename).String(), body)
 		if err != nil {
 			return nil, err
 		}
@@ -65,6 +70,39 @@ func (prusalinkDriver) send(ctx context.Context, u *upload) (string, error) {
 	}
 	resp.Body.Close()
 	return u.done(), nil
+}
+
+func prusaLinkStorage(ctx context.Context, h *hostSession, base *url.URL) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var reply struct {
+		Storages []struct {
+			Path      string `json:"path"`
+			Available bool   `json:"available"`
+			ReadOnly  bool   `json:"read_only"`
+		} `json:"storage_list"`
+	}
+	code, err := h.call(ctx, "GET", base.JoinPath("api/v1/storage").String(), nil, &reply)
+	if code == 404 {
+		return "usb", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	fallback := ""
+	for _, s := range reply.Storages {
+		name := strings.Trim(s.Path, "/")
+		if name == "" || s.ReadOnly {
+			continue
+		}
+		if s.Available {
+			return name, nil
+		}
+		if fallback == "" {
+			fallback = name
+		}
+	}
+	return cmpOr(fallback, "usb"), nil
 }
 
 func (prusalinkDriver) status(ctx context.Context, mon *monitor, secret string) error {
@@ -85,6 +123,8 @@ func statusPrusalink(ctx context.Context, h *hostSession, base *url.URL) (Printe
 			NozzleTarget *float64 `json:"target_nozzle"`
 			Bed          *float64 `json:"temp_bed"`
 			BedTarget    *float64 `json:"target_bed"`
+			Speed        *int     `json:"speed"`
+			Flow         *int     `json:"flow"`
 		} `json:"printer"`
 	}
 	if _, err := h.call(ctx, "GET", base.JoinPath("/api/v1/status").String(), nil, &status); err != nil {
@@ -92,6 +132,7 @@ func statusPrusalink(ctx context.Context, h *hostSession, base *url.URL) (Printe
 	}
 	pr := status.Printer
 	st.Detail = pr.State
+	st.SpeedPercent, st.FlowPercent = pr.Speed, pr.Flow
 	st.State = map[string]string{"IDLE": "idle", "READY": "idle", "PRINTING": "printing", "PAUSED": "paused", "FINISHED": "finished", "STOPPED": "idle", "ERROR": "failed", "ATTENTION": "failed", "BUSY": "busy"}[pr.State]
 	if pr.Nozzle != nil {
 		st.Nozzle = &Temp{*pr.Nozzle, deref(pr.NozzleTarget)}

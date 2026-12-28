@@ -155,12 +155,15 @@ func (duetDriver) controlDevice(ctx context.Context, _ *Server, p *PrinterConfig
 	return nil, duetGcode(ctx, h, base, gcode)
 }
 
+const duetIdlePoll = 5 * time.Second
+
 func (duetDriver) status(ctx context.Context, mon *monitor, secret string) error {
 	h, base, _, err := duetSession(ctx, mon.cfg, secret)
 	if err != nil {
 		return err
 	}
 	defer duetDisconnect(h, base)
+	mon.idlePoll = duetIdlePoll
 	return mon.poll(ctx, 10*time.Second, func(ctx context.Context) (PrinterStatus, error) { return statusDuet(ctx, h, base) })
 }
 

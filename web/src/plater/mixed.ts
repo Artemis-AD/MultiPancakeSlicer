@@ -1,6 +1,5 @@
 import { effectiveConfig, getState, setState, type Mix, type PlateObject, type State } from '../state/store';
 import { undoable } from '../state/history';
-import type { Config } from '../api/types';
 import { filamentColor } from './filamentColor';
 import { remapObject } from '../components/RemapFilaments';
 import { blend } from './mixColour';
@@ -122,21 +121,6 @@ export function addPhysical(colour?: string, name?: string) {
   });
 }
 
-export function removePhysical() {
-  undoable('Remove filament', () => {
-    const st = getState(), strip = stripOf(st), p = physicalCount(st), n = strip.filaments.length;
-    if (p <= 1) return;
-    const ids = [...strip.ids], filaments = [...strip.filaments], colours = [...strip.colours];
-    ids.splice(p - 1, 1);
-    filaments.splice(p - 1, 1);
-    colours.splice(p - 1, 1);
-    const mixes = Object.fromEntries(Object.entries(shifted(strip.mixes, p, -1)).map(([i, m]) =>
-      [i, { ...m, components: m.components.map((c) => (c === p ? 0 : c > p ? c - 1 : c)) }]));
-    const kept = Array.from({ length: n }, (_, k) => k).filter((k) => k !== p - 1);
-    setState(remapAll(st, Array.from({ length: n }, (_, k) => (k === p - 1 ? 1 : k >= p ? k : k + 1))));
-    writeStrip({ ids, filaments, colours, mixes }, 'Remove filament', st, retainedFlushing(st, kept));
-  });
-}
 
 export function recommendations(s: State, three: boolean): Mix[] {
   const byType = new Map<string, number[]>();
@@ -155,17 +139,3 @@ export function recommendations(s: State, three: boolean): Mix[] {
   return out.slice(0, 100);
 }
 
-export function readMixes(c: Config): Record<number, Mix> {
-  const at = (k: string, i: number) => { const v = c[k]; return String(Array.isArray(v) ? v[i] ?? '' : ''); };
-  const on = (k: string, i: number) => ['1', 'true'].includes(at(k, i));
-  const mixes: Record<number, Mix> = {};
-  const n = Array.isArray(c.filament_is_mixed) ? c.filament_is_mixed.length : 0;
-  for (let i = 0; i < n; i++) if (on('filament_is_mixed', i)) {
-    const components = at('filament_mixed_components', i).split(',').filter(Boolean).map(Number);
-    let ratios = at('filament_mixed_sublayer_ratios', i).split(',').filter(Boolean).map((r) => Math.trunc(Number(r) * 100 + 0.5));
-    if (ratios.length !== components.length) ratios = components.map((_, k) => Math.trunc(100 / components.length) + (k ? 0 : 100 % components.length));
-    const gradient = on('filament_mixed_gradient', i) ? (at('filament_mixed_gradient_range', i).startsWith('0.1') ? 1 : 0) : null;
-    mixes[i] = { components, ratios, gradient, perPart: on('filament_mixed_gradient_per_part', i) };
-  }
-  return mixes;
-}

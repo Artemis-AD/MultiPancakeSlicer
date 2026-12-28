@@ -70,7 +70,7 @@ func flashforgeDial(ctx context.Context, p *PrinterConfig) (*flashforgeConsole, 
 	if err != nil {
 		return nil, err
 	}
-	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", target)
+	conn, err := printerDialer().DialContext(ctx, "tcp", target)
 	if err != nil {
 		return nil, netError(err, "the printer")
 	}
@@ -166,7 +166,7 @@ func flashforgeClient(ctx context.Context, p *PrinterConfig) (*http.Client, stri
 		return nil, "", err
 	}
 	dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
-		conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", target)
+		conn, err := printerDialer().DialContext(ctx, "tcp", target)
 		if err == nil {
 			limitSendBuffer(conn)
 		}

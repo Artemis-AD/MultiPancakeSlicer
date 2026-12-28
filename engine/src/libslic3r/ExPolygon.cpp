@@ -1,4 +1,5 @@
 #include "BoundingBox.hpp"
+#include "SVG.hpp"
 #include "ExPolygon.hpp"
 #include "Geometry/MedialAxis.hpp"
 #include "Point.hpp"
@@ -173,14 +174,7 @@ bool ExPolygon::overlaps(const ExPolygon &other) const
     svg.draw_outline(other, "blue");
     #endif
 
-    Polylines pl_out = intersection_pl(to_polylines(other), *this);
-
-    #if 0
-    svg.draw(pl_out, "red");
-    #endif
-
-    return ! pl_out.empty() ||
-           other.contains(this->contour.points.front());
+    return other.contains(this->contour.points.front()) || ! intersection_pl(to_polylines(other), *this).empty();
 }
 
 bool overlaps(const ExPolygons& expolys1, const ExPolygons& expolys2)
