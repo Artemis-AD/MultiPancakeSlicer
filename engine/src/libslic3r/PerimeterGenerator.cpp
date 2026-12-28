@@ -2702,6 +2702,10 @@ void PerimeterGenerator::process_arachne()
 
             if (uncovered) {
                 const bool     clip_walls_over_top = top_fill_replaces_inner_walls(*this->config);
+                if (!clip_walls_over_top && !top_expolygons.empty()) {
+                    const float overlap = scaled<float>(config->top_bottom_infill_wall_overlap.get_abs_value(unscale<double>(perimeter_spacing)));
+                    top_expolygons = intersection_ex(infill_contour, closing_ex(top_expolygons, 0.5f * perimeter_width + overlap));
+                }
                 const Polygons inner_region        = to_polygons(offset_ex(clip_walls_over_top ? infill_contour
                                                                                                : diff_ex(infill_contour, top_expolygons),
                                                                           wall_0_inset));
