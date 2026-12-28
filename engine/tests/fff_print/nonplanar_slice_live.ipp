@@ -136,7 +136,7 @@ void LiveSession::forget_plate()
 
 Model LiveSession::load(const Args &args, PlateLayout &layout, const DynamicPrintConfig &config)
 {
-    static const std::set<std::string> with_value = { "--datadir", "--json", "-o", "--output", "--moves-out", "--gcode-3mf", "--set-file", "--plate",
+    static const std::set<std::string> with_value = { "--datadir", "--json", "--preflight-json", "-o", "--output", "--moves-out", "--gcode-3mf", "--set-file", "--plate",
                                                       "--stage-cache", "--stage-cache-max-mb", "--process", "--config-out", "--head-out", "--set" };
     static const std::set<std::string> plain      = { "--progress", "--moves-extended", "--surface-grid" };
     nlohmann::json                     key;
