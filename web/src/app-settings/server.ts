@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { checkForUpdates } from '../update-check';
 import { appUrl } from '../app-url';
 import { mutation, responseError } from '../api/access';
 
@@ -59,6 +60,7 @@ export function saveServerSetting(key: string, value: SettingValue | null): Prom
       const data = await r.json() as ServerSettings;
       if (edits.get(key) === value) edits.delete(key);
       publish({ data: withEdits(data) });
+      if (key === 'release_feed') void checkForUpdates();
     } catch (e) {
       if (edits.get(key) !== value) return;
       edits.delete(key);
