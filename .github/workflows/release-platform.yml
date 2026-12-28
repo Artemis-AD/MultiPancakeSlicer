@@ -10,17 +10,14 @@ on:
       tag: {type: string, default: 'v0.0.0-main'}
       publish: {type: boolean, default: false}
       engine-artifact: {type: string, default: ''}
-      reference-artifact: {type: string, default: ''}
-      web-artifact: {type: string, default: ''}
+      web-artifact: {type: string, required: true}
       build-reference: {type: boolean, default: false}
       reference-only: {type: boolean, default: false}
-    outputs:
-      prebuilt-artifact: {value: '${{ jobs.platform.outputs.prebuilt-artifact }}'}
     secrets:
       DOCKERHUB_USERNAME: {required: false}
       DOCKERHUB_TOKEN: {required: false}
 
-permissions: {contents: write, packages: write}
+permissions: {contents: write, packages: write, actions: read}
 
 env:
   TAG: ${{ inputs.tag }}
@@ -35,8 +32,6 @@ jobs:
     name: ${{ inputs.reference-only && 'Engine reference' || inputs.target }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
-    outputs:
-      prebuilt-artifact: ${{ steps.upload-reference.outputs.artifact-id }}
     defaults:
       run: {shell: bash}
     steps:
@@ -52,7 +47,7 @@ jobs:
           rc=0; .github/scripts/build/prebuilt.sh fetch "${{ steps.keys.outputs.reference }}" desktop/build/reference || rc=$?
           case $rc in 0) echo "hit=true" >> "$GITHUB_OUTPUT" ;; 3) echo "hit=false" >> "$GITHUB_OUTPUT" ;; *) exit $rc ;; esac
       - uses: actions/setup-node@v6
-        if: "!inputs.reference-only || (steps.refcheck.outputs.hit == 'false' && inputs.web-artifact == '')"
+        if: "!inputs.reference-only"
         with: {node-version: '26', cache: npm, cache-dependency-path: desktop/package-lock.json}
       - uses: actions/setup-go@v6
         if: "!inputs.reference-only || steps.refcheck.outputs.hit == 'false'"
@@ -88,36 +83,21 @@ jobs:
         if: inputs.engine-artifact != '' && (!inputs.reference-only || steps.refcheck.outputs.hit == 'false')
         uses: actions/download-artifact@v8
         with: {artifact-ids: '${{ inputs.engine-artifact }}', path: '${{ env.PREBUILT_ARTIFACT_DIR }}'}
-      - name: Download reference
-        if: "!inputs.reference-only && inputs.reference-artifact != ''"
-        uses: actions/download-artifact@v8
-        with: {artifact-ids: '${{ inputs.reference-artifact }}', path: '${{ env.PREBUILT_ARTIFACT_DIR }}'}
       - name: Download web build
-        if: inputs.web-artifact != '' && (!inputs.reference-only || steps.refcheck.outputs.hit == 'false')
+        if: "!inputs.reference-only || steps.refcheck.outputs.hit == 'false'"
         uses: actions/download-artifact@v8
         with: {artifact-ids: '${{ inputs.web-artifact }}', path: web/dist}
-      - name: Fetch engine, deps and reference
-        id: fetch
+      - name: Fetch engine and dependencies
         if: "!inputs.reference-only || steps.refcheck.outputs.hit == 'false'"
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           .github/scripts/build/prebuilt.sh fetch "${{ steps.keys.outputs.engine }}" build-native/tool
           .github/scripts/build/prebuilt.sh fetch "${{ steps.keys.outputs.deps }}" engine/deps/build
-          if [ "${{ inputs.reference-only }}" = true ]; then echo "new-reference=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          rc=0; .github/scripts/build/prebuilt.sh fetch "${{ steps.keys.outputs.reference }}" desktop/build/reference || rc=$?
-          if [ $rc = 3 ] && [ "${{ inputs.build-reference }}" = true ]; then echo "new-reference=true" >> "$GITHUB_OUTPUT"; else exit $rc; fi
       - name: Install desktop dependencies
-        if: "!inputs.reference-only || (steps.refcheck.outputs.hit == 'false' && inputs.web-artifact == '')"
+        if: "!inputs.reference-only"
         run: |
-          if [ "${{ inputs.reference-only }}" != true ]; then
-            npm ci --prefix desktop --no-audit --no-fund
-            if [ "$PUBLISH" = true ]; then npm pkg set version="${TAG#v}" --prefix desktop; fi
-          fi
-          if [ -z "${{ inputs.web-artifact }}" ]; then
-            npm ci --prefix web --no-audit --no-fund
-            if [ "$PUBLISH" = true ]; then npm pkg set version="${TAG#v}" --prefix web; fi
-            npm run build --prefix web
-          fi
+          npm ci --prefix desktop --no-audit --no-fund
+          if [ "$PUBLISH" = true ]; then npm pkg set version="${TAG#v}" --prefix desktop; fi
       - name: Bundle engine shared libraries
         if: inputs.os == 'linux' && (!inputs.reference-only || steps.refcheck.outputs.hit == 'false')
         run: |
@@ -127,6 +107,28 @@ jobs:
           done
           for l in build-native/tool/lib/*; do patchelf --set-rpath '$ORIGIN' "$l"; done
           patchelf --set-rpath '$ORIGIN/lib' build-native/tool/nonplanar_slice_tool
+      - name: Get the engine reference
+        id: reference
+        if: "!inputs.reference-only"
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          while (( SECONDS < 900 )); do
+            rc=0; .github/scripts/build/prebuilt.sh fetch "${{ steps.keys.outputs.reference }}" desktop/build/reference || rc=$?
+            case $rc in
+              0) exit 0 ;;
+              3) if [ "${{ inputs.build-reference }}" = true ]; then echo "create=true" >> "$GITHUB_OUTPUT"; exit 0; fi ;;
+              *) exit "$rc" ;;
+            esac
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+              if gh run download "$GITHUB_RUN_ID" --name "prebuilt-reference-$GITHUB_RUN_ATTEMPT" --dir "$PREBUILT_ARTIFACT_DIR"; then
+                .github/scripts/build/prebuilt.sh fetch "${{ steps.keys.outputs.reference }}" desktop/build/reference
+                exit 0
+              fi
+            fi
+            sleep 15
+          done
+          echo "::error::Engine reference was not published within 15 minutes"
+          exit 1
       - name: Qualify and stage payload
         if: "!inputs.reference-only || steps.refcheck.outputs.hit == 'false'"
         run: |
@@ -137,11 +139,10 @@ jobs:
             --tool "build-native/tool/nonplanar_slice_tool${suffix}" --reference desktop/build/reference \
             --engine-source "${{ steps.keys.outputs.source }}" "${extra[@]}"
       - name: Publish new reference
-        if: steps.fetch.outputs.new-reference == 'true'
+        if: steps.refcheck.outputs.hit == 'false' || steps.reference.outputs.create == 'true'
         env: {GH_TOKEN: '${{ github.token }}'}
         run: .github/scripts/build/prebuilt.sh publish "${{ steps.keys.outputs.reference }}" desktop/build/reference .
       - name: Upload reference
-        id: upload-reference
         if: inputs.reference-only && github.event_name == 'pull_request' && steps.refcheck.outputs.hit == 'false'
         uses: actions/upload-artifact@v7
         with:
