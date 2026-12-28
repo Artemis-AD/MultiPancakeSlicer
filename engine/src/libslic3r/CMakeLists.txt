@@ -523,6 +523,8 @@ set(libslic3r_sources
     JointGaps.cpp
     JointGaps.hpp
     Layer.cpp
+    LiveLayer.cpp
+    LiveLayer.hpp
     Layer.hpp
     AllowedWorkers.hpp
     LayerWorkQueue.hpp

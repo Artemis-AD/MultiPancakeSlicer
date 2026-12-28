@@ -329,6 +329,7 @@ Model read_input(const std::string &file)
                  "       [--stage-cache DIR [--stage-cache-max-mb N]]\n"
                  "       [--preflight-json OUT.json]   (check the finished G-code for faults that ruin a print)\n"
                  "       nonplanar_slice_tool --preflight-gcode IN.gcode --preflight-json OUT.json   (check a G-code file, no slice)\n"
+                 "       nonplanar_slice_tool --serve   (one JSON request per line on stdin: {\"id\", \"args\", \"focus\", \"files\"} or {\"cancel\"}; keeps the plate in memory)\n"
                  "       [--research NAME=VALUE]...   (a research switch, Nonplanar/Research.hpp; the engine reads no environment)\n"
                  "       (plate JSON objects take \"plate\": N; a plate JSON of several plates slices with --plate-index N)\n"
                  "       (plate JSON objects and volumes take \"paint\"; plate JSON objects take \"layer_height_profile\")\n"
@@ -2124,6 +2125,7 @@ struct PlateLayout
     std::optional<DynamicPrintConfig>                       settings;
     bool                                                   project_settings = false;
     bool                                                   implicit_plate_settings = true;
+    std::vector<DynamicPrintConfig>                         object_configs;
 };
 
 Model read_painted_input(const fs::path &file)
@@ -2767,7 +2769,8 @@ ModelVolume *add_plate_volume(ModelObject &object, const nlohmann::json &v, Plat
     return volume;
 }
 
-ModelObject *add_plate_object(Model &model, const nlohmann::json &entry, PlateFiles &files, const DynamicPrintConfig &config, bool native_profile = false)
+ModelObject *add_plate_object(Model &model, const nlohmann::json &entry, PlateFiles &files, const DynamicPrintConfig &config, bool native_profile = false,
+                              std::vector<DynamicPrintConfig> *before_settings = nullptr)
 {
     if (!entry.contains("file") && !entry.contains("volumes"))
         throw std::runtime_error("plate object " + std::to_string(model.objects.size() + 1) + " needs a file or volumes");
@@ -2799,6 +2802,8 @@ ModelObject *add_plate_object(Model &model, const nlohmann::json &entry, PlateFi
     }
     if (const int extruder = entry.value("extruder", 0); extruder > 0)
         object->config.set("extruder", extruder);
+    if (before_settings != nullptr)
+        before_settings->push_back(object->config.get());
     if (entry.contains("settings"))
         apply_plate_settings(object->config, entry.at("settings"));
     for (const nlohmann::json &r : entry.value("ranges", nlohmann::json::array())) {
@@ -2850,25 +2855,34 @@ ModelObject *add_plate_object(Model &model, const nlohmann::json &entry, PlateFi
     return object;
 }
 
-Model load_plate(const std::string &path, PlateLayout &layout, const DynamicPrintConfig &config, bool allow_empty = false)
+nlohmann::json read_plate(const std::string &path)
 {
     boost::nowide::ifstream in(path);
-    const nlohmann::json    j = nlohmann::json::parse(in);
+    return nlohmann::json::parse(in);
+}
+
+void read_plate_settings(const nlohmann::json &j, PlateLayout &layout)
+{
+    if (!j.contains("settings"))
+        return;
+    layout.settings.emplace();
+    for (const auto &[key, value] : j.at("settings").items()) {
+        ConfigOption *option = layout.settings->option(key, true);
+        if (!option || !value.is_string() || !option->deserialize(value.get<std::string>()))
+            throw std::runtime_error("invalid native plate setting: " + key);
+    }
+    layout.project_settings = j.value("project_settings", true);
+    layout.implicit_plate_settings = j.value("implicit_plate_settings", true);
+}
+
+Model load_plate(const std::string &path, const nlohmann::json &j, PlateLayout &layout, const DynamicPrintConfig &config, bool allow_empty = false)
+{
     Model                   model;
     PlateFiles              files{ fs::path(path).parent_path(), true, {} };
     ConfigSubstitutionContext ctx(ForwardCompatibilitySubstitutionRule::Disable);
-    if (j.contains("settings")) {
-        layout.settings.emplace();
-        for (const auto &[key, value] : j.at("settings").items()) {
-            ConfigOption *option = layout.settings->option(key, true);
-            if (!option || !value.is_string() || !option->deserialize(value.get<std::string>()))
-                throw std::runtime_error("invalid native plate setting: " + key);
-        }
-        layout.project_settings = j.value("project_settings", true);
-        layout.implicit_plate_settings = j.value("implicit_plate_settings", true);
-    }
+    read_plate_settings(j, layout);
     for (const nlohmann::json &entry : j.at("objects")) {
-        ModelObject *object = add_plate_object(model, entry, files, layout.settings ? *layout.settings : config, layout.settings.has_value());
+        ModelObject *object = add_plate_object(model, entry, files, layout.settings ? *layout.settings : config, layout.settings.has_value(), &layout.object_configs);
         const size_t first = object->instances.size();
         add_placed_instances(object, entry);
         const nlohmann::json places = entry.contains("instances") ? entry.at("instances") : nlohmann::json::array({ entry });
@@ -3945,12 +3959,10 @@ static void write_preflight(const std::string &path, const std::string &gcode)
     std::cout << "preflight_errors " << report.errors << "\npreflight_warnings " << report.warnings << "\npreflight_ms " << report.milliseconds << std::endl;
 }
 
-int main(int argc, char **argv)
+#include "nonplanar_slice_live.ipp"
+
+int run_tool(int argc, char **argv, LiveSession *live)
 {
-#ifdef _WIN32
-    boost::nowide::args utf8_args(argc, argv);
-    boost::nowide::nowide_filesystem();
-#endif
     Args args;
     nlohmann::json record;
     CodedWarnings  coded;
@@ -3975,6 +3987,8 @@ int main(int argc, char **argv)
             !args.detect_regions.empty() || args.orient_scores || !args.plan_tops.empty() || !args.stress_preview.empty() ||
             !args.strength_orient.empty() || step_meshing.split_compound))
             usage("--native-step requires a single unmodified STEP model and G-code output");
+        if (live != nullptr && !LiveSession::serves(args))
+            return LiveNotServed;
         scalable_allocation_mode(TBBMALLOC_SET_SOFT_HEAP_LIMIT, args.low_memory ? 1 << 20 : 64 << 20);
         std::optional<tbb::global_control> thread_limit;
         if (args.low_memory)
@@ -4211,9 +4225,12 @@ int main(int argc, char **argv)
             for (Preset *preset : presets)
                 delete preset;
         } else if (args.calib.empty() && !args.native_step) {
-            model = ! args.plate.empty()   ? load_plate(args.plate, layout, config, !args.wipe_tower_only.empty()) :
-                    ! args.project.empty() ? load_project(args.project) :
-                read_input(args.model);
+            if (live != nullptr)
+                model = live->load(args, layout, config);
+            else
+                model = ! args.plate.empty()   ? load_plate(args.plate, read_plate(args.plate), layout, config, !args.wipe_tower_only.empty()) :
+                        ! args.project.empty() ? load_project(args.project) :
+                    read_input(args.model);
             if (layout.settings) {
                 config = *layout.settings;
                 project_settings = layout.project_settings;
@@ -4384,9 +4401,11 @@ int main(int argc, char **argv)
 
         std::mutex progress_mutex;
         int last_percent = 0, export_percent = 0;
-        Print *const print_until_exit = new Print;
-        Print &print = *print_until_exit;
-        if (!args.verify && !args.floating && !calib_plate)
+        if (live != nullptr && !LiveSession::extruders_exist(config))
+            return LiveNotServed;
+        Print &print = live != nullptr ? live->print(model, config) : *new Print;
+        const LiveSession::Active active(live, live != nullptr ? &print : nullptr);
+        if (live == nullptr && !args.verify && !args.floating && !calib_plate)
             print.set_memory_use(args.stiffness ? Print::MemoryUse::Keep : args.low_memory ? Print::MemoryUse::Low : Print::MemoryUse::Release);
         if (classic_params)
             print.set_calib_params(*classic_params);
@@ -4437,6 +4456,10 @@ int main(int argc, char **argv)
         }
         const auto   t_process = std::chrono::steady_clock::now();
         const double c_process = process_cpu_seconds();
+        if (live != nullptr) {
+            print.prepare_rerun();
+            live->show_draft(print);
+        }
         progress("load", 100);
         progress("slice", 0);
         if (args.progress) print.set_status_callback([&](const PrintBase::SlicingStatus &status) {
@@ -4451,6 +4474,8 @@ int main(int argc, char **argv)
             throw SlicingError(print.slicing_errors_message(errors), first.code().empty() ? std::string("slicing_failed") : first.code(),
                                first.object(), first.params());
         }
+        if (live != nullptr)
+            live->show_layer(print);
         if (args.progress) print.set_status_callback([&](const PrintBase::SlicingStatus &status) {
             std::lock_guard<std::mutex> lock(progress_mutex);
             const int percent = std::min(99, (status.percent - 80) * 5);
@@ -4915,7 +4940,7 @@ int main(int argc, char **argv)
         result.archive.reset();
         remove_backups();
         remove_own_datadir();
-        if (!args.clean_exit)
+        if (live == nullptr && !args.clean_exit)
             exit_now();
     } catch (const std::exception &e) {
         std::string code = "slicing_failed", object, params = "{}";
@@ -4940,4 +4965,15 @@ int main(int argc, char **argv)
         return 1;
     }
     return 0;
+}
+
+int main(int argc, char **argv)
+{
+#ifdef _WIN32
+    boost::nowide::args utf8_args(argc, argv);
+    boost::nowide::nowide_filesystem();
+#endif
+    if (argc == 2 && std::string(argv[1]) == "--serve")
+        return LiveSession().serve(argv[0]);
+    return run_tool(argc, argv, nullptr);
 }

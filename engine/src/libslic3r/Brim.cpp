@@ -658,7 +658,7 @@ static ExPolygons outer_inner_brim_area(Print& print,
             }
             if (support_material_extruder == extruderNo && brimToWrite.at(object->id()).sup) {
                 if (!object->support_layers().empty() && object->support_layers().front()->support_type==stInnerNormal) {
-                    for (const Polygon& support_contour : object->support_layers().front()->support_fills.polygons_covered_by_spacing()) {
+                    for (const Polygon& support_contour : object->support_layers().front()->fills_before_simplifying().polygons_covered_by_spacing()) {
                         no_brim_area_support.emplace_back(support_contour);
                     }
                 }
@@ -982,7 +982,7 @@ void make_brim(Print& print, PrintTryCancel try_cancel, Polygons& islands_area,
                 bbx.merge(get_extents(ex_poly_translated.contour));
             }
         if (!object->support_layers().empty())
-        for (const Polygon& support_contour : object->support_layers().front()->support_fills.polygons_covered_by_spacing())
+        for (const Polygon& support_contour : object->support_layers().front()->fills_before_simplifying().polygons_covered_by_spacing())
             for (const PrintInstance& instance : object->instances()) {
                 auto ex_poly_translated = support_contour;
                 ex_poly_translated.translate(instance.shift_without_plate_offset());

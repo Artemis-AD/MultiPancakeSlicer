@@ -306,6 +306,7 @@ class SupportLayer : public Layer
 public:
     ExPolygons                  support_islands;
     ExtrusionEntityCollection   support_fills;
+    ExtrusionEntityCollection   full_support_fills;
     SupportInnerType            support_type = stInnerNormal;
 
     ExPolygons base_areas;
@@ -316,6 +317,7 @@ public:
 
     size_t                      interface_id() const { return m_interface_id; }
 
+    const ExtrusionEntityCollection &fills_before_simplifying() const { return full_support_fills.empty() ? support_fills : full_support_fills; }
     void simplify_support_extrusion_path() { this->simplify_support_entity_collection(&support_fills); }
 
 protected:

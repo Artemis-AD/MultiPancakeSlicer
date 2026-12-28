@@ -56,7 +56,8 @@ async function open(src: WorkerIn, wire: Wire): Promise<{ stream: ReadableStream
       url.searchParams.set('extended', '1');
       if (typeof DecompressionStream !== 'undefined') url.searchParams.set('raw', '1');
     }
-    if (!url.searchParams.has('form')) url.searchParams.set('form', TRANSFER_FORM);
+    const nearby = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if (!url.searchParams.has('form')) url.searchParams.set('form', nearby ? 'plain' : TRANSFER_FORM);
     ({ body, total } = await openWire(url, wire));
   }
   const reader = body.getReader();

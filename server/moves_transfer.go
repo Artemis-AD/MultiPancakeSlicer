@@ -164,6 +164,11 @@ func serveMoves(w http.ResponseWriter, r *http.Request, path, wide string, st os
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(path)}))
 	form := r.URL.Query().Get("form")
+	if form == "plain" {
+		w.Header().Set("Cache-Control", "no-store")
+		http.ServeFile(w, r, path)
+		return
+	}
 	if form == movePackForm {
 		if ws, err := os.Stat(wide); err == nil && movePackable(wide, ws, movePackSuffix) {
 			serveResumable(w, r, wide, ws, movePackSuffix, `"mp2-%x-%x"`, encodeMovePack)

@@ -97,6 +97,10 @@ var settingDefs = func() []settingDef {
 		}
 		return plainSet(c, v)
 	}
+	liveEngines := intSetting("live_engines", "", "ORCA_WEB_LIVE_ENGINES", "", 0, 16, func(c *Config) *int { return &c.LiveEngines })
+	liveEngines.usable = func(c *Config) bool { return engineOffers(c.Tool, "--serve") }
+	liveMemory := intSetting("live_memory_mb", "", "ORCA_WEB_LIVE_MEMORY_MB", "MB", 0, 1<<20, func(c *Config) *int { return &c.LiveMemoryMB })
+	liveMemory.usable = liveEngines.usable
 	return []settingDef{
 		intSetting("max_jobs", "max-jobs", "ORCA_WEB_MAX_JOBS", "", 1, 64, func(c *Config) *int { return &c.MaxJobs }),
 		threads,
@@ -106,6 +110,8 @@ var settingDefs = func() []settingDef {
 		intSetting("max_queue", "max-queue", "ORCA_WEB_MAX_QUEUE", "", -1, 10000, func(c *Config) *int { return &c.MaxQueue }),
 		megabyteSetting("max_upload_mb", "max-upload", "ORCA_WEB_MAX_UPLOAD_MB", 1, 16384, func(c *Config) *int64 { return &c.MaxUploadSize }),
 		intSetting("stage_cache_mb", "", "PANCAKE_STAGE_CACHE_MAX_MB", "MB", 0, 1<<20, func(c *Config) *int { return &c.StageCacheMB }),
+		liveEngines,
+		liveMemory,
 		intSetting("result_cache_mb", "", "ORCA_WEB_RESULT_CACHE_BYTES", "MB", 0, 1<<20, func(c *Config) *int { return &c.ResultCacheMB }),
 		intSetting("upload_cache_mb", "upload-cache-mb", "ORCA_WEB_UPLOAD_CACHE_MB", "MB", 256, 1<<20, func(c *Config) *int { return &c.UploadCacheMB }),
 		secondsSetting("job_ttl_s", "job-ttl", "ORCA_WEB_JOB_TTL", 0, 365*24*3600, func(c *Config) *time.Duration { return &c.JobTTL }),

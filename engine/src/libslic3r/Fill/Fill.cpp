@@ -1661,6 +1661,7 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
 {
 	for (LayerRegion *layerm : m_regions)
 		layerm->fills.clear();
+	top_textured = false;
 
 
 #ifdef SLIC3R_DEBUG_SLICE_PROCESSING

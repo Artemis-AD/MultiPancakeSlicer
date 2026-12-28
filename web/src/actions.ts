@@ -503,6 +503,7 @@ export interface JobSink {
   done(job: JobView): void;
   failed(error: string, code: string): void;
   spent?(seconds: number, finished: boolean): void;
+  frame?(data: string): void;
 }
 
 export function runJob(api: Api, request: JobRequest, signature: string, sink: JobSink, calib?: string): () => void {
@@ -545,9 +546,8 @@ export function runJob(api: Api, request: JobRequest, signature: string, sink: J
           live = false;
           sink.failed(msg, code);
         },
-        log: (stream, line) => {
-          if (stream === 'stdout' && line.startsWith('calib_')) calibLog.push(line);
-        },
+        frame: (data) => { if (live && !resulted) sink.frame?.(data); },
+        ...(calib ? { log: (stream: string, line: string) => { if (stream === 'stdout' && line.startsWith('calib_')) calibLog.push(line); } } : {}),
       });
     } catch (e) {
       if (!live) return;

@@ -68,6 +68,8 @@ type Config struct {
 	LowMemory             bool
 	JobMemoryMB           int
 	StageCacheMB          int
+	LiveEngines           int
+	LiveMemoryMB          int
 	ResultCacheMB         int
 	UploadCacheMB         int
 	MaxSavedJobs          int
@@ -207,6 +209,8 @@ func parseConfig(flags *flag.FlagSet, args []string) Config {
 	flags.DurationVar(&c.PrinterTimeout, "printer-timeout", envDuration("ORCA_WEB_PRINTER_TIMEOUT", 5*time.Second), "how long to wait for a printer to accept a connection (ORCA_WEB_PRINTER_TIMEOUT)")
 	flags.DurationVar(&c.CameraTimeout, "camera-timeout", envDuration("ORCA_WEB_CAMERA_TIMEOUT", 30*time.Second), "how long to wait for a camera picture (ORCA_WEB_CAMERA_TIMEOUT)")
 	c.StageCacheMB = envInt("PANCAKE_STAGE_CACHE_MAX_MB", 1024)
+	c.LiveEngines = envInt("ORCA_WEB_LIVE_ENGINES", 2)
+	c.LiveMemoryMB = envInt("ORCA_WEB_LIVE_MEMORY_MB", 4096)
 	c.ResultCacheMB = int((int64(envInt("ORCA_WEB_RESULT_CACHE_BYTES", 512<<20)) + 1<<20 - 1) >> 20)
 	c.JobMemoryMB = envInt("ORCA_WEB_JOB_MEMORY_MB", 0)
 	proxies := flags.String("trusted-proxies", env("ORCA_WEB_TRUSTED_PROXIES", ""), "comma-separated trusted proxy CIDRs (ORCA_WEB_TRUSTED_PROXIES)")
