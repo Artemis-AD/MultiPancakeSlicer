@@ -436,7 +436,18 @@ void SkeletalTrapezoidation::constructFromDiagram(const OutlineDiagram& diagram)
 
     separatePointyQuadEndNodes();
 
-    graph.collapseSmallEdges();
+    const auto peak = std::max_element(graph.nodes.begin(), graph.nodes.end(), [](const node_t &a, const node_t &b) {
+        return a.data.distance_to_boundary < b.data.distance_to_boundary;
+    });
+    const bool split_peak = peak != graph.nodes.end() && peak->data.distance_to_boundary > 0 &&
+        beading_strategy.getOptimalBeadCount(2 * peak->data.distance_to_boundary) == 1 &&
+        std::any_of(std::next(peak), graph.nodes.end(), [&](const node_t &node) {
+            return node.data.distance_to_boundary == peak->data.distance_to_boundary && shorter_then(node.p - peak->p, SCALED_EPSILON);
+        });
+    if (split_peak)
+        graph.collapseSmallEdges(SCALED_EPSILON);
+    else
+        graph.collapseSmallEdges();
 
     for (edge_t& edge : graph.edges)
         if (!edge.prev)
