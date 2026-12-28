@@ -73,6 +73,15 @@ func (bambuDriver) validate(p *PrinterConfig, resources string) error {
 func (bambuDriver) control(ctx context.Context, s *Server, p *PrinterConfig, secret, action string) (*commandResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, controlWait)
 	defer cancel()
+	if action == "clear_error" {
+		st, ok := s.sends.hub.current(p.Printer)
+		if !ok || !st.Online || st.ErrorCode == 0 {
+			return nil, errors.New("The printer isn't showing an error to clear.")
+		}
+		result := s.runBambuCommand(ctx, p, secret, bambuCommand{scope: "print", body: map[string]any{"command": "clean_print_error", "subtask_id": st.subtask, "print_error": st.ErrorCode},
+			codes: "control", what: "clearing the error", judge: shownBy(func(now PrinterStatus) bool { return now.Online && now.ErrorCode != st.ErrorCode })})
+		return &result, nil
+	}
 	shows := map[string]func(PrinterStatus) bool{
 		"pause":  func(st PrinterStatus) bool { return st.State == "paused" },
 		"resume": func(st PrinterStatus) bool { return st.State == "printing" },
@@ -122,15 +131,15 @@ func (bambuDriver) cameras(_ context.Context, p *PrinterConfig) (cameraList, err
 	return list, nil
 }
 
-func (bambuDriver) stream(ctx context.Context, p *PrinterConfig, camera cameraSource, emit func([]byte, bool)) error {
+func (bambuDriver) stream(ctx context.Context, p *PrinterConfig, camera cameraSource, tap cameraTap) error {
 	secret, err := p.secret()
 	if err != nil {
 		return err
 	}
 	if camera.Format == "mp4" {
-		return rtspCamera(ctx, p, secret, emit)
+		return rtspCamera(ctx, p, secret, tap)
 	}
-	return jpegCamera(ctx, p, secret, emit)
+	return jpegCamera(ctx, p, secret, tap)
 }
 
 func (bambuDriver) send(ctx context.Context, u *upload) (string, error) {
@@ -200,7 +209,7 @@ func (c *printerTLSConn) Close() error {
 func dialTLS(ctx context.Context, host string, port int, config *tls.Config) (*printerTLSConn, error) {
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	raw, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(dctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	raw, err := printerDialer().DialContext(dctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil {
 			return nil, cause
@@ -393,7 +402,7 @@ func (c *ftpConn) upload(ctx context.Context, host string, config *tls.Config, u
 		return errHostRefused
 	}
 	step = "data connection"
-	raw, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
+	raw, err := printerDialer().DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
 	if err != nil {
 		return err
 	}
@@ -563,7 +572,7 @@ func mqttProjectFile(ctx context.Context, u *upload, plate, md5sum string) (stri
 	for start.state == StartSending {
 		kind, body, err := mqttRead(r)
 		if err != nil {
-			if os.IsTimeout(err) && ctx.Err() == nil {
+			if ctx.Err() == nil {
 				start.to(StartUnconfirmed, nil)
 			} else {
 				start.to(StartFailed, err)
@@ -608,8 +617,7 @@ func mqttProjectFile(ctx context.Context, u *upload, plate, md5sum string) (stri
 		u.outcome = "printing"
 		return u.placed() + " and started printing.", nil
 	case StartUnconfirmed:
-		u.outcome = "unconfirmed"
-		return u.placed() + ", though " + p.Name + " hasn't said it started printing yet—check its screen before sending again.", nil
+		return u.unconfirmed(), nil
 	}
 	return fail(start.err)
 }
@@ -809,16 +817,22 @@ type AMSTray struct {
 	FilamentID string `json:"filament_id,omitempty"`
 	Spool      string `json:"spool,omitempty"`
 	Remaining  *int   `json:"remaining,omitempty"`
+	GramsLeft  *int   `json:"grams_left,omitempty" doc:"Only for spools with a tag"`
 	Active     bool   `json:"active,omitempty"`
+
+	low, high int
 }
 
 type bambuExternalTray struct {
-	ID        string `json:"id"`
-	Type      string `json:"tray_type"`
-	Color     string `json:"tray_color"`
-	Idx       string `json:"tray_info_idx"`
-	UUID      string `json:"tray_uuid"`
-	Remaining *int   `json:"remain"`
+	ID        string          `json:"id"`
+	Type      string          `json:"tray_type"`
+	Color     string          `json:"tray_color"`
+	Idx       string          `json:"tray_info_idx"`
+	UUID      string          `json:"tray_uuid"`
+	Remaining *int            `json:"remain"`
+	Low       int             `json:"nozzle_temp_min"`
+	High      int             `json:"nozzle_temp_max"`
+	Weight    json.RawMessage `json:"tray_weight"`
 }
 
 func spoolID(uuid string) string {
@@ -826,6 +840,14 @@ func spoolID(uuid string) string {
 		return ""
 	}
 	return uuid
+}
+
+func gramsLeft(uuid string, weight json.RawMessage, remaining *int) *int {
+	full := bambuNumber(weight)
+	if full == nil || *full <= 0 || remaining == nil || *remaining < 0 || spoolID(uuid) == "" {
+		return nil
+	}
+	return ptr(int(*full) * *remaining / 100)
 }
 
 type bambuReport struct {
@@ -864,24 +886,48 @@ type bambuReport struct {
 	AuxFan              json.RawMessage `json:"big_fan1_speed"`
 	ChamberFan          json.RawMessage `json:"big_fan2_speed"`
 	Subtask             string          `json:"subtask_name"`
+	SubtaskID           string          `json:"subtask_id"`
 	Error               int64           `json:"print_error"`
 	AMS                 *struct {
-		TrayNow json.RawMessage `json:"tray_now"`
-		AMS     []struct {
-			ID   string `json:"id"`
-			Info string `json:"info"`
-			Tray []struct {
-				Remaining *int   `json:"remain"`
-				ID        string `json:"id"`
-				Type      string `json:"tray_type"`
-				Color     string `json:"tray_color"`
-				Name      string `json:"tray_sub_brands"`
-				Idx       string `json:"tray_info_idx"`
-				UUID      string `json:"tray_uuid"`
+		TrayNow     json.RawMessage `json:"tray_now"`
+		ReadInsert  *bool           `json:"insert_flag"`
+		ReadStartup *bool           `json:"power_on_flag"`
+		Remaining   *bool           `json:"calibrate_remain_flag"`
+		AMS         []struct {
+			ID          string          `json:"id"`
+			Info        string          `json:"info"`
+			HumidityRaw json.RawMessage `json:"humidity_raw"`
+			Temp        json.RawMessage `json:"temp"`
+			DryTime     json.RawMessage `json:"dry_time"`
+			Tray        []struct {
+				Remaining *int            `json:"remain"`
+				Weight    json.RawMessage `json:"tray_weight"`
+				ID        string          `json:"id"`
+				Type      string          `json:"tray_type"`
+				Color     string          `json:"tray_color"`
+				Name      string          `json:"tray_sub_brands"`
+				Idx       string          `json:"tray_info_idx"`
+				UUID      string          `json:"tray_uuid"`
+				Low       int             `json:"nozzle_temp_min"`
+				High      int             `json:"nozzle_temp_max"`
 			} `json:"tray"`
 		} `json:"ams"`
 	} `json:"ams"`
-	Functions     string              `json:"fun"`
+	Functions          string     `json:"fun"`
+	Functions2         string     `json:"fun2"`
+	Config             *string    `json:"cfg"`
+	Aux                *string    `json:"aux"`
+	Stat               *string    `json:"stat"`
+	HomeFlag           *int64     `json:"home_flag"`
+	RefillSupported    *bool      `json:"support_filament_backup"`
+	RemainingSupported *bool      `json:"support_update_remain"`
+	RecoverySupported  *bool      `json:"support_auto_recovery_step_loss"`
+	SoundSupported     *bool      `json:"support_prompt_sound"`
+	TangleSupported    *bool      `json:"support_filament_tangle_detect"`
+	Xcam               *bambuXcam `json:"xcam"`
+	Camera             *struct {
+		Record string `json:"ipcam_record"`
+	} `json:"ipcam"`
 	Skipped       []json.RawMessage   `json:"s_obj"`
 	External      *bambuExternalTray  `json:"vt_tray"`
 	ExternalSlots []bambuExternalTray `json:"vir_slot"`
@@ -928,7 +974,7 @@ func (b *bambuReport) trays() []AMSTray {
 				if kind == "ams-lite-mixed" {
 					id = 24 + slot
 				}
-				trays = append(trays, AMSTray{ID: id, AMS: a, Slot: slot, Kind: kind, Extruder: extruder, Remaining: t.Remaining, Active: b.activeTray(a, slot, false), Type: t.Type, Color: color(t.Color), Name: t.Name, FilamentID: t.Idx, Spool: spoolID(t.UUID)})
+				trays = append(trays, AMSTray{ID: id, AMS: a, Slot: slot, Kind: kind, Extruder: extruder, Remaining: t.Remaining, GramsLeft: gramsLeft(t.UUID, t.Weight, t.Remaining), Active: b.activeTray(a, slot, false), Type: t.Type, Color: color(t.Color), Name: t.Name, FilamentID: t.Idx, Spool: spoolID(t.UUID), low: t.Low, high: t.High})
 			}
 		}
 	}
@@ -945,7 +991,7 @@ func (b *bambuReport) trays() []AMSTray {
 		if len(externals) > 1 {
 			extruder = ptr(1 - (255 - id))
 		}
-		trays = append(trays, AMSTray{ID: id, AMS: id, Slot: 0, Kind: "external", Active: b.activeTray(id, 0, true), Extruder: extruder, Remaining: e.Remaining, Type: e.Type, Color: color(e.Color), FilamentID: e.Idx, Spool: spoolID(e.UUID)})
+		trays = append(trays, AMSTray{ID: id, AMS: id, Slot: 0, Kind: "external", Active: b.activeTray(id, 0, true), Extruder: extruder, Remaining: e.Remaining, GramsLeft: gramsLeft(e.UUID, e.Weight, e.Remaining), Type: e.Type, Color: color(e.Color), FilamentID: e.Idx, Spool: spoolID(e.UUID), low: e.Low, high: e.High})
 	}
 	return trays
 }
@@ -980,6 +1026,7 @@ func (b *bambuReport) status() PrinterStatus {
 	}
 	if b.Error != 0 && b.Error != bambuCancelled {
 		st.Messages = append(st.Messages, PrinterMessage{Code: fmt.Sprintf("%08X", b.Error)})
+		st.ErrorCode, st.subtask = int(b.Error), b.SubtaskID
 	}
 	st.Messages = describeHMS(st.Messages)
 	st.State = map[string]string{"IDLE": "idle", "PREPARE": "busy", "SLICING": "busy", "RUNNING": "printing", "PAUSE": "paused", "FINISH": "finished", "FAILED": "failed"}[b.State]
@@ -996,6 +1043,10 @@ func (b *bambuReport) status() PrinterStatus {
 	if functions, err := strconv.ParseUint(strings.TrimPrefix(b.Functions, "0x"), 16, 64); err == nil {
 		st.cannotSkip = functions>>49&1 == 0
 	}
+	st.AMS, st.AMSSettings = b.amsUnits(st.Trays, st.inPrint()), b.amsSettings()
+	st.Options, st.failureLevel = b.options()
+	st.bambuNew = b.newProtocol()
+	st.bambuNewAMS = b.Flag3 != nil && *b.Flag3>>9&1 == 1
 	if b.Percent != nil && (st.State == "printing" || st.State == "paused" || st.State == "busy") {
 		st.Progress = ptr(*b.Percent / 100)
 	}

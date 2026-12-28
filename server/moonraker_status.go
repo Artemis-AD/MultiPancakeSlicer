@@ -70,6 +70,9 @@ func statusMoonraker(ctx context.Context, h *hostSession, base *url.URL) (Printe
 	if layout.exclude {
 		objects = append(objects, "exclude_object")
 	}
+	if layout.move {
+		objects = append(objects, "gcode_move")
+	}
 	for i, name := range objects {
 		objects[i] = strings.ReplaceAll(url.QueryEscape(name), "+", "%20")
 	}
@@ -115,6 +118,8 @@ type moonrakerLayout struct {
 	chamberMax int
 	m141       bool
 	exclude    bool
+	move       bool
+	macros     []string
 	fans       []string
 	at         time.Time
 }
@@ -150,11 +155,16 @@ func moonrakerLayoutOf(ctx context.Context, h *hostSession, base *url.URL) *moon
 			sensor = name
 		case name == "exclude_object":
 			layout.exclude = true
+		case name == "gcode_move":
+			layout.move = true
 		case strings.EqualFold(name, "gcode_macro M141"):
 			layout.m141 = true
+		case kind == "gcode_macro" && shownMacro(id):
+			layout.macros = append(layout.macros, id)
 		}
 	}
 	sort.Strings(layout.fans)
+	sort.Strings(layout.macros)
 	layout.chamber = sensor
 	if heater != "" {
 		layout.chamber = heater
@@ -226,7 +236,9 @@ func (l *moonrakerLayout) apply(st *PrinterStatus, objects map[string]json.RawMe
 		st.Fans[name] = math.Round(math.Max(0, math.Min(1, *reading.Speed)) * 100)
 		controls.Fans[name] = BambuControl{Max: 100, Modern: true, script: script}
 	}
-	if controls.Chamber != nil || len(controls.Fans) > 0 {
+	applyMoonrakerMove(st, controls, objects["gcode_move"])
+	st.Macros = l.macros
+	if controls.Chamber != nil || controls.Speed != nil || controls.Flow != nil || len(controls.Fans) > 0 {
 		st.Controls = controls
 	}
 }

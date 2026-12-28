@@ -27,6 +27,7 @@ export function plateSlots(s: State): number[] {
     for (const v of o.volumes ?? []) { out.add(v.extruder || object); settings(v.settings); }
     for (const r of o.ranges ?? []) { out.add(object); settings(r.settings); }
   }
+  for (const e of s.events) if (e.type === 'change') out.add(Number(e.text));
   return Array.from({ length: slots }, (_, i) => i + 1).filter((n) => out.has(n));
 }
 
@@ -56,7 +57,6 @@ export function sliceUsedSlots(s: State): Set<number> {
   const slots = new Set(plateSlots(s));
   const print = effectiveConfig(s, 'process');
   for (const key of FILAMENT_KEYS) if (Number(print[key]) > 0) slots.add(Number(print[key]));
-  for (const event of s.events) if (event.type === 'change' && Number(event.text) > 0) slots.add(Number(event.text));
   const mixes = slotMixes(s);
   for (const slot of slots)
     for (const component of mixes[slot - 1]?.components ?? []) slots.add(component);

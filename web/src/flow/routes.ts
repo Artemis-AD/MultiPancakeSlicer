@@ -4,8 +4,6 @@ export type ProjectRoute = { kind: 'blank' } | { kind: 'projects' } | { kind: 'p
 const hashed = () => location.protocol === 'file:' || import.meta.env.MODE === 'demo';
 const routePath = () => location.pathname.startsWith(appRoot) ? location.pathname.slice(appRoot.length - 1) : location.pathname;
 const pageHref = (path: string) => appRoot + path.slice(1);
-export const projectHref = (id: string) => hashed() ? `#/p/${encodeURIComponent(id)}` : pageHref(`/p/${encodeURIComponent(id)}`);
-export const projectsHref = () => hashed() ? '#/projects' : pageHref('/projects');
 function parseRoute(): ProjectRoute {
   const path = hashed() ? location.hash.slice(1) || '/' : routePath();
   if (path === '/') return { kind: 'blank' };

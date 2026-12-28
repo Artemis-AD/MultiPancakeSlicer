@@ -50,12 +50,21 @@ indexed_triangle_set refine(indexed_triangle_set its, double max_len)
                         split[t] |= 1 << i;
         });
         std::unordered_map<Edge, int, EdgeHash> mid;
+        size_t split_cnt = 0;
         for (size_t t = 0; t < split.size(); ++t)
-            for (int i = 0; i < 3; ++i)
-                if (split[t] & (1 << i))
-                    mid.emplace(edge(its.indices[t][i], its.indices[t][(i + 1) % 3]), -1);
-        if (mid.empty())
+            if (split[t])
+                split_cnt += ((split[t] & 1) != 0) + ((split[t] & 2) != 0) + ((split[t] & 4) != 0);
+        if (split_cnt == 0)
             break;
+        mid.reserve(split_cnt);
+        for (size_t t = 0; t < split.size(); ++t) {
+            const unsigned char s = split[t];
+            if (!s) continue;
+            const stl_triangle_vertex_indices &f = its.indices[t];
+            if (s & 1) mid.emplace(edge(f[0], f[1]), -1);
+            if (s & 2) mid.emplace(edge(f[1], f[2]), -1);
+            if (s & 4) mid.emplace(edge(f[2], f[0]), -1);
+        }
         for (auto &[e, id] : mid) {
             id = int(its.vertices.size());
             its.vertices.push_back(0.5f * (its.vertices[e.first] + its.vertices[e.second]));
@@ -124,10 +133,11 @@ std::shared_ptr<const indexed_triangle_set> refined(const indexed_triangle_set &
 
 Vec3d edge_crossing(const LayerField &field, double level, Vec3d a, Vec3d b, double fa, double fb, double eps)
 {
+    const double eps2 = eps * eps;
     for (int i = 0; i < 40; ++i) {
         const double t = std::clamp(fa / (fa - fb), 0.05, 0.95);
         const Vec3d  p = a + t * (b - a);
-        if ((b - a).norm() < eps)
+        if ((b - a).squaredNorm() < eps2)
             return p;
         const double fp = field.phi(p) - level;
         if (std::abs(fp) < 1e-9)
@@ -144,44 +154,43 @@ Vec3d edge_crossing(const LayerField &field, double level, Vec3d a, Vec3d b, dou
 }
 
 std::vector<std::vector<Vec3d>> contours(const indexed_triangle_set &its, const std::vector<double> &phi, const LayerField &field,
-                                         double level, double eps)
+                                         double level, double eps, const uint32_t *tri_begin, const uint32_t *tri_end)
 {
+    if (tri_begin == tri_end)
+        return {};
     struct Seg
     {
-        Edge  from, to;
-        Vec3d a, b;
+        Edge  to;
+        Vec3d a;
     };
     auto f = [&](int v) {
         const double d = phi[size_t(v)] - level;
         return d == 0. ? 1e-12 : d;
     };
-    std::unordered_map<Edge, Vec3d, EdgeHash> cross;
-    auto crossing = [&](int a, int b) {
-        const Edge e  = edge(a, b);
-        auto       it = cross.find(e);
-        if (it == cross.end())
-            it = cross.emplace(e, edge_crossing(field, level, its.vertices[e.first].cast<double>(), its.vertices[e.second].cast<double>(),
-                                                f(e.first), f(e.second), eps))
-                     .first;
-        return it->second;
-    };
     std::unordered_map<Edge, Seg, EdgeHash> by_from;
-    for (const stl_triangle_vertex_indices &t : its.indices) {
-        int below = 0;
-        for (int i = 0; i < 3; ++i)
-            below += f(t[i]) < 0.;
+    by_from.reserve(size_t(tri_end - tri_begin) * 2);
+    for (const uint32_t *tp = tri_begin; tp != tri_end; ++tp) {
+        const stl_triangle_vertex_indices &t = its.indices[*tp];
+        const bool b0 = phi[size_t(t[0])] < level;
+        const bool b1 = phi[size_t(t[1])] < level;
+        const bool b2 = phi[size_t(t[2])] < level;
+        const int below = int(b0) + int(b1) + int(b2);
         if (below == 0 || below == 3)
             continue;
+        const bool ba[3] = { b0, b1, b2 };
         Edge e0, e1;
         for (int i = 0; i < 3; ++i) {
-            const int  a = t[i], b = t[(i + 1) % 3];
-            const bool ba = f(a) < 0., bb = f(b) < 0.;
-            if (!ba && bb)
-                e0 = edge(a, b);
-            else if (ba && !bb)
-                e1 = edge(a, b);
+            const int ni = i == 2 ? 0 : i + 1;
+            if (!ba[i] && ba[ni])
+                e0 = edge(t[i], t[ni]);
+            else if (ba[i] && !ba[ni])
+                e1 = edge(t[i], t[ni]);
         }
-        by_from.emplace(e0, Seg{ e0, e1, crossing(e0.first, e0.second), crossing(e1.first, e1.second) });
+        if (by_from.find(e0) == by_from.end()) {
+            const Vec3d p0 = edge_crossing(field, level, its.vertices[e0.first].cast<double>(), its.vertices[e0.second].cast<double>(),
+                                           f(e0.first), f(e0.second), eps);
+            by_from.emplace(e0, Seg{ e1, p0 });
+        }
     }
     std::vector<std::vector<Vec3d>> loops;
     while (!by_from.empty()) {
@@ -236,11 +245,46 @@ std::vector<Layer> extract_layers(const indexed_triangle_set &mesh, const LayerF
             phi[i] = field.phi(its.vertices[i].cast<double>());
     });
     std::vector<Layer> layers(levels.size());
+    std::vector<std::pair<double, uint32_t>> sorted_levels;
+    sorted_levels.reserve(levels.size());
+    for (size_t k = 0; k < levels.size(); ++k)
+        sorted_levels.emplace_back(levels[k], uint32_t(k));
+    std::sort(sorted_levels.begin(), sorted_levels.end());
+    std::vector<double> sorted_vals(levels.size());
+    for (size_t i = 0; i < levels.size(); ++i)
+        sorted_vals[i] = sorted_levels[i].first;
+    std::vector<uint32_t> tri_k0(its.indices.size(), 0), tri_k1(its.indices.size(), 0);
+    std::vector<size_t> counts(levels.size() + 1, 0);
+    for (size_t ti = 0; ti < its.indices.size(); ++ti) {
+        const stl_triangle_vertex_indices &t = its.indices[ti];
+        const double p0 = phi[size_t(t[0])], p1 = phi[size_t(t[1])], p2 = phi[size_t(t[2])];
+        const double pmin = std::min({ p0, p1, p2 }), pmax = std::max({ p0, p1, p2 });
+        if (pmin == pmax)
+            continue;
+        const size_t k0 = size_t(std::upper_bound(sorted_vals.begin(), sorted_vals.end(), pmin) - sorted_vals.begin());
+        const size_t k1 = size_t(std::upper_bound(sorted_vals.begin() + std::ptrdiff_t(k0), sorted_vals.end(), pmax) - sorted_vals.begin());
+        tri_k0[ti] = uint32_t(k0);
+        tri_k1[ti] = uint32_t(k1);
+        for (size_t s = k0; s < k1; ++s)
+            ++counts[sorted_levels[s].second + 1];
+    }
+    for (size_t k = 0; k < levels.size(); ++k)
+        counts[k + 1] += counts[k];
+    std::vector<uint32_t> level_tris(counts.back());
+    std::vector<size_t> cursor(counts.begin(), counts.end() - 1);
+    for (size_t ti = 0; ti < its.indices.size(); ++ti) {
+        const uint32_t k0 = tri_k0[ti], k1 = tri_k1[ti];
+        for (uint32_t s = k0; s < k1; ++s) {
+            const uint32_t k = sorted_levels[s].second;
+            level_tris[cursor[k]++] = uint32_t(ti);
+        }
+    }
     tbb::parallel_for(tbb::blocked_range<size_t>(0, levels.size()), [&](const tbb::blocked_range<size_t> &r) {
         for (size_t k = r.begin(); k < r.end(); ++k) {
             Layer &layer = layers[k];
             layer.level  = levels[k];
-            std::vector<std::vector<Vec3d>> loops = contours(its, phi, field, levels[k], params.eps);
+            std::vector<std::vector<Vec3d>> loops = contours(its, phi, field, levels[k], params.eps,
+                                                             level_tris.data() + counts[k], level_tris.data() + counts[k + 1]);
             if (loops.empty())
                 continue;
             if (params.fixed_head) {

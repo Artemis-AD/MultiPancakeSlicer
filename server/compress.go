@@ -6,11 +6,46 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/andybalholm/brotli"
 )
 
 const gzipMinBytes = 1024
+
+var (
+	gzipFastPool = sync.Pool{New: func() any {
+		z, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return z
+	}}
+	brotliHTTPPool = sync.Pool{New: func() any {
+		return brotli.NewWriterLevel(io.Discard, 5)
+	}}
+)
+
+func getGzipFast(w io.Writer) *gzip.Writer {
+	z := gzipFastPool.Get().(*gzip.Writer)
+	z.Reset(w)
+	return z
+}
+
+func putGzipFast(z *gzip.Writer) {
+	z.Close()
+	z.Reset(io.Discard)
+	gzipFastPool.Put(z)
+}
+
+func getBrotliHTTP(w io.Writer) *brotli.Writer {
+	z := brotliHTTPPool.Get().(*brotli.Writer)
+	z.Reset(w)
+	return z
+}
+
+func putBrotliHTTP(z *brotli.Writer) {
+	z.Close()
+	z.Reset(io.Discard)
+	brotliHTTPPool.Put(z)
+}
 
 func gzipJSON(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -66,11 +101,8 @@ type gzipWriter struct {
 	plain    bool
 	pending  []byte
 	encoding string
-	z        interface {
-		io.Writer
-		Flush() error
-		Close() error
-	}
+	gz       *gzip.Writer
+	br       *brotli.Writer
 }
 
 func (g *gzipWriter) WriteHeader(status int) {
@@ -99,12 +131,19 @@ func (g *gzipWriter) decide(plain bool) {
 		h.Set("Content-Encoding", g.encoding)
 		h.Add("Vary", "Accept-Encoding")
 		if g.encoding == "br" {
-			g.z = brotli.NewWriterLevel(g.ResponseWriter, 5)
+			g.br = getBrotliHTTP(g.ResponseWriter)
 		} else {
-			g.z, _ = gzip.NewWriterLevel(g.ResponseWriter, gzip.BestSpeed)
+			g.gz = getGzipFast(g.ResponseWriter)
 		}
 	}
 	g.ResponseWriter.WriteHeader(g.status)
+}
+
+func (g *gzipWriter) writeCompressed(b []byte) (int, error) {
+	if g.br != nil {
+		return g.br.Write(b)
+	}
+	return g.gz.Write(b)
 }
 
 func (g *gzipWriter) Write(b []byte) (int, error) {
@@ -112,12 +151,16 @@ func (g *gzipWriter) Write(b []byte) (int, error) {
 		g.WriteHeader(http.StatusOK)
 	}
 	if !g.decided {
+		if len(g.pending) == 0 && len(b) >= gzipMinBytes {
+			g.decide(false)
+			return g.writeCompressed(b)
+		}
 		g.pending = append(g.pending, b...)
 		if len(g.pending) < gzipMinBytes {
 			return len(b), nil
 		}
 		g.decide(false)
-		if _, err := g.z.Write(g.pending); err != nil {
+		if _, err := g.writeCompressed(g.pending); err != nil {
 			return 0, err
 		}
 		g.pending = nil
@@ -126,7 +169,7 @@ func (g *gzipWriter) Write(b []byte) (int, error) {
 	if g.plain {
 		return g.ResponseWriter.Write(b)
 	}
-	return g.z.Write(b)
+	return g.writeCompressed(b)
 }
 
 func (g *gzipWriter) close() {
@@ -134,8 +177,13 @@ func (g *gzipWriter) close() {
 		g.decide(true)
 		g.ResponseWriter.Write(g.pending)
 	}
-	if g.z != nil {
-		g.z.Close()
+	if g.br != nil {
+		putBrotliHTTP(g.br)
+		g.br = nil
+	}
+	if g.gz != nil {
+		putGzipFast(g.gz)
+		g.gz = nil
 	}
 }
 
@@ -145,12 +193,14 @@ func (g *gzipWriter) Flush() {
 		if g.plain {
 			g.ResponseWriter.Write(g.pending)
 		} else {
-			g.z.Write(g.pending)
+			g.writeCompressed(g.pending)
 		}
 		g.pending = nil
 	}
-	if g.z != nil {
-		g.z.Flush()
+	if g.br != nil {
+		g.br.Flush()
+	} else if g.gz != nil {
+		g.gz.Flush()
 	}
 	http.NewResponseController(g.ResponseWriter).Flush()
 }
@@ -180,8 +230,8 @@ func serveAssetGzip(w http.ResponseWriter, r *http.Request, f io.ReadSeeker, siz
 	if r.Method == http.MethodHead {
 		return true
 	}
-	z, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+	z := getGzipFast(w)
+	defer putGzipFast(z)
 	io.Copy(z, f)
-	z.Close()
 	return true
 }

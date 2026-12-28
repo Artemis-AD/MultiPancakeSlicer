@@ -34,6 +34,9 @@ func (s *Server) deviceJob(st PrinterStatus) *deviceJob {
 		if t.Printer != st.Printer || !t.Start || t.State != TransferDone || stem(t.Filename) != stem(st.File) {
 			continue
 		}
+		if sum := s.sends.archive.summary(t.Print); sum != nil {
+			return &deviceJob{ID: t.Job, Plate: sum.Plate, SentAt: t.Started, Thumbnail: sum.Thumbnail}
+		}
 		j := s.jobs.Get(t.Job)
 		if j == nil {
 			return nil

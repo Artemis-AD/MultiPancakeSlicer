@@ -20,6 +20,7 @@ struct ClearanceReport;
 struct ClearanceParams;
 class ClearanceMemo;
 class ToolKinematics;
+enum class NonplanarMode : unsigned char;
 
 namespace Nonplanar {
 
@@ -102,7 +103,7 @@ private:
 };
 
 bool auto_morph_refused(const ModelObject &object);
-size_t morph_struck_hits(const PrintObject &object);
+size_t morph_struck_hits(const PrintObject &object, NonplanarMode *requested = nullptr);
 bool top_picks_morph();
 int conformal_cap_step(const ModelObject &object);
 void conformal_ladder_slice(const ModelObject &object);

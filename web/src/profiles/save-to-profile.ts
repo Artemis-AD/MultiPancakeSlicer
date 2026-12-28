@@ -1,4 +1,4 @@
-import { newSpeedModel, speedModelOf, SPEED_FEATURES, type SpeedModel } from './speed-rules';
+import { SPEED_FEATURES } from './speed-rules';
 import type { Config, ConfigValue, PresetType } from '../api/types';
 import { switchPreset } from '../actions';
 import { authoredChanges } from '../state/changes';
@@ -31,11 +31,6 @@ const speedModelOfRecord = (r: ProfileRecord | undefined) => (r as ProcessRecord
 const selectedKey = (s: State, type: PresetType, slot: number) => (type === 'machine' ? s.printer : type === 'process' ? s.process : slotFilaments(s)[slot]) ?? '';
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 
-export function autoOf(source: unknown, scales: ScaleRow[], speedModel?: SpeedModel | null): { auto?: object } {
-  const prior = (source as { auto?: { preferredHeight?: number; heightRule?: string; speedModel?: SpeedModel } } | undefined)?.auto;
-  const model = speedModel === null ? undefined : speedModel ?? speedModelOf(source) ?? (scales.length ? newSpeedModel() : undefined);
-  return scales.length || prior?.preferredHeight || prior?.heightRule || model ? { auto: { schema: 3, scales, ...(prior?.preferredHeight ? { preferredHeight: prior.preferredHeight } : {}), ...(prior?.heightRule ? { heightRule: prior.heightRule } : {}), ...(model ? {speedModel: model} : {}) } } : {};
-}
 export type ValueChoice = 'formula' | 'fix' | 'project' | 'printer' | 'calibration' | 'filament';
 export interface ValueSource { source: 'formula' | 'printer' | 'calibration' | 'filament'; row?: ScaleRow; printer?: string; filament?: string }
 export const CALIBRATION_KEYS = new Set<string>(rules.calibrationKeys);

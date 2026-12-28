@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"math"
@@ -40,7 +41,7 @@ func (p projectLayout) origin(index int) [2]float64 {
 	return [2]float64{float64((index-1)%columns) * p.Width * 1.2, -float64((index-1)/columns) * p.Depth * 1.2}
 }
 
-func readProjectLayout(ctx context.Context, file string) (projectLayout, error) {
+func readProjectLayout(ctx context.Context, parts modelParts, file string) (projectLayout, error) {
 	out := projectLayout{Membership: map[int]int{}}
 	z, err := openProject(ctx, file)
 	if err != nil {
@@ -84,7 +85,10 @@ func readProjectLayout(ctx context.Context, file string) (projectLayout, error) 
 			}
 		} else {
 			var m buildModel
-			err = z.decode(f, projectEntryLimit+1, &m)
+			_, err = parts.read(z, f, func(d *xml.Decoder) error {
+				m = buildModel{}
+				return d.Decode(&m)
+			})
 			if len(m.Items) > 0 {
 				model = m
 			}

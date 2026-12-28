@@ -3,17 +3,17 @@ import * as THREE from 'three';
 import { bedArea } from '../actions';
 import { responseError } from '../api/access';
 import { appendLibrary, plateSignature } from '../slice-input';
-import { undoable } from '../state/history';
+import { beginStep, undoable } from '../state/history';
 import { effectiveConfig, getState, newId, setState, toast, type Instance, type PlateObject, type State, type Volume, type VolumeType } from '../state/store';
 import { projectBlob } from '../saveProject';
 import { bakeStl, centred, instanceBox, instanceMatrix, loadMesh, loadProject, nearestFreeSpot, objectMatrix } from './geometry';
-import { canPerformCut, cutNormal, cutPoint, cutTarget } from './cut';
+import { canPerformCut, cutNormal, cutPoint, cutTarget, initialCut } from './cut';
 import { archivePainting, paintJson } from './paint';
 import type { ProjectItem } from './threemf';
 import { attachFiles, postJob, type SliceInput } from '../api/blobs';
 
 interface Piece { side: 'upper' | 'lower' | `dowel-${number}`; triangles: number; open_edges: number; volume_mm3: number; frame?: number[] }
-interface Leaf { geometry: THREE.BufferGeometry; world: THREE.Matrix4; name: string; type: VolumeType; paint?: PlateObject['paint']; from?: Volume }
+export interface Leaf { geometry: THREE.BufferGeometry; world: THREE.Matrix4; name: string; type: VolumeType; paint?: PlateObject['paint']; from?: Volume }
 interface Cutting { side: Piece['side']; name: string; frame: THREE.Matrix4; leaves: Leaf[]; file?: File }
 
 const PART = 'cut-part-';
@@ -45,7 +45,7 @@ async function projectLeaves(file: File, o: PlateObject): Promise<Leaf[][]> {
   return [...pieces].sort(([a], [b]) => a - b).map(([, leaves]) => leaves);
 }
 
-async function pieceObject(s: State, o: PlateObject, name: string, leaves: Leaf[], file?: File): Promise<PlateObject> {
+export async function pieceObject(s: State, o: PlateObject, name: string, leaves: Leaf[], file?: File): Promise<PlateObject> {
   const [main, ...rest] = leaves, own = main.from, back = main.world.clone().invert();
   const process = effectiveConfig(s, 'process');
   const outer = Object.fromEntries(Object.keys(own?.settings ?? {}).map((k) => [k, o.settings[k] ?? process[k]]).filter(([, v]) => v !== undefined));
@@ -61,7 +61,7 @@ async function pieceObject(s: State, o: PlateObject, name: string, leaves: Leaf[
   return piece;
 }
 
-function pieceInstance(o: PlateObject, i: Instance, piece: PlateObject, world: THREE.Matrix4): Instance {
+export function pieceInstance(o: PlateObject, i: Instance, piece: PlateObject, world: THREE.Matrix4): Instance {
   const moved: Instance = { ...i, id: newId(), native: undefined, x: 0, y: 0, z: 0 };
   const from = new THREE.Vector3().applyMatrix4(instanceMatrix(piece, moved));
   const to = new THREE.Vector3().applyMatrix4(instanceMatrix(o, i).multiply(objectMatrix(o).invert()).multiply(world));
@@ -177,5 +177,26 @@ export async function performCut() {
   } finally {
     busy = false;
     overlay.end();
+  }
+}
+
+export async function keepAbove(height: number) {
+  const end = beginStep('Keep the rest');
+  try {
+    for (const { id, instances: [inst] } of getState().objects) {
+      const box = instanceBox(getState().objects.find((o) => o.id === id)!, inst);
+      if (box.max.z <= height + .05) setState((s) => ({ objects: s.objects.filter((o) => o.id !== id), selected: null }));
+      else if (box.min.z < height) {
+        setState({ selected: { object: id, instance: inst.id, allInstances: true } });
+        setState({ cut: { ...initialCut()!, z: height, keepLower: false } });
+        await performCut();
+        if (getState().objects.some((o) => o.id === id)) return;
+      }
+    }
+    const { events } = getState(), slot = Number(events.filter((e) => e.type === 'change' && e.z <= height).at(-1)?.text), down = (z: number) => Math.max(0, Number((z - height).toFixed(3)));
+    setState((s) => ({ selected: null, cut: null, events: events.filter((e) => e.z > height).map((e) => ({ ...e, z: down(e.z) })),
+      objects: s.objects.map((o) => ({ ...o, extruder: slot || o.extruder, ranges: o.ranges?.map((r) => ({ ...r, z: [down(r.z[0]), down(r.z[1])] as [number, number] })).filter((r) => r.z[1] > 0) })) }));
+  } finally {
+    end();
   }
 }

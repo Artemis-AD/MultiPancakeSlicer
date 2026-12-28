@@ -2,6 +2,8 @@
 #include "libslic3r/CustomGCode.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
+#include "libslic3r/GCode/MoveArchive.hpp"
+#include "libslic3r/Nonplanar/Research.hpp"
 #include <boost/filesystem/operations.hpp>
 #include <boost/filesystem/path.hpp>
 #include <boost/nowide/fstream.hpp>
@@ -74,13 +76,14 @@ template<class Out> void move_float(Out &out, float value)
 void write_moves(const std::string &path, const GCodeProcessorResult &result, const std::vector<std::string> &filaments,
                  const nlohmann::json &statistics, bool extended)
 {
-    const char *road_ids_env = std::getenv("NP_NATIVE_ROAD_IDS");
+    const char *road_ids_env = Slic3r::research_switch("NP_NATIVE_ROAD_IDS");
     const bool road_ids = road_ids_env != nullptr && *road_ids_env != '\0' && std::string(road_ids_env) != "0";
     static_assert(uint8_t(EMoveType::Count) < 128, "Move type must leave bit 7 for internal_only");
     struct Layer { uint32_t id; uint64_t first; float z; float extrusion_z; };
     std::vector<Layer> layers;
-    for (size_t i = 1; i < result.moves.size(); ++i) {
-        const auto &move = result.moves[i];
+    MoveReader scan(result);
+    for (size_t i = 1; i < scan.size(); ++i) {
+        const auto &move = scan[i];
         const auto &state = result.state(move);
         float z = state.print_z;
         if (z <= 0.f && !result.belt_tilt_angle && move.type == EMoveType::Extrude && state.nonplanar_patch_shell == 0xFF)
@@ -138,10 +141,12 @@ void write_moves(const std::string &path, const GCodeProcessorResult &result, co
         std::vector<char> records(std::min(batch, result.moves.size()) * record_size);
         for (size_t first = 0; first < result.moves.size(); first += batch) {
             const size_t last = std::min(first + batch, result.moves.size());
-            tbb::parallel_for(tbb::blocked_range<size_t>(first, last, 4096), [&](const tbb::blocked_range<size_t> &range) {
-                MoveCursor cursor{ records.data() + (range.begin() - first) * record_size };
-                for (size_t move_index = range.begin(); move_index < range.end(); ++move_index) {
-                    const auto &move = result.moves[move_index];
+            tbb::parallel_for(first / MoveReader::block_size, (last + MoveReader::block_size - 1) / MoveReader::block_size, [&](size_t block) {
+                MoveReader moves(result);
+                const size_t begin = block * MoveReader::block_size, end = std::min(begin + MoveReader::block_size, last);
+                MoveCursor cursor{ records.data() + (begin - first) * record_size };
+                for (size_t move_index = begin; move_index < end; ++move_index) {
+                    const auto &move = moves[move_index];
                     move_le(cursor, uint32_t(move.gcode_id));
                     move_le(cursor, uint8_t(uint8_t(move.type) | (move.internal_only ? 0x80 : 0)));
                     move_le(cursor, uint8_t(move.extrusion_role));

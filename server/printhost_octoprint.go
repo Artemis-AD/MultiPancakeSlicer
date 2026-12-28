@@ -35,7 +35,16 @@ func (octoprintDriver) send(ctx context.Context, u *upload) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
+	if u.start {
+		var reply struct {
+			Printing *bool `json:"effectivePrint"`
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if decodeLoose(raw, &reply) == nil && reply.Printing != nil && !*reply.Printing {
+			return "", &connError{"refused", u.placed() + ", but OctoPrint didn't start it. Check that its printer is connected and idle."}
+		}
+	}
 	return u.done(), nil
 }
 

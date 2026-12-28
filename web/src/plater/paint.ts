@@ -3,6 +3,7 @@ import { T3 } from '../three-runtime';
 import { effectiveConfig, setState, type LayerRange, type PlateObject, type State } from '../state/store';
 import { baseProfile, type SlicingParams } from './layerProfile';
 import { objectLayers } from './layerTexture';
+import { boxHitsBvh, buildBvh, raycastBvh, type Bvh } from './bvh';
 
 export type PaintKind = 'support' | 'seam' | 'fuzzy' | 'color';
 export const PAINT_KINDS = ['support', 'seam', 'fuzzy', 'color'] as const;
@@ -158,6 +159,76 @@ function brushNode(node: PaintNode, tri: Tri, cursor: CursorShape, state: number
   const kids = typeof node === 'number' ? [node, node, node, node] : paintKids(node);
   const next = children(tri, node).map((t, i) => brushNode(kids[i], t, cursor, state, limit2, depth + 1));
   return next.every((k) => k === next[0] && typeof k === 'number') ? next[0] : withKids(node, next);
+}
+
+const CARRY = { coarse: 2, fine: 0.3, same: 2e-3 } as const;
+
+export function carryPaint(from: Paintable, to: THREE.BufferGeometry, place: THREE.Matrix4, reach = 10): Paintable['paint'] {
+  const g = from.geometry, position = g.attributes.position.array, out: Partial<Record<PaintKind, Painting>> = {};
+  const index = g.index ? Uint32Array.from(g.index.array) : Uint32Array.from({ length: g.attributes.position.count }, (_, i) => i);
+  let old: Bvh | undefined;
+  for (const kind of PAINT_KINDS) {
+    const painting = paintOf(from, kind), corners: number[] = [], owner: number[] = [], states: number[] = [];
+    const leaves = (node: PaintNode, tri: Tri, t: number): void => {
+      if (typeof node !== 'number') children(tri, node).forEach((c, i) => leaves(paintKids(node)[i], c, t));
+      else if (node) { for (const v of tri) corners.push(v.x, v.y, v.z); owner.push(t); states.push(node); }
+    };
+    painting?.forEach((node, t) => leaves(node, vertices(g, t), t));
+    if (!states.length) continue;
+    old ??= buildBvh(position as Float32Array, index);
+    const order = Uint32Array.from({ length: corners.length / 3 }, (_, i) => i), painted = buildBvh(Float32Array.from(corners), order);
+    const hit = { tri: 0 }, o = [0, 0, 0], d = [0, 0, 0], low = [0, 0, 0], high = [0, 0, 0];
+    const cast = (bvh: Bvh, p: ArrayLike<number>, ix: Uint32Array, faces: ArrayLike<number> | null, n: THREE.Vector3, far: number) => {
+      const t = raycastBvh(bvh, p, ix, o, d, far, hit);
+      return t < far && normalOf(g, faces ? faces[hit.tri] : hit.tri).dot(n) > 0.7 ? t : Infinity;
+    };
+    const stateAt = (p: THREE.Vector3, n: THREE.Vector3): number => {
+      let near = reach, state = 0, any = false;
+      const found = [1, -1].map((side) => {
+        for (let k = 0; k < 3; k++) d[k] = side * n.getComponent(k), o[k] = p.getComponent(k) - 1e-3 * d[k];
+        const t = cast(painted, corners, order, owner, n, reach + CARRY.same);
+        any ||= t < Infinity;
+        return { side, t, state: states[hit.tri] };
+      });
+      if (!any) return 0;
+      for (const f of found) {
+        for (let k = 0; k < 3; k++) d[k] = f.side * n.getComponent(k), o[k] = p.getComponent(k) - 1e-3 * d[k];
+        const t = cast(old!, position, index, null, n, near);
+        if (t < near) near = t, state = Math.abs(f.t - t) < CARRY.same ? f.state : 0;
+      }
+      return state;
+    };
+    const nearPaint = (tri: Tri, n: THREE.Vector3) => {
+      for (let k = 0; k < 3; k++) {
+        const [a, b, c] = [tri[0].getComponent(k), tri[1].getComponent(k), tri[2].getComponent(k)], r = Math.abs(n.getComponent(k)) * reach + 0.01;
+        low[k] = Math.min(a, b, c) - r, high[k] = Math.max(a, b, c) + r;
+      }
+      return boxHitsBvh(painted, low, high);
+    };
+    const cell = (tri: Tri, n: THREE.Vector3, depth: number): PaintNode => {
+      if (!nearPaint(tri, n)) return 0;
+      const long = Math.max(tri[0].distanceTo(tri[1]), tri[1].distanceTo(tri[2]), tri[2].distanceTo(tri[0]));
+      if (long <= CARRY.coarse || depth >= MAX_DEPTH) {
+        const c = tri[0].clone().add(tri[1]).add(tri[2]).multiplyScalar(1 / 3), s = stateAt(c, n);
+        if (long <= CARRY.fine || depth >= MAX_DEPTH || [...tri, mid(tri[0], tri[1]), mid(tri[1], tri[2]), mid(tri[2], tri[0])].every((p) => stateAt(p.lerp(c, 0.1), n) === s)) return s;
+      }
+      const kids = children(tri, 0).map((k) => cell(k, n, depth + 1));
+      return kids.every((k) => k === kids[0] && typeof k === 'number') ? kids[0] : kids;
+    };
+    const next: Painting = new Map(), flip = Math.sign(place.determinant());
+    for (let t = 0, T = triangleCount(to); t < T; t++) {
+      const tri = vertices(to, t);
+      for (const v of tri) v.applyMatrix4(place);
+      const n = tri[1].clone().sub(tri[0]).cross(tri[2].clone().sub(tri[0])).normalize().multiplyScalar(flip);
+      if (!nearPaint(tri, n)) continue;
+      for (let k = 0; k < 3; k++) d[k] = n.getComponent(k), o[k] = (tri[0].getComponent(k) + tri[1].getComponent(k) + tri[2].getComponent(k)) / 3 - 1e-3 * d[k];
+      const same = cast(old, position, index, null, n, CARRY.same) < CARRY.same && vertices(g, hit.tri).every((v, k) => v.distanceToSquared(tri[k]) < 1e-6);
+      const node = same ? painting!.get(hit.tri) ?? 0 : cell(tri, n, 0);
+      if (node !== 0) next.set(t, node);
+    }
+    if (next.size) out[kind] = next;
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 const sameNode = (a: PaintNode | undefined, b: PaintNode | undefined): boolean =>
