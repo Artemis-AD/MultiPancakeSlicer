@@ -126,7 +126,7 @@ func TestUpgradeFlattensOnlyUneditedStockPrints(t *testing.T) {
 		}
 	})
 	t.Run("only once", func(t *testing.T) {
-		store, before, after := read(t, 16, []any{starter(0, nil)}, []string{mini})
+		store, before, after := read(t, librarySchema, []any{starter(0, nil)}, []string{mini})
 		if e, err := store.read(); err != nil || !bytes.Equal(before[0], after[0]) || len(e.Migrations) != 0 {
 			t.Fatalf("a curved profile saved by this version changed: %s, %v", after[0], err)
 		}
