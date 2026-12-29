@@ -394,6 +394,9 @@ func routeScope(r *http.Request) string {
 			case "control", "device", "skip", "macro", "tray", "unload", "load", "tag", "dry", "ams", "files", "gcode":
 				return "print"
 			}
+			if strings.HasPrefix(action, "camera/") {
+				return "read"
+			}
 		}
 	}
 	return "admin"

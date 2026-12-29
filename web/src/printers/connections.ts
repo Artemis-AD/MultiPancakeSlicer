@@ -14,7 +14,7 @@ export interface PrinterConnection {
   host?: string; serial?: string; model?: string; url?: string; auth?: string; username?: string; slug?: string; limited_controls?: boolean; no_telemetry?: boolean;
   has_secret: boolean; trust?: string; web_ui?: string; cameras?: Camera[];
 }
-export interface Camera { id: string; name: string; format: 'mjpeg' | 'mp4'; url: string }
+export interface Camera { id: string; name: string; format: 'mjpeg' | 'mp4' | 'webrtc'; url: string }
 export interface Temp { actual: number; target: number }
 export interface NozzleStatus { id: number; extruder: number; diameter: number; type?: string; flow?: string; rack?: boolean; abnormal?: boolean; legacy?: boolean }
 export interface Tray { kind?: string; extruder?: number; id: number; ams: number; slot: number; type: string; color: string; name?: string; filament_id?: string; remaining?: number; grams_left?: number; active?: boolean }
