@@ -320,7 +320,7 @@ export default function App() {
     const taken = (e: Event) => {
       const s = getState();
       return e.target instanceof Element && !!e.target.closest('input,select,textarea,[contenteditable="true"],[role="dialog"],dialog')
-        || !!(s.dialog || s.flushDialog || s.appDialog || s.calibDialog || s.sessionDialog);
+        || modalOpen() || !!(s.dialog || s.flushDialog || s.appDialog || s.calibDialog || s.sessionDialog);
     };
     const onCopy = (e: ClipboardEvent) => {
       if (taken(e) || window.getSelection()?.toString()) return;
@@ -328,7 +328,7 @@ export default function App() {
       else if (getState().tab === 'prepare') cutSelection();
     };
     const onSelectAll = (e: Event) => {
-      if (e.target !== document.body || taken(e)) return;
+      if (e.target !== document.body || taken(e) || getState().tab !== 'prepare') return;
       pickAll();
       e.preventDefault();
     };

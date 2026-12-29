@@ -391,7 +391,7 @@ func (s *Server) queuePrint(w http.ResponseWriter, r *http.Request) {
 		options = *body.Options
 	}
 	filename := options.Filename
-	options.Printer, options.Start, options.Filename, options.Override, options.Accept, options.Trays, options.DryRun = "", nil, "", nil, nil, nil, false
+	options.Printer, options.Start, options.Filename, options.Override, options.Accept, options.Trays, options.DryRun, options.ExternalChange = "", nil, "", nil, nil, nil, false, nil
 	var rec *printRecord
 	var err error
 	if body.Job != "" {

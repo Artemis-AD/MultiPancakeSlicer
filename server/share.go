@@ -32,7 +32,11 @@ func shareHidden(name string) bool {
 }
 
 func shareFileName(name string) bool {
-	lower := strings.ToLower(name)
+	base := filepath.Base(name)
+	if len(base) > 200 || strings.ContainsFunc(base, unicode.IsControl) {
+		return false
+	}
+	lower := strings.ToLower(base)
 	for _, ext := range shareExtensions {
 		if strings.HasSuffix(lower, ext) && len(lower) > len(ext) {
 			return true
@@ -73,7 +77,7 @@ func (s *Server) shareRoutes(mux router) {
 func (s *Server) shareBase(w http.ResponseWriter, r *http.Request) string {
 	base, err := filepath.EvalSymlinks(s.cfg.ShareDir)
 	if err != nil {
-		fail(w, 503, "share_unavailable", err.Error())
+		fail(w, 503, "share_unavailable", storageCause(err))
 		return ""
 	}
 	return base
@@ -166,14 +170,22 @@ func (s *Server) readShare(w http.ResponseWriter, r *http.Request) {
 		shareFailure(w, err)
 		return
 	}
+	st, err := os.Stat(real)
+	if err != nil {
+		shareFailure(w, err)
+		return
+	}
+	if !st.Mode().IsRegular() {
+		fail(w, 400, "share_not_file")
+		return
+	}
 	f, err := os.Open(real)
 	if err != nil {
 		shareFailure(w, err)
 		return
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() {
+	if st, err = f.Stat(); err != nil || !st.Mode().IsRegular() {
 		fail(w, 400, "share_not_file")
 		return
 	}
@@ -193,7 +205,8 @@ func (s *Server) writeShare(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "share_type_not_allowed")
 		return
 	}
-	if r.ContentLength > s.cfg.MaxUploadSize {
+	limit := s.cfg.live().MaxUploadSize
+	if r.ContentLength > limit {
 		fail(w, http.StatusRequestEntityTooLarge, "upload_larger_than_servers")
 		return
 	}
@@ -225,10 +238,10 @@ func (s *Server) writeShare(w http.ResponseWriter, r *http.Request) {
 	tmp := filepath.Join(dir, "."+filepath.Base(name)+"."+hex.EncodeToString(suffix)+".tmp")
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		fail(w, 500, "share_write_failed", err.Error())
+		fail(w, 500, "share_write_failed", storageCause(err))
 		return
 	}
-	_, err = io.Copy(f, http.MaxBytesReader(w, r.Body, s.cfg.MaxUploadSize))
+	_, err = io.Copy(f, http.MaxBytesReader(w, r.Body, limit))
 	if err == nil {
 		err = f.Sync()
 	}
@@ -247,13 +260,13 @@ func (s *Server) writeShare(w http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &tooLarge) {
 			fail(w, http.StatusRequestEntityTooLarge, "upload_larger_than_servers")
 		} else {
-			fail(w, 500, "share_write_failed", err.Error())
+			fail(w, 500, "share_write_failed", storageCause(err))
 		}
 		return
 	}
 	st, err := os.Stat(target)
 	if err != nil {
-		fail(w, 500, "share_write_failed", err.Error())
+		fail(w, 500, "share_write_failed", storageCause(err))
 		return
 	}
 	writeJSON(w, 200, shareInfo(filepath.Base(name), st))
@@ -287,13 +300,13 @@ func (s *Server) makeShareFolder(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, os.ErrExist) {
 			fail(w, 409, "share_folder_exists")
 		} else {
-			fail(w, 500, "share_write_failed", err.Error())
+			fail(w, 500, "share_write_failed", storageCause(err))
 		}
 		return
 	}
 	st, err := os.Stat(target)
 	if err != nil {
-		fail(w, 500, "share_write_failed", err.Error())
+		fail(w, 500, "share_write_failed", storageCause(err))
 		return
 	}
 	writeJSON(w, 200, shareInfo(filepath.Base(name), st))

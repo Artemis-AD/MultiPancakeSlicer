@@ -668,7 +668,12 @@ func (s *Server) prepareSend(w http.ResponseWriter, r *http.Request, j *Job, bod
 	if s.refuseOtherModel(w, j, p) {
 		return nil
 	}
-	if rec, err := s.printRecord(j); err == nil && !rec.sendable(body.Accept) {
+	rec, err := s.printRecord(j)
+	if err != nil {
+		fail(w, 422, "print_unreadable", err.Error())
+		return nil
+	}
+	if !rec.sendable(body.Accept) {
 		fail(w, 409, map[bool]string{true: "print_incompatible", false: "print_mismatch"}[rec.Broken], rec.Fault)
 		return nil
 	}
