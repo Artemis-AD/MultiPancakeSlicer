@@ -309,16 +309,20 @@ export async function openProject(file: File) {
   await (await import('./plater/import-project')).importObjects(file, true);
 }
 
+export function emptyPlate(): Partial<State> {
+  return {
+    tab: 'prepare', objects: [], selected: null, gizmo: 'none', project: null, projectPlates: [], plateIndex: 1,
+    projectName: null, projectMaterials: null, projectSlotValues: null, projectSlots: null, projectProfileContexts: {},
+    events: [], job: IDLE_JOB, wipeTowerPos: {}, wipeTower: null, cut: null, slant: null, meshErrors: {}, orientPrompts: {},
+    orientDismissed: [], orientConfirm: null, recommendedStyle: {}, dialog: null, flushDialog: false, calibDialog: null,
+    appDialog: null, contextMenu: null, renaming: null, slideOut: null, settingsFocus: null,
+  };
+}
+
 export function clearPlate(preserveProfiles = false) {
   clearPlateJobs();
   setState((s) => {
-    const cleared: Partial<State> = {
-      tab: 'prepare', objects: [], selected: null, gizmo: 'none', project: null, projectPlates: [], plateIndex: 1,
-      projectName: null, projectMaterials: null, projectSlotValues: null, projectSlots: null, projectProfileContexts: {},
-      events: [], job: IDLE_JOB, wipeTowerPos: {}, wipeTower: null, cut: null, slant: null, meshErrors: {}, orientPrompts: {},
-      orientDismissed: [], orientConfirm: null, recommendedStyle: {}, dialog: null, flushDialog: false, calibDialog: null,
-      appDialog: null, contextMenu: null, renaming: null, slideOut: null, settingsFocus: null,
-    };
+    const cleared = emptyPlate();
     if (preserveProfiles) return cleared;
     const defaults = { printer: '', process: '', processVariant: null, profileSnapshots: null, projectPresets: null,
       dirty: { machine: {}, process: {} }, filamentEdits: {} };

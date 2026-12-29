@@ -123,6 +123,10 @@ function routeSavedProject() {
   const c = project.get().context;
   if (c.origin === 'saved' && c.savedAt && !routing && !pageTab(getState().tab) && currentRoute().kind === 'blank') writeProjectRoute(true);
 }
+export function untouchedProject() {
+  const { value, context } = project.get();
+  return value === 'opening' || (value === 'saved' && context.origin === 'loaded');
+}
 function hasUnsavedProject() {
   const { value, context } = project.get();
   return value === 'editing' || value === 'saving' || value === 'conflict' || value === 'failed' && !context.loadError;

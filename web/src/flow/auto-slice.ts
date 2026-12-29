@@ -14,7 +14,7 @@ import { dropStandby, prepareMoves } from '../preview/standby';
 import { clearLiveFrame, liveFocus, showLiveFrame } from '../preview/live-frame';
 import { loadPreviewView } from '../components/preview-loader';
 import { createMachine, useMachine } from './fsm';
-import { project } from './project';
+import { untouchedProject } from './project';
 import { lease } from './project-lease';
 import { summarize, type SliceSummary } from './slice';
 import { versionView } from './version-view';
@@ -72,14 +72,8 @@ export function sliceCost(s: State): NonNullable<JobSink['spent']> {
 }
 const heavyPlate = (s: State) => heavy.get(plateKey(s))?.every((id) => s.objects.some((o) => o.id === id)) ?? false;
 
-function canAutoSlice(tab: State['tab']) {
-  const { value, context } = project.get();
-  if (value === 'opening') return false;
-  return tab === 'preview' || (tab === 'prepare' && !(value === 'saved' && context.origin === 'loaded'));
-}
-
 const allowed = (s: State) => !DEMO && !!s.api && !s.api.mock && savedPreferencesSnapshot().hydrated && autoSliceOn()
-  && s.profileLibraryLoad.state === 'ready' && canAutoSlice(s.tab) && !document.hidden
+  && s.profileLibraryLoad.state === 'ready' && (s.tab === 'preview' || s.tab === 'prepare' && !untouchedProject()) && !document.hidden
   && s.job.state !== 'running' && s.job.state !== 'submitting' && hasPrintableObjects(s) && printerReady(s) && !heavyPlate(s)
   && !methodsOpen() && !['viewing', 'lost'].includes(lease.get().value) && versionView.get().value === 'latest';
 

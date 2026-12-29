@@ -3,7 +3,7 @@ import { newKey, type ProjectMeta, type ProjectStore, type ProjectCommandStatus,
 import { changeForSave, savedVersionBase } from '../projects/versions';
 import type { ProjectDraft, ProjectDraftStore } from '../persist/drafts';
 import type { StoredDoc } from '../persist/session';
-import { clearPlate, newProject } from '../actions';
+import { clearPlate, emptyPlate, newProject } from '../actions';
 import { documentGeneration, leaveDocument, newDocument, snapshot, type Doc } from '../state/history';
 import { clearPlateJobs } from '../plater/plates';
 import { IDLE_JOB, setState } from '../state/store';
@@ -89,8 +89,7 @@ export async function openProject(runtime: RecoveryRuntime, id: string, options:
     for (const k of Object.keys(rec.doc.files ?? {})) runtime.known.add(`${rec.meta.id}/${k}`);
     runtime.adopt(() => {
       leaveDocument(); clearPlateJobs();
-      setState({ ...fields, projectName: rec.meta.name, tab: 'prepare', gizmo: 'none', dialog: null,
-        job: IDLE_JOB });
+      setState({ ...emptyPlate(), ...fields, projectName: rec.meta.name, tab: 'prepare', job: IDLE_JOB });
       newDocument(true);
       settleOffer();
     });
