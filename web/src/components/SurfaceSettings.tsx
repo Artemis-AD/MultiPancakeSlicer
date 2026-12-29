@@ -57,7 +57,7 @@ const METHOD_ROWS: Record<string, MethodRows> = {
   smooth_morph: { main: [TOP_LAYERS, 'nonplanar_morph_layers', TOP_DIRECTION, GRAIN],
     tuning: ['nonplanar_top_finish_flow', 'nonplanar_top_order', 'nonplanar_top_speed_factor', 'nonplanar_top_fan_boost', 'nonplanar_road_cooling',
       'nonplanar_flow_mod', 'nonplanar_max_patch_height'], clearance: CLEARANCE },
-  stress: { main: [STRESS_FILE, ...STRESS_ROWS], tuning: [], clearance: CLEARANCE },
+  stress: { main: [STRESS_FILE, ...STRESS_ROWS], tuning: ['nonplanar_top_order'], clearance: CLEARANCE },
   conformal_layers: { main: [TOP_LAYERS, TOP_DIRECTION],
     tuning: ['nonplanar_conformal_ramp_layers', 'nonplanar_top_finish_flow', 'nonplanar_top_order', 'nonplanar_curved_min_area', 'nonplanar_conformal_rounding',
       'nonplanar_conformal_fallback_angle', 'nonplanar_road_cooling', 'nonplanar_flow_mod'], clearance: CLEARANCE },

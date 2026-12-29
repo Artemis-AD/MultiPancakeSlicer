@@ -135,6 +135,7 @@
 #include <stdio.h>
 #include <tbb/global_control.h>
 #include <tbb/parallel_for.h>
+#include <tbb/parallel_for_each.h>
 #include <tbb/parallel_pipeline.h>
 #include <tbb/scalable_allocator.h>
 #ifdef _WIN32
@@ -1263,6 +1264,57 @@ indexed_triangle_set plate_mesh(const Model &model)
     return out;
 }
 
+indexed_triangle_set plate_thumbnail_mesh(const Model &model, std::vector<int> &filaments)
+{
+    struct Part
+    {
+        const indexed_triangle_set *mesh;
+        const ModelVolume          *volume;
+        const ModelInstance        *instance;
+        int                         filament;
+    };
+    std::map<const ModelVolume *, std::vector<indexed_triangle_set>> painted;
+    for (const ModelObject *object : model.objects)
+        for (const ModelVolume *volume : object->volumes)
+            if (volume->is_model_part() && volume->is_mm_painted())
+                painted[volume];
+    tbb::parallel_for_each(painted.begin(), painted.end(), [](auto &entry) { entry.first->mmu_segmentation_facets.get_facets(*entry.first, entry.second); });
+    std::vector<Part>   parts;
+    std::vector<size_t> vertices{ 0 }, faces{ 0 };
+    const auto          add = [&](const Part &part) {
+        parts.emplace_back(part);
+        vertices.emplace_back(vertices.back() + part.mesh->vertices.size());
+        faces.emplace_back(faces.back() + part.mesh->indices.size());
+    };
+    for (const ModelObject *object : model.objects)
+        for (const ModelInstance *instance : object->instances)
+            for (const ModelVolume *volume : object->volumes) {
+                if (!volume->is_model_part())
+                    continue;
+                const auto colours = painted.find(volume);
+                if (colours == painted.end())
+                    add({ &volume->mesh().its, volume, instance, volume->extruder_id() });
+                else
+                    for (size_t i = 0; i < colours->second.size(); ++i)
+                        add({ &colours->second[i], volume, instance, i == 0 ? volume->extruder_id() : int(i) });
+            }
+    indexed_triangle_set out;
+    out.vertices.resize(vertices.back());
+    out.indices.resize(faces.back());
+    filaments.resize(faces.back());
+    tbb::parallel_for(size_t(0), parts.size(), [&](size_t i) {
+        const Part          &part = parts[i];
+        indexed_triangle_set mesh = *part.mesh;
+        its_transform(mesh, part.volume->get_matrix(), true);
+        its_transform(mesh, part.instance->get_matrix(), true);
+        std::copy(mesh.vertices.begin(), mesh.vertices.end(), out.vertices.begin() + vertices[i]);
+        std::transform(mesh.indices.begin(), mesh.indices.end(), out.indices.begin() + faces[i],
+                       [first = int(vertices[i])](const stl_triangle_vertex_indices &face) { return stl_triangle_vertex_indices(face + Vec3i32::Constant(first)); });
+        std::fill(filaments.begin() + faces[i], filaments.begin() + faces[i + 1], part.filament);
+    });
+    return out;
+}
+
 const nlohmann::json &catalog_printer(const Args &args)
 {
     static const nlohmann::json empty = nlohmann::json::object();
@@ -1341,9 +1393,10 @@ void write_gcode_3mf(const Args &args, Model &model, Print &print, DynamicPrintC
     std::snprintf(weight, sizeof(weight), "%.2f", print.print_statistics().total_weight);
     plate->gcode_weight = weight;
 
-    const indexed_triangle_set mesh     = plate_mesh(model);
-    const std::string &colour = config.option<ConfigOptionStrings>("filament_colour")->get_at(0);
-    ThumbnailData plate_png = render_thumbnail(mesh, 512, 512, false, colour), top_png = render_thumbnail(mesh, 512, 512, true, colour);
+    std::vector<int> filaments;
+    const indexed_triangle_set mesh = plate_thumbnail_mesh(model, filaments);
+    const std::vector<std::string> &colours = config.option<ConfigOptionStrings>("filament_colour")->values;
+    ThumbnailData plate_png = render_thumbnail(mesh, 512, 512, false, colours, filaments), top_png = render_thumbnail(mesh, 512, 512, true, colours, filaments);
     ThumbnailData no_light_png = plate_png, pick_png = top_png;
     if (!plate->thumbnail_file.empty() && fs::exists(plate->thumbnail_file))
         plate_png.reset();
@@ -4118,6 +4171,7 @@ int run_tool(int argc, char **argv, LiveSession *live)
 
         if (!args.flatten_catalog.empty()) { flatten_catalog(args); return 0; }
         DynamicPrintConfig config = slice_presets(args);
+        const DynamicPrintConfig profile = config;
         Model model;
         const bool project_input = boost::algorithm::iequals(fs::path(args.model).extension().string(), ".3mf");
         if (heads.valid() && (project_input || !args.plate.empty() || !args.project.empty() || !args.calib.empty()))
@@ -4253,6 +4307,9 @@ int run_tool(int argc, char **argv, LiveSession *live)
             if (full_config)
                 full_config->set_deserialize_strict(key, value);
         }
+        config.fill_nil(&profile);
+        if (full_config)
+            full_config->fill_nil(&profile);
         std::unique_ptr<NativeStep> native_step;
         bool bounds_only = false;
         if (args.native_step) {
@@ -4487,20 +4544,21 @@ int run_tool(int argc, char **argv, LiveSession *live)
         const double c_export = process_cpu_seconds();
         GCodeProcessorResult result;
         std::optional<indexed_triangle_set> mesh;
+        std::vector<int> thumbnail_filaments;
         std::vector<std::array<double, 7>> planned;
         if (!args.planned_out.empty())
             GCodeWriter::planned_moves = &planned;
-        print.export_gcode(args.output, &result, [&args, &model, &mesh, &config, bounds_only](const ThumbnailsParams &params) {
+        print.export_gcode(args.output, &result, [&args, &model, &mesh, &thumbnail_filaments, &config, bounds_only](const ThumbnailsParams &params) {
             ThumbnailsList list;
             if (bounds_only)
                 return list;
             if (!mesh && !params.sizes.empty())
-                mesh = plate_mesh(model);
+                mesh = plate_thumbnail_mesh(model, thumbnail_filaments);
             for (const Vec2d &size : params.sizes)
                 list.push_back(render_thumbnail(*mesh, unsigned(size.x()), unsigned(size.y()), false,
-                    config.option<ConfigOptionStrings>("filament_colour")->get_at(0)));
+                    config.option<ConfigOptionStrings>("filament_colour")->values, thumbnail_filaments));
             if (args.low_memory)
-                mesh.reset();
+                mesh.reset(), thumbnail_filaments.clear();
             return list;
         }, args.verify || !args.json.empty());
         if (native_step) std::cout << native_step->summary() << "\n";
