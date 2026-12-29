@@ -15,18 +15,19 @@ import { Check } from './Check';
 import { confirmDialog } from './Ask';
 import { Modal, ModalBody, ModalFooter, ModalTitle } from './Modal';
 import { download, exportFilename, outputKind } from '../actions';
-import { printerSend, usePrinterSend } from '../flow/transfer';
+import { activePreviewFile } from '../preview/jump';
+import { printerSend, usePrinterSend, type Transfer } from '../flow/transfer';
 import { filamentColor } from '../plater/filamentColor';
-import { effectiveConfig, getState, toast, useStore } from '../state/store';
+import { effectiveConfig, getState, toast, useStore, type State } from '../state/store';
 import { profileInfo, variantOf } from '../profiles/view';
 import { lineRead, loadedLine, tuningFor } from '../catalog/read';
 import { ConnectionEditor } from '../printers/ConnectionEditor';
 import { slotOf } from '../printers/slots';
 import { setupOf } from '../printers/device-slots';
 import { DeviceCamera } from '../printers/DeviceCamera';
-import { connectionOf, connectionOutput, controlDevice, KIND_LABEL, presenceStatus, readTrays, type Tray } from '../printers/connections';
+import { connectionOf, connectionOutput, controlDevice, KIND_LABEL, presenceStatus, readTrays, type PrinterStatus, type Tray } from '../printers/connections';
 import { printerCapabilities } from '../printers/capabilities';
-import { noticeSend, openDevice, sendOutcome } from '../printers/sendOutcome';
+import { noticeSend, openDevice, sendOutcome, type SendOutcome } from '../printers/sendOutcome';
 import { FilamentMap, PrinterTargets, TargetSkeleton } from '../printers/PrintTargets';
 import { ANY_PRINTER, blocked as blockedMatch, canQueue, materialText, noticeQueued, queuePrint, ready, useMatches, type PrintMatch, type TrayPicks } from '../printers/print-queue';
 import '../printers/printers.css';
@@ -56,13 +57,30 @@ function closeSend(close: () => void) {
   close();
 }
 
+type OpenedFile = NonNullable<State['previewFile']>;
+const openedName = (file: File) => file.name.replace(/\.(gco|g)$/i, '.gcode').replace(/(?<!\.gcode)\.3mf$/i, '.gcode.3mf');
+const openedOutput = (file: File) => /\.3mf$/i.test(file.name) ? 'gcode.3mf' : 'gcode';
+
+function useFileMatches(opened: OpenedFile | undefined): PrintMatch[] | undefined {
+  const { connections, status, live } = useStore((s) => s.printerConnections), records = useStore((s) => s.records.printers);
+  if (!opened) return undefined;
+  const output = openedOutput(opened.file);
+  return connections.filter((c) => c.printer && c.kind !== 'bambu-connect').map((c) => {
+    const st = status[c.printer], name = records.find((r) => r.id === c.printer)?.name ?? c.name, takes = connectionOutput(c.kind) === output;
+    const state = !live || !st || !st.online && st.link === 'connecting' ? 'connecting' : st.online ? st.state : 'offline';
+    return { printer: c.printer, name, state, idle: ['idle', 'finished', 'failed', 'unknown'].includes(state), compatible: takes, slots: [], trays: [], reports_filament: false, remaining_s: st?.remaining_s,
+      problems: takes ? [] : [{ code: 'file', text: output === 'gcode' ? 'Upload only' : `Takes .${connectionOutput(c.kind)} files`, block: output !== 'gcode' }] };
+  });
+}
+
 export default function SendDialog({ close: dismiss }: { close: () => void }) {
   const close = () => closeSend(dismiss);
+  const [opened] = useState(() => activePreviewFile(getState())), fileMatches = useFileMatches(opened);
   const plate = useStore((s) => s.printer);
   const jobId = useStore((s) => s.job.id), jobReady = useStore((s) => s.job.state === 'done' && !s.job.stale);
   const connections = useStore((s) => s.printerConnections.connections).filter((c) => c.printer);
   const [target, setTarget] = useState<string>(), [picks, setPicks] = useState<TrayPicks>({}), first = useRef<string>(undefined);
-  const { matches, error } = useMatches(jobId && jobReady ? { job: jobId } : null, target, picks);
+  const { matches: jobMatches, error } = useMatches(!opened && jobId && jobReady ? { job: jobId } : null, target, picks), matches = fileMatches ?? jobMatches;
   if (first.current === undefined && matches) first.current = connections.some((c) => c.printer === plate) ? plate : matches.find(ready)?.printer ?? plate;
   const printer = target ?? first.current ?? plate, any = printer === ANY_PRINTER;
   const select = (next: string) => { setTarget(next); setPicks({}); };
@@ -76,11 +94,11 @@ export default function SendDialog({ close: dismiss }: { close: () => void }) {
   const apart = connections.some((c) => c.printer === plate && c.kind !== 'bambu-connect') ? undefined
     : { printer: plate, name: plateName, state: connections.some((c) => c.printer === plate) ? 'Bambu Connect' : 'Not connected' };
   const count = connections.filter((c) => c.kind !== 'bambu-connect').length + (apart ? 1 : 0);
-  const listed = count > 1 && jobReady && !editing && !error;
+  const listed = count > 1 && (opened || jobReady) && !editing && !error;
   const title = setup && !listed ? 'Printer connection' : 'Send to printer';
   const head = <>
     {listed ? <section className="send-section" aria-label="Printer"><div className="send-section-head"><h3>Printer</h3><button type="button" className="btn send-action" disabled={any || !connection} onClick={() => setEditing(true)}>Connection</button></div>
-      {matches ? <PrinterTargets matches={matches} value={printer} onChange={select} apart={apart} any /> : <TargetSkeleton rows={count + 1} />}</section>
+      {matches ? <PrinterTargets matches={matches} value={printer} onChange={select} apart={apart} any={!opened} /> : <TargetSkeleton rows={count + 1} />}</section>
       : <div className="send-target">
         <span className="send-target-name">{name}</span>
         <span className="send-target-state status-text" data-tone={presence?.tone ?? 'offline'}>{presence?.label ?? 'Not connected'}</span>
@@ -91,7 +109,8 @@ export default function SendDialog({ close: dismiss }: { close: () => void }) {
   return (
     <Modal size="m" className="send-dialog" label={title} onClose={close}>
       <ModalTitle title={title} onClose={close} />
-      {any && jobId ? <QueueView close={close} jobId={jobId} ready={jobReady} head={head} />
+      {opened && connection && !editing ? <SendFileView key={printer} close={close} printer={printer} head={head} edit={() => setEditing(true)} opened={opened} />
+        : any && jobId ? <QueueView close={close} jobId={jobId} ready={jobReady} head={head} />
         : connection && !editing ? <SendView key={printer} close={close} printer={printer} head={head} edit={() => setEditing(true)} match={matches?.find((m) => m.printer === printer)} matchError={error}
           pick={(filament, tray) => { setTarget(printer); setPicks((was) => ({ ...was, [filament]: tray })); }} />
         : <ModalBody className="send-body">{head}</ModalBody>}
@@ -119,6 +138,77 @@ function QueueView({ close, jobId, ready, head }: { close: () => void; jobId: st
       {queue.failure && <div role="alert" className="warning-text">{queue.failure}</div>}
     </ModalBody>
     <ModalFooter><button type="button" className="btn-primary" disabled={!ready || queue.busy} onClick={() => void queue.add(ANY_PRINTER, 'any matching printer', {})}>Add to queue</button></ModalFooter>
+  </>;
+}
+
+function SendProgress({ outcome, transfer: t, status, busy, file, blocked, retry, edit, close }: {
+  outcome: SendOutcome; transfer: Transfer | null; status?: PrinterStatus; busy: boolean; file: ReactNode; blocked: boolean; retry(): void; edit(): void; close(): void }) {
+  const settled = !busy, failedSend = outcome.tone === 'error';
+  const jobLine = settled && t?.outcome === 'printing' && status?.online ? status.state === 'busy' ? 'Preparing to print…'
+    : status.state === 'printing' || status.state === 'paused' ? [status.state === 'paused' ? 'Paused' : '', status.progress != null ? `${Math.round(status.progress * 100)}%` : '',
+      status.remaining_s ? `${Math.round(status.remaining_s / 60)} min left` : ''].filter(Boolean).join(SEP) : '' : '';
+  const bar = !t ? 0 : t.state === 'uploading' ? t.sent / Math.max(1, t.total) : t.state === 'starting' ? 1
+    : jobLine && status?.progress != null && (status.state === 'printing' || status.state === 'paused') ? status.progress : null;
+  const meter = busy ? outcome.detail : jobLine;
+  return <>
+    <ModalBody className="send-body send-state">
+      <div className="send-state-text" role={failedSend ? 'alert' : 'status'}>
+        <h3 data-tone={outcome.tone}>{outcome.title}</h3>
+        {file}
+        {!busy && outcome.detail && <p>{outcome.detail}</p>}
+        {failedSend && t?.recovery && <p className="send-recovery">{t.recovery}</p>}
+      </div>
+      {(bar != null || meter) && <div className="send-meter">
+        {bar != null && <div className="progress"><div className="progress-fill" style={{ width: `${100 * bar}%` }} /></div>}
+        {meter && <span>{meter}</span>}
+      </div>}
+    </ModalBody>
+    <ModalFooter>
+      {busy && t?.state !== 'starting' ? <button type="button" className="btn" disabled={t?.state !== 'uploading'} onClick={() => printerSend.cancel()}>Cancel upload</button> : busy ? <button type="button" className="btn-primary" onClick={close}>Done</button> : failedSend ? <>
+        {t?.reason === 'credentials' && <button type="button" className="btn" onClick={() => { printerSend.reset(); edit(); }}>Connection settings</button>}
+        <button type="button" className="btn-primary" disabled={blocked} onClick={retry}>Retry</button>
+      </> : <>
+        <button type="button" className="btn" onClick={() => { close(); openDevice(); }}>Open in Device</button>
+        <button type="button" className="btn-primary" onClick={close}>Done</button>
+      </>}
+    </ModalFooter>
+  </>;
+}
+
+function SendFileView({ close, printer, head, edit, opened }: { close: () => void; printer: string; head: ReactNode; edit(): void; opened: OpenedFile }) {
+  const connection = useStore((s) => connectionOf(s.printerConnections, printer))!;
+  const status = useStore((s) => s.printerConnections.status[printer]);
+  const current = useStore((s) => activePreviewFile(s)?.id === opened.id && !!activePreviewFile(s)?.ready);
+  const name = openedName(opened.file), output = openedOutput(opened.file), kind = connection.kind;
+  const sendState = usePrinterSend(), { transfer, error } = sendState.context;
+  const busy = sendState.value === 'connecting' || sendState.value === 'sending', [uploaded, setUploaded] = useState(0);
+  const mine = transfer && transfer.printer === printer && sendState.context.jobId === opened.id ? transfer : null;
+  const shown = useStore((s) => (mine && s.printerConnections.transfers.find((t) => t.id === mine.id)) || mine);
+  const outcome = shown ? sendOutcome(shown) : busy ? { tone: 'progress' as const, title: `Sending to ${connection.name}`, detail: uploaded < 1 ? `Uploading ${Math.round(100 * uploaded)}%` : 'Connecting to the printer…' } : null;
+  const running = status?.online && (status.state === 'printing' || status.state === 'paused' || status.state === 'busy');
+  const blocked = !current ? 'This file is no longer open in Preview.' : kind === 'bambu-connect' ? 'Bambu Connect only takes plates you slice here.'
+    : output === 'gcode.3mf' && connectionOutput(kind) !== output ? `${KIND_LABEL[kind]} takes .${connectionOutput(kind)} files; this is a .${output} file.` : '';
+  const uploadOnly = kind === 'bambu-lan';
+  const send = (start: boolean) => { setUploaded(0); void printerSend.submitFile(printer, opened.id, opened.file, name, start, setUploaded); };
+  const file = <p className="send-file" title={name}><span>{name}</span></p>;
+  useEffect(() => {
+    const now = printerSend.machine.get();
+    if (now.context.jobId && (now.context.jobId !== opened.id || now.context.target !== printer) && now.value !== 'sending') printerSend.reset();
+  }, [opened.id, printer]);
+  if (outcome && (busy || sendState.value === 'sent' || mine?.state === 'failed' || mine?.state === 'cancelled'))
+    return <SendProgress outcome={outcome} transfer={shown} status={status} busy={busy} file={file} blocked={!!blocked} retry={() => send(!!shown?.start)} edit={edit} close={close} />;
+  return <>
+    <ModalBody className="send-body">
+      {head}
+      {file}
+      {blocked && <div className="warning-text">{blocked}</div>}
+      {running && !uploadOnly && !blocked && <p className="send-note" role="status">{connection.name} is {status!.state === 'paused' ? 'paused mid-print' : 'printing'}. Use Upload only right now.</p>}
+      {error && <div role="alert" className="warning-text">{sentence(error)}</div>}
+    </ModalBody>
+    <ModalFooter>
+      <button type="button" className={uploadOnly ? 'btn-primary' : 'btn'} disabled={busy || !!blocked} onClick={() => send(false)}>Upload only</button>
+      {!uploadOnly && <button type="button" className="btn-primary" disabled={busy || !!blocked || running} onClick={() => send(true)}>Print</button>}
+    </ModalFooter>
   </>;
 }
 
@@ -231,38 +321,8 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
   const facts = [`Plate ${plateIndex}`, ...(jobReady && stats.timeS ? [spacedTime(stats.timeS)] : []), ...(jobReady && stats.grams ? [`${stats.grams.toFixed(1)} g`] : [])].join(SEP);
   const file = <p className="send-file" title={exportFilename()}><span>{exportFilename()}</span><span>{facts}</span></p>;
 
-  if (outcome && (busy || sendState.value === 'sent' || mine?.state === 'failed' || mine?.state === 'cancelled')) {
-    const t = shownTransfer, settled = !busy, failedSend = outcome.tone === 'error';
-    const jobLine = settled && t?.outcome === 'printing' && status?.online ? status.state === 'busy' ? 'Preparing to print…'
-      : status.state === 'printing' || status.state === 'paused' ? [status.state === 'paused' ? 'Paused' : '', status.progress != null ? `${Math.round(status.progress * 100)}%` : '',
-        status.remaining_s ? `${Math.round(status.remaining_s / 60)} min left` : ''].filter(Boolean).join(SEP) : '' : '';
-    const bar = !t ? 0 : t.state === 'uploading' ? t.sent / Math.max(1, t.total) : t.state === 'starting' ? 1
-      : jobLine && status?.progress != null && (status.state === 'printing' || status.state === 'paused') ? status.progress : null;
-    const meter = busy ? outcome.detail : jobLine;
-    return <>
-      <ModalBody className="send-body send-state">
-        <div className="send-state-text" role={failedSend ? 'alert' : 'status'}>
-          <h3 data-tone={outcome.tone}>{outcome.title}</h3>
-          {file}
-          {!busy && outcome.detail && <p>{outcome.detail}</p>}
-          {failedSend && t?.recovery && <p className="send-recovery">{t.recovery}</p>}
-        </div>
-        {(bar != null || meter) && <div className="send-meter">
-          {bar != null && <div className="progress"><div className="progress-fill" style={{ width: `${100 * bar}%` }} /></div>}
-          {meter && <span>{meter}</span>}
-        </div>}
-      </ModalBody>
-      <ModalFooter>
-        {busy && t?.state !== 'starting' ? <button type="button" className="btn" disabled={t?.state !== 'uploading'} onClick={() => printerSend.cancel()}>Cancel upload</button> : busy ? <button type="button" className="btn-primary" onClick={close}>Done</button> : failedSend ? <>
-          {t?.reason === 'credentials' && <button type="button" className="btn" onClick={() => { printerSend.reset(); edit(); }}>Connection settings</button>}
-          <button type="button" className="btn-primary" disabled={!!blocked} onClick={() => void send(!!t?.start)}>Retry</button>
-        </> : <>
-          <button type="button" className="btn" onClick={() => { close(); openDevice(); }}>Open in Device</button>
-          <button type="button" className="btn-primary" onClick={close}>Done</button>
-        </>}
-      </ModalFooter>
-    </>;
-  }
+  if (outcome && (busy || sendState.value === 'sent' || mine?.state === 'failed' || mine?.state === 'cancelled'))
+    return <SendProgress outcome={outcome} transfer={shownTransfer} status={status} busy={busy} file={file} blocked={!!blocked} retry={() => void send(!!shownTransfer?.start)} edit={edit} close={close} />;
   return <>
     <ModalBody className="send-body">
       {head}
