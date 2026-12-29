@@ -196,7 +196,11 @@ func (h *hostPolicy) resolve(ctx context.Context, u *url.URL) (netip.AddrPort, e
 			return netip.AddrPort{}, &hostRefusal{fmt.Sprintf("%s resolves to %s: %s", host, ip, reason), h.step(reason)}
 		}
 	}
-	return netip.AddrPortFrom(addrs[0].Unmap().WithZone(""), port), nil
+	target := addrs[0]
+	if i := slices.IndexFunc(addrs, func(ip netip.Addr) bool { return ip.Unmap().Is4() }); i > 0 && target.IsLoopback() {
+		target = addrs[i]
+	}
+	return netip.AddrPortFrom(target.Unmap().WithZone(""), port), nil
 }
 
 func (h *hostPolicy) check(ip netip.Addr, named bool) string {
