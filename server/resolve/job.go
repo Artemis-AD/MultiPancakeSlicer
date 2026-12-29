@@ -777,7 +777,7 @@ func nozzleValues(machine *Preset, sources []*Preset, nozzles []Nozzle) map[stri
 	if merged := ConfigList(out["max_layer_height"]); len(merged) == len(list) {
 		list = merged
 	}
-	if len(list) == len(nozzles) {
+	if len(list) >= len(nozzles) {
 		next, changed := slices.Clone(list), false
 		for i, n := range nozzles {
 			if !SameMm(n.Diameter, sources[i].Nozzle) {

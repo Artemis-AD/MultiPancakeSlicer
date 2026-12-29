@@ -206,7 +206,7 @@
    "values": {
     "outer_wall_line_width": "0.6",
     "wall_loops": "3",
-    "line_width": "0.6"
+    "line_width": "0.8"
    }
   },
   {
@@ -232,7 +232,7 @@
    "values": {
     "outer_wall_line_width": "0.36",
     "wall_loops": "4",
-    "line_width": "0.6"
+    "line_width": "0.8"
    }
   }
  ],
