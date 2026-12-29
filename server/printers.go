@@ -387,8 +387,8 @@ func (m *SendManager) keeps(option func(*Config) bool) bool {
 }
 
 func (m *SendManager) retune(before, after *Config) {
-	if before.PrinterNetwork != after.PrinterNetwork {
-		if err := m.moveNetwork(after.PrinterNetwork, m.cfg.Listen); err != nil {
+	if before.printerNetwork() != after.printerNetwork() {
+		if err := m.moveNetwork(after.printerNetwork(), m.cfg.Listen); err != nil {
 			log.Printf("printer connections: %v", err)
 		}
 	}

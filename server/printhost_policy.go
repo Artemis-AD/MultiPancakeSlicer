@@ -40,6 +40,13 @@ var nat64 = netip.MustParsePrefix("64:ff9b::/96")
 
 var lanPrefixes = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"}
 
+func (c *Config) printerNetwork() string {
+	if len(c.PrinterHosts) == 0 || strings.TrimSpace(c.PrinterNetwork) == "off" {
+		return c.PrinterNetwork
+	}
+	return c.PrinterNetwork + "," + strings.Join(c.PrinterHosts, ",")
+}
+
 func parseHostPolicy(list, listen string) (*hostPolicy, error) {
 	switch strings.TrimSpace(list) {
 	case "off":
@@ -108,9 +115,16 @@ func (h *hostPolicy) String() string {
 
 var errHostRefused = errors.New("This server's network settings don't allow connecting to printers at that address.")
 
+const notAllowed = "not in the allowed list"
+
 type hostRefusal struct{ reason string }
 
-func (e *hostRefusal) Error() string { return errHostRefused.Error() }
+func (e *hostRefusal) Error() string {
+	if strings.HasSuffix(e.reason, notAllowed) {
+		return errHostRefused.Error() + " To allow it, add it in Settings, under Printers."
+	}
+	return errHostRefused.Error()
+}
 func (e *hostRefusal) Unwrap() error { return errHostRefused }
 
 func hostURL(typed string) (*url.URL, error) {
@@ -192,7 +206,7 @@ func (h *hostPolicy) check(ip netip.Addr, named bool) string {
 			return ""
 		}
 	}
-	return "not in the allowed list"
+	return notAllowed
 }
 
 func denied(ip netip.Addr) string {

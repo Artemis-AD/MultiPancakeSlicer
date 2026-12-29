@@ -93,7 +93,7 @@ func newServer(c Config, jobs *JobManager, catalog *resolve.Catalog) (*Server, h
 	s.reconcileStoredConnections("startup")
 	c.Live.onChange(func(before, after *Config) {
 		s.sends.retune(before, after)
-		if before.PrinterNetwork != after.PrinterNetwork {
+		if before.printerNetwork() != after.printerNetwork() {
 			go s.reconcileStoredConnections("printer network change")
 		}
 		if before.UploadCacheMB != after.UploadCacheMB {
