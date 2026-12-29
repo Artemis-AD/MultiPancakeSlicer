@@ -145,6 +145,7 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
   const [flowCali, setFlowCali] = useState(saved.flowCali ?? false);
   const [vibration, setVibration] = useState(saved.vibration ?? true);
   const [timelapse, setTimelapse] = useState(saved.timelapse ?? false);
+  const [externalChange, setExternalChange] = useState(true);
   const products = useStore((s) => slotFilaments(s).map((id) => profileInfo(s, 'filament', id).product ?? '').join('\n')).split('\n');
   const lines = useFilamentLines(products), variant = useStore((s) => variantOf(s, printer).id);
   const filamentKey = useStore((s) => JSON.stringify(slotFilaments(s).map((key, i) => {
@@ -168,6 +169,10 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
   const shown = useMemo(() => filaments.map((_, i) => { const key = match?.slots.find((slot) => slot.filament === i + 1)?.tray?.key; return trays?.find((t) => slotOf(t) === key)?.id ?? -1; }), [filaments, match, trays]);
   const mismatched = (match?.slots ?? []).filter((slot) => slot.tray && !slot.matched);
   const usedSlots = new Set(match?.slots.length ? match.slots.map((slot) => slot.filament) : (sliced?.mapping?.materials ?? []).filter((m) => m.object || m.support).map((m) => m.slot));
+  const external = (match?.slots ?? []).filter((slot) => trays?.some((t) => slotOf(t) === slot.tray?.key && t.kind === 'external') || slot.tray?.key.startsWith('ext'));
+  const shared = external.filter((slot) => external.some((other) => other !== slot && other.tray!.key === slot.tray!.key));
+  const offline = !status?.online, swaps = bambu && shared.length > 0 && (offline || !!status.external_change), swapping = swaps && !offline && externalChange;
+  const swapsAll = swapping && mismatched.every((slot) => shared.includes(slot));
   const listed = filaments.flatMap((f, i) => !usedSlots.size || usedSlots.has(i + 1) ? [{ f, i }] : []);
   const sendState = usePrinterSend();
   const { transfer, error } = sendState.context;
@@ -188,17 +193,18 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
 
   const inUse = new Set(listed.map(({ i }) => i));
   const materials = bambu && record ? preprintMaterialChecks(record, status, filaments, shown, trays ?? []).filter((row) => inUse.has(row.filament)) : [];
-  const problems = match?.problems.filter((p) => p.code !== 'file' && !(p.code === 'material' && ad5x && !useIFS)) ?? [];
+  const problems = match?.problems.filter((p) => p.code !== 'file' && !(p.code === 'material' && (ad5x && !useIFS || swapsAll && !p.block))) ?? [];
   const grams: number[] = [];
   for (const f of readStatistics(sent.status?.record?.statistics)?.per_extruder ?? []) grams[f.extruder_id] = f.used_filament_g;
   const warnings = [...problems.filter((p) => !p.block).map((p) => p.text),
-    ...(bambu && record ? [...preprintWarnings(record, machineConfig, status, listed.map(({ f }) => f)), ...spoolWarnings(shown, trays ?? [], grams), ...materials.filter((row) => !row.blocked).map((row) => row.message)] : [])];
+    ...(bambu && record ? [...preprintWarnings(record, machineConfig, status, listed.map(({ f }) => f)), ...spoolWarnings(shown, trays ?? [], grams), ...materials.filter((row) => !row.blocked).map((row) => row.message)] : []),
+    ...(bambu && shared.length && !swapping ? [offline ? 'Multi-color with external needs the printer online.' : `Filaments ${shared.map((slot) => slot.filament).join(', ')} share the external spool. The printer won't pause to swap them.`] : [])];
   const materialBlocks = [...problems.filter((p) => p.block && p.code !== 'gcode').map((p) => p.text), ...materials.filter((row) => row.blocked).map((row) => row.message)];
   const details = useStore((s) => s.job.state === 'done' && !s.job.stale ? detailTexts(s.job.warnings?.filter((w) => !stockSetting(s, w)), s.objects.map((o) => o.name)).join('\n') : '').split('\n').filter(Boolean), [showDetails, setShowDetails] = useState(false);
   const risks = useStore((s) => s.job.state === 'done' && !s.job.stale ? riskTexts(s.job.warnings?.filter((w) => !stockSetting(s, w)), s.objects.map((o) => o.name)).join('\n') : '').split('\n').filter(Boolean);
   const ifsSlots = match && match.slots.length && match.slots.every((slot) => slot.matched && slot.tray) ? Object.fromEntries(match.slots.map((slot) => [slot.filament - 1, Number(slot.tray!.key)])) : {};
   const printOptions = flashforge ? { bed_leveling: leveling, ...(ad5x ? { flashforge_ifs: useIFS } : {}) } : elegoo ? { bed_leveling: leveling, timelapse }
-    : bambu ? { bed_leveling: leveling, flow_cali: flowCali, vibration_cali: vibration, timelapse: capabilities.timelapse && timelapse } : {};
+    : bambu ? { bed_leveling: leveling, flow_cali: flowCali, vibration_cali: vibration, timelapse: capabilities.timelapse && timelapse, ...(swapping ? { external_change: true } : {}) } : {};
   const queue = useQueue(jobId ?? null, close);
   const send = async (start: boolean) => {
     if (!jobId) return;
@@ -281,6 +287,7 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
         <label className="modal-check"><Check checked={flowCali} disabled={busy} onCheckedChange={setFlowCali} />Flow calibration</label>
         <label className="modal-check"><Check checked={vibration} disabled={busy} onCheckedChange={setVibration} />Vibration calibration</label>
         {capabilities.timelapse && <label className="modal-check"><Check checked={timelapse} disabled={busy} onCheckedChange={setTimelapse} />Timelapse</label>}
+        {swaps && <label className="modal-check" title="The printer pauses at each color change so you can swap the external spool."><Check checked={externalChange && !offline} disabled={busy || offline} onCheckedChange={setExternalChange} />Multi-color with external</label>}
       </div>}
       {flashforge && fits && <div className="send-options" role="group" aria-label="Print options">
         <label className="modal-check"><Check checked={leveling} disabled={busy} onCheckedChange={setLeveling} />Bed leveling</label>

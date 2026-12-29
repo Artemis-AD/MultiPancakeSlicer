@@ -571,18 +571,19 @@ func (s *Server) getSendPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 type sendBody struct {
-	Printer       string         `json:"printer"`
-	Start         *bool          `json:"start,omitempty"`
-	Filename      string         `json:"filename,omitempty"`
-	BedLeveling   *bool          `json:"bed_leveling,omitempty"`
-	FlowCali      bool           `json:"flow_cali,omitempty"`
-	Timelapse     bool           `json:"timelapse,omitempty"`
-	VibrationCali *bool          `json:"vibration_cali,omitempty"`
-	Override      []string       `json:"override,omitempty"`
-	FlashforgeIFS *bool          `json:"flashforge_ifs,omitempty"`
-	IFSSlots      map[int]int    `json:"ifs_slots,omitempty"`
-	Trays         map[int]string `json:"trays,omitempty" doc:"Filament number to tray, such as {\"1\": \"ams0.2\"}"`
-	DryRun        bool           `json:"dry_run,omitempty" doc:"Check everything and return a preflight report without touching the printer"`
+	Printer        string         `json:"printer"`
+	Start          *bool          `json:"start,omitempty"`
+	Filename       string         `json:"filename,omitempty"`
+	BedLeveling    *bool          `json:"bed_leveling,omitempty"`
+	FlowCali       bool           `json:"flow_cali,omitempty"`
+	Timelapse      bool           `json:"timelapse,omitempty"`
+	VibrationCali  *bool          `json:"vibration_cali,omitempty"`
+	Override       []string       `json:"override,omitempty"`
+	ExternalChange bool           `json:"external_change,omitempty" doc:"Pause at each color change to swap the external spool"`
+	FlashforgeIFS  *bool          `json:"flashforge_ifs,omitempty"`
+	IFSSlots       map[int]int    `json:"ifs_slots,omitempty"`
+	Trays          map[int]string `json:"trays,omitempty" doc:"Filament number to tray, such as {\"1\": \"ams0.2\"}"`
+	DryRun         bool           `json:"dry_run,omitempty" doc:"Check everything and return a preflight report without touching the printer"`
 }
 
 func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
@@ -709,6 +710,13 @@ func (s *Server) prepareSend(w http.ResponseWriter, r *http.Request, j *Job, bod
 			fail(w, 409, "topology_mismatch", err.Error())
 			return nil
 		}
+		if body.ExternalChange {
+			if !status.ExternalChange || !plan.sharesExternal() {
+				fail(w, 409, "external_change_unavailable", p.Name)
+				return nil
+			}
+		}
+		plan.addressExternal(v1, status.Trays)
 		ready.amsMapping, ready.amsMapping2, ready.plan = v0, v1, &plan
 	}
 	return ready
@@ -791,7 +799,7 @@ func (s *Server) startSend(w http.ResponseWriter, r *http.Request, j *Job, body 
 	m.queue.sending(queued, view.ID)
 	m.hub.changed()
 	audit(map[string]any{"event": "send_accepted", "job_id": j.ID, "printer": p.Printer, "kind": p.Kind, "client": client, "start_print": start, "bytes": f.Size()})
-	options := bambuOptions{bedLeveling: body.BedLeveling == nil && caps.bedLeveling || body.BedLeveling != nil && *body.BedLeveling, flowCali: body.FlowCali, timelapse: body.Timelapse, vibrationCali: body.VibrationCali == nil || *body.VibrationCali, amsMapping: amsMapping, amsMapping2: amsMapping2}
+	options := bambuOptions{bedLeveling: body.BedLeveling == nil && caps.bedLeveling || body.BedLeveling != nil && *body.BedLeveling, flowCali: body.FlowCali, timelapse: body.Timelapse, vibrationCali: body.VibrationCali == nil || *body.VibrationCali, externalChange: body.ExternalChange && start, amsMapping: amsMapping, amsMapping2: amsMapping2}
 	options.flashforgeIFS = body.FlashforgeIFS
 	options.ifsSlots, options.ifsOverride = body.IFSSlots, body.Override
 	for _, t := range amsMapping {
@@ -860,12 +868,12 @@ func (u *upload) done() string {
 }
 
 type bambuOptions struct {
-	flashforgeIFS                                           *bool
-	ifsSlots                                                map[int]int
-	ifsOverride                                             []string
-	bedLeveling, flowCali, timelapse, vibrationCali, useAMS bool
-	amsMapping                                              []int
-	amsMapping2                                             []bambuTrayAddress
+	flashforgeIFS                                                           *bool
+	ifsSlots                                                                map[int]int
+	ifsOverride                                                             []string
+	bedLeveling, flowCali, timelapse, vibrationCali, useAMS, externalChange bool
+	amsMapping                                                              []int
+	amsMapping2                                                             []bambuTrayAddress
 }
 
 func (s *Server) runSend(ctx context.Context, stopTimeout context.CancelFunc, j *Job, t *Transfer, p *PrinterConfig, f storedFile, client string, options bambuOptions, resend bool) {

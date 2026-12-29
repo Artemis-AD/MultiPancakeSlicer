@@ -105,6 +105,7 @@ var failureTexts = map[string]failureText{
 	"slot_tray_missing":                    {Text: "Filament %d's tray (%s) isn't reported by %s.", Step: "Check the AMS, or pick a loaded tray on Device."},
 	"slot_tray_empty":                      {Text: "Filament %d's tray (%s) is empty on %s. Load %s there.", Step: "Or pick its tray on Device."},
 	"slot_mismatch":                        {Text: "Filament %d's tray (%s) holds %s on %s, and this print expects %s.", Step: "Confirm to print from it anyway."},
+	"external_change_unavailable":          {Text: "%s can't pause to swap the external spool for this print.", Step: "Turn off Multi-color with external, then send again!"},
 	"topology_unknown":                     {Text: "%s hasn't reported its trays and nozzles yet.", Step: "Wait until it shows online on Device, then send again!"},
 	"topology_mismatch":                    {Text: "%s"},
 	"send_busy":                            {Text: "The printer is busy.", Step: "Wait for the current print to finish, or upload only and start it later."},

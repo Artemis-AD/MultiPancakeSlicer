@@ -53,6 +53,7 @@ type PrinterStatus struct {
 	AMS            []AMSUnit          `json:"ams_units,omitempty"`
 	AMSSettings    *AMSSettings       `json:"ams_settings,omitempty"`
 	CFSSlots       int                `json:"cfs_slots,omitempty"`
+	ExternalChange bool               `json:"external_change,omitempty"`
 	Objects        []PrintObject      `json:"objects,omitempty"`
 	SkippedObjects []string           `json:"skipped_objects,omitempty"`
 	CurrentObject  string             `json:"current_object,omitempty"`
