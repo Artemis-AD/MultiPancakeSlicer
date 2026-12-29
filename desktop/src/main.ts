@@ -41,6 +41,7 @@ let serving: Promise<{ origin: string; session: string }>;
 let quitting = false;
 let quitReady = false;
 let closing = false;
+let relaunching = false;
 let deviceUi: { origin: string; apiOrigin: string; sockets: string[] } | null = null;
 
 interface ShellState { theme: 'dark' | 'light'; canvas?: 'dark' | 'light'; width?: string; railHidden?: boolean; layout?: unknown }
@@ -120,8 +121,8 @@ if (!app.requestSingleInstanceLock()) {
   if (MAC) app.on('open-file', (e, file) => {
     e.preventDefault();
     queueLaunchArguments([file], process.cwd());
-  });
     showWindow();
+  });
   serving = startEngine();
   void serving.catch(() => {});
   app.whenReady().then(start).catch((e) => fail(String(e?.stack ?? e)));
@@ -171,9 +172,9 @@ async function readLaunchModels(after: number) {
       errors.push(`${file}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
+  if (!paths.size) launchModels.delete(id);
   if (errors.length) dialog.showErrorBox('PancakeSlicer', `Oops! Some model files couldn\'t be opened.\n${errors.join('\n')}`);
   return { id, files };
-  if (!paths.size) launchModels.delete(id);
 }
 
 
@@ -358,6 +359,7 @@ async function startServer(custom: string): Promise<{ origin: string; session: s
   env.ORCA_WEB_SUPPORT_FINS_NODE = process.execPath;
   env.ORCA_WEB_SUPPORT_FINS_CLI = path.join(engine, 'support-fins', 'support-fins.mjs');
   env.ORCA_WEB_SUPPORT_FINS_ELECTRON = '1';
+  if (!WINDOWS) env.ORCA_DESKTOP_PARENT_PIPE = '1';
 
   let lastError = '';
   const executable = path.join(engine, `orca-webapp-server${EXE}`);
@@ -366,7 +368,6 @@ async function startServer(custom: string): Promise<{ origin: string; session: s
     '--listen', listen,
     '--static', web,
     '--tool', custom || path.join(engine, `nonplanar_slice_tool${EXE}`),
-  if (!WINDOWS) env.ORCA_DESKTOP_PARENT_PIPE = '1';
     ...(custom ? ['--custom-engine'] : []),
     '--resources', path.join(engine, 'resources'),
     '--data-dir', path.join(data, 'data'),
@@ -431,9 +432,9 @@ async function fail(message: string) {
 
 
 function send(command: string) {
+  if (!win?.isVisible()) showWindow();
   if (command === 'open' || command === 'import' || command === 'export-gcode' || command === 'export-3mf') {
 
-  if (!win?.isVisible()) showWindow();
     void win?.webContents.executeJavaScript(
       `window.dispatchEvent(new CustomEvent('orca-desktop-menu', { detail: ${JSON.stringify(command)} }))`, true,
     ).catch(console.error);
@@ -624,7 +625,11 @@ async function installCliFromMenu() {
 }
 
 function showWindow() {
-  if (!win || closing) return;
+  if (!closing) revealWindow();
+}
+
+function revealWindow() {
+  if (!win) return;
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
@@ -676,7 +681,7 @@ function settingsIpc() {
   });
   ipcMain.handle('orca-desktop:restart', (e) => {
     fromApp(e);
-    app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE, args: process.argv.slice(1) } : undefined);
+    relaunching = true;
     app.quit();
   });
 }
@@ -831,9 +836,9 @@ function loadShellState(): ShellState {
 }
 
 async function saveShellState(contents: Electron.WebContents) {
-  const state = await contents.executeJavaScript(`({ theme: document.documentElement.dataset.theme, canvas: document.documentElement.dataset.canvas, width: document.querySelector('.app')?.style.getPropertyValue('--user-rail-width') || undefined,
+  const state = await contents.mainFrame.executeJavaScript(`document.querySelector('.app:not(.shell)') && ({ theme: document.documentElement.dataset.theme, canvas: document.documentElement.dataset.canvas, width: document.querySelector('.app')?.style.getPropertyValue('--user-rail-width') || undefined,
     railHidden: !!document.querySelector('.main.sidebar-hidden'), layout: JSON.parse(localStorage.getItem('pancake.rail-layout.v2') ?? 'null') ?? undefined })`);
-  await fs.promises.writeFile(shellStatePath(), JSON.stringify(state), { mode: 0o600 });
+  if (state) await fs.promises.writeFile(shellStatePath(), JSON.stringify(state), { mode: 0o600 });
 }
 
 const canvasColor = (state: ShellState) => (state.canvas ?? state.theme) === 'light' ? '#e0e0e0' : '#2a2a2a';
@@ -962,42 +967,65 @@ process.on('SIGINT', () => app.quit());
 
 
 let closingSince = 0;
+let stopWaiting: (() => void) | null = null;
+let asking = false;
+
+async function savePage(): Promise<string> {
+  const contents = win?.webContents;
+  if (!origin || !contents || contents.isDestroyed() || contents.isCrashed() || new URL(contents.getURL() || 'about:blank').origin !== origin) return '';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const waited = new Promise<string>((resolve) => {
+      stopWaiting = () => resolve('PancakeSlicer is still saving your latest changes.');
+      timer = setTimeout(stopWaiting, 10000);
+    });
+    const saved = Promise.all([contents.mainFrame.executeJavaScript('window.orcaDesktop?.flushBeforeClose?.()'), saveShellState(contents).catch(console.error)]);
+    return await Promise.race([saved.then(([problem]) => problem as string | undefined ?? ''), waited]);
+  } catch (e) {
+    return String(e);
+  } finally {
+    stopWaiting = null;
+    clearTimeout(timer);
+  }
+}
+
+async function quitAnyway(problem: string): Promise<boolean> {
+  asking = true;
+  win?.setEnabled(true);
+  revealWindow();
+  const question = { type: 'warning' as const, message: 'Quit without saving?', detail: `${problem}\n\nIf you quit now, unsaved changes are lost.`,
+    buttons: ['Keep open', 'Quit anyway'], defaultId: 0, cancelId: 0 };
+  const { response } = await (win ? dialog.showMessageBox(win, question) : dialog.showMessageBox(question));
+  asking = false;
+  return response === 1;
+}
 
 async function prepareQuit() {
   if (closing) {
-    if (Date.now() - closingSince > 2000) { await stopServer(); app.exit(0); }
+    if (asking || Date.now() - closingSince < 2000) return;
+    if (stopWaiting) stopWaiting();
+    else { await stopServer(); app.exit(0); }
     return;
   }
   closing = true;
   closingSince = Date.now();
   quitting = true;
   win?.setEnabled(false);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const flush = async () => {
-      const contents = win?.webContents;
-      if (origin && contents && !contents.isDestroyed() && !contents.isCrashed() && new URL(contents.getURL() || 'about:blank').origin === origin)
-        await Promise.all([contents.executeJavaScript('window.orcaDesktop?.flushBeforeClose?.()'), saveShellState(contents).catch(console.error)]);
-    };
-    const finished = await Promise.race([
-      flush().then(() => true),
-      new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), 10000); }),
-    ]);
-
-
-    if (!finished) throw new Error('Still saving your work! We\'ll keep the window open for a moment—try closing it again once saving finishes.');
-    win?.hide();
-    await win?.loadURL('about:blank').catch(() => {});
-    clearLocalConnection();
-    await stopServer();
-    quitReady = true;
-    app.quit();
-  } catch (e) {
+  const problem = await savePage();
+  if (problem) {
     quitting = false;
-    closing = false;
-    win?.setEnabled(true);
-    dialog.showErrorBox('PancakeSlicer', e instanceof Error ? e.message : String(e));
-  } finally {
-    if (timer) clearTimeout(timer);
+    if (!await quitAnyway(problem)) {
+      closing = relaunching = false;
+      return;
+    }
+    quitting = true;
   }
+  win?.hide();
+  if (!problem) await win?.loadURL('about:blank').catch(() => {});
+  clearLocalConnection();
+  await stopServer();
+  if (relaunching) app.relaunch({ execPath: process.env.APPIMAGE, args: process.argv.slice(1).filter((arg) => !LAUNCH_MODEL.test(arg)) });
+  if (problem) return app.exit(0);
+  quitReady = true;
+  app.quit();
 }
