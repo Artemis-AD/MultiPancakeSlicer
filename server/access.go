@@ -362,7 +362,7 @@ func routeScope(r *http.Request) string {
 		return "slice"
 	}
 	switch path {
-	case "/api/preferences", "/api/session", "/api/folders", "/api/workspace":
+	case "/api/preferences", "/api/session", "/api/folders", "/api/workspace", "/api/share/file", "/api/share/folder":
 		return "slice"
 	}
 	for _, prefix := range []string{"/api/projects/", "/api/drafts/", "/api/project-leases/", "/api/assets/", "/api/folders/"} {

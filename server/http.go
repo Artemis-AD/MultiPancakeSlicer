@@ -214,6 +214,7 @@ func newServer(c Config, jobs *JobManager, catalog *resolve.Catalog) (*Server, h
 	s.mcpRoutes(mux)
 	s.libraryRoutes(mux)
 	s.libraryIORoutes(mux)
+	s.shareRoutes(mux)
 	mux.HandleFunc("POST /api/resolve", s.postResolve)
 	registerOptions(mux, c.Options, s.catalog, devResetEnabled())
 	if devResetEnabled() {

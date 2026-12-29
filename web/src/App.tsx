@@ -15,6 +15,7 @@ import { SidebarSkeleton } from './components/SidebarSkeleton';
 import WorkspaceRail from './components/WorkspaceRail';
 import { AskHost } from './components/Ask';
 import { StepImportHost } from './components/StepImportDialog';
+import { SharedFolderHost } from './components/SharedFolder';
 import { TopBar } from './components/TopBar';
 import { graphicsCapability, graphicsWarm } from './browser-support';
 const overlays = () => import('./components/CanvasOverlays'), heights = () => import('./components/LayerHeight');
@@ -442,6 +443,7 @@ export default function App() {
       <Suspense fallback={null}><ControlHints /></Suspense>
       <AskHost />
       <StepImportHost />
+      <SharedFolderHost />
       <Suspense fallback={null}><Toast /></Suspense>
     </div>
   );

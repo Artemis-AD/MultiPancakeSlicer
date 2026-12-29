@@ -60,6 +60,7 @@ type Config struct {
 	PrinterHosts          []string
 	ReleaseFeed           string
 	ReleaseToken          string
+	ShareDir              string
 	PrinterStore          *printerStore
 	Options               *cachedResponse
 	Engine                EngineBuild
@@ -209,6 +210,7 @@ func parseConfig(flags *flag.FlagSet, args []string) Config {
 	flags.BoolVar(&c.WarmCameras, "warm-cameras", envSwitch("ORCA_WEB_WARM_CAMERAS", true), "keep printer cameras streaming while nobody watches (ORCA_WEB_WARM_CAMERAS)")
 	flags.DurationVar(&c.PrinterTimeout, "printer-timeout", envDuration("ORCA_WEB_PRINTER_TIMEOUT", 5*time.Second), "how long to wait for a printer to accept a connection (ORCA_WEB_PRINTER_TIMEOUT)")
 	flags.DurationVar(&c.CameraTimeout, "camera-timeout", envDuration("ORCA_WEB_CAMERA_TIMEOUT", 30*time.Second), "how long to wait for a camera picture (ORCA_WEB_CAMERA_TIMEOUT)")
+	flags.StringVar(&c.ShareDir, "share-dir", env("ORCA_WEB_SHARE_DIR", ""), "server folder the browser may open files from and save files to; empty disables (ORCA_WEB_SHARE_DIR)")
 	c.StageCacheMB = envInt("PANCAKE_STAGE_CACHE_MAX_MB", 1024)
 	c.LiveEngines = envInt("ORCA_WEB_LIVE_ENGINES", 2)
 	c.LiveMemoryMB = envInt("ORCA_WEB_LIVE_MEMORY_MB", 4096)
@@ -260,7 +262,7 @@ func parseConfig(flags *flag.FlagSet, args []string) Config {
 			*p = abs
 		}
 	}
-	for _, p := range []*string{&c.SupportFinsNode, &c.SupportFinsCLI} {
+	for _, p := range []*string{&c.SupportFinsNode, &c.SupportFinsCLI, &c.ShareDir} {
 		if *p != "" {
 			if abs, err := filepath.Abs(*p); err == nil {
 				*p = abs
@@ -367,6 +369,12 @@ func main() {
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if cfg.ShareDir != "" {
+		if st, err := os.Stat(cfg.ShareDir); err != nil || !st.IsDir() {
+			log.Fatalf("shared folder %s is not a directory", cfg.ShareDir)
+		}
+		log.Printf("shared folder: %s", cfg.ShareDir)
 	}
 	jobs, catalog, err := startService(&cfg)
 	if err != nil {
