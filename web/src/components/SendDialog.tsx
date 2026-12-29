@@ -49,10 +49,19 @@ function useFilamentLines(products: string[]) {
   return products.map((p) => p ? loadedLine('filaments', p) : undefined);
 }
 
+let unwatch = () => {};
 function closeSend(close: () => void) {
   const { value, context } = printerSend.machine.get();
   const t = context.transfer && (getState().printerConnections.transfers.find((x) => x.id === context.transfer!.id) ?? context.transfer);
   if (t && (value === 'sending' || value === 'sent')) noticeSend(t);
+  if (value === 'connecting') {
+    unwatch = printerSend.machine.subscribe((now) => {
+      if (now.value === 'connecting') return;
+      unwatch();
+      if (now.context.transfer) noticeSend(now.context.transfer);
+      else if (now.value === 'failed') toast('senddialog_failed', { detail: sentence(now.context.error) });
+    });
+  }
   if (value === 'sent' || value === 'failed') printerSend.reset();
   close();
 }
@@ -76,6 +85,7 @@ function useFileMatches(opened: OpenedFile | undefined): PrintMatch[] | undefine
 export default function SendDialog({ close: dismiss }: { close: () => void }) {
   const close = () => closeSend(dismiss);
   const [opened] = useState(() => activePreviewFile(getState())), fileMatches = useFileMatches(opened);
+  useEffect(() => unwatch(), []);
   const plate = useStore((s) => s.printer);
   const jobId = useStore((s) => s.job.id), jobReady = useStore((s) => s.job.state === 'done' && !s.job.stale);
   const connections = useStore((s) => s.printerConnections.connections).filter((c) => c.printer);
@@ -141,8 +151,8 @@ function QueueView({ close, jobId, ready, head }: { close: () => void; jobId: st
   </>;
 }
 
-function SendProgress({ outcome, transfer: t, status, busy, file, blocked, retry, edit, close }: {
-  outcome: SendOutcome; transfer: Transfer | null; status?: PrinterStatus; busy: boolean; file: ReactNode; blocked: boolean; retry(): void; edit(): void; close(): void }) {
+function SendProgress({ outcome, transfer: t, status, busy, cancellable, file, blocked, retry, edit, close }: {
+  outcome: SendOutcome; transfer: Transfer | null; status?: PrinterStatus; busy: boolean; cancellable: boolean; file: ReactNode; blocked: boolean; retry(): void; edit(): void; close(): void }) {
   const settled = !busy, failedSend = outcome.tone === 'error';
   const jobLine = settled && t?.outcome === 'printing' && status?.online ? status.state === 'busy' ? 'Preparing to print…'
     : status.state === 'printing' || status.state === 'paused' ? [status.state === 'paused' ? 'Paused' : '', status.progress != null ? `${Math.round(status.progress * 100)}%` : '',
@@ -164,7 +174,7 @@ function SendProgress({ outcome, transfer: t, status, busy, file, blocked, retry
       </div>}
     </ModalBody>
     <ModalFooter>
-      {busy && t?.state !== 'starting' ? <button type="button" className="btn" disabled={t?.state !== 'uploading'} onClick={() => printerSend.cancel()}>Cancel upload</button> : busy ? <button type="button" className="btn-primary" onClick={close}>Done</button> : failedSend ? <>
+      {busy && t?.state !== 'starting' ? <button type="button" className="btn" disabled={!cancellable} onClick={() => printerSend.cancel()}>Cancel upload</button> : busy ? <button type="button" className="btn-primary" onClick={close}>Done</button> : failedSend ? <>
         {t?.reason === 'credentials' && <button type="button" className="btn" onClick={() => { printerSend.reset(); edit(); }}>Connection settings</button>}
         <button type="button" className="btn-primary" disabled={blocked} onClick={retry}>Retry</button>
       </> : <>
@@ -196,7 +206,7 @@ function SendFileView({ close, printer, head, edit, opened }: { close: () => voi
     if (now.context.jobId && (now.context.jobId !== opened.id || now.context.target !== printer) && now.value !== 'sending') printerSend.reset();
   }, [opened.id, printer]);
   if (outcome && (busy || sendState.value === 'sent' || mine?.state === 'failed' || mine?.state === 'cancelled'))
-    return <SendProgress outcome={outcome} transfer={shown} status={status} busy={busy} file={file} blocked={!!blocked} retry={() => send(!!shown?.start)} edit={edit} close={close} />;
+    return <SendProgress outcome={outcome} transfer={shown} status={status} busy={busy} cancellable={shown ? shown.state === 'uploading' : uploaded < 1} file={file} blocked={!!blocked} retry={() => send(!!shown?.start)} edit={edit} close={close} />;
   return <>
     <ModalBody className="send-body">
       {head}
@@ -322,7 +332,7 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
   const file = <p className="send-file" title={exportFilename()}><span>{exportFilename()}</span><span>{facts}</span></p>;
 
   if (outcome && (busy || sendState.value === 'sent' || mine?.state === 'failed' || mine?.state === 'cancelled'))
-    return <SendProgress outcome={outcome} transfer={shownTransfer} status={status} busy={busy} file={file} blocked={!!blocked} retry={() => void send(!!shownTransfer?.start)} edit={edit} close={close} />;
+    return <SendProgress outcome={outcome} transfer={shownTransfer} status={status} busy={busy} cancellable={shownTransfer?.state === 'uploading'} file={file} blocked={!!blocked} retry={() => void send(!!shownTransfer?.start)} edit={edit} close={close} />;
   return <>
     <ModalBody className="send-body">
       {head}
