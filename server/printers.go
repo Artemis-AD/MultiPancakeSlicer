@@ -665,6 +665,10 @@ func (s *Server) prepareSend(w http.ResponseWriter, r *http.Request, j *Job, bod
 	if s.refuseOtherModel(w, j, p) {
 		return nil
 	}
+	if rec, err := s.printRecord(j); err == nil && rec.Broken {
+		fail(w, 409, "print_incompatible", rec.Fault)
+		return nil
+	}
 	if j.Request.Output != caps.output && !(j.Request.Output == "gcode" && !start) {
 		fail(w, 400, "needs_export_job_produced", caps.label, caps.output, j.Request.Output)
 		return nil
