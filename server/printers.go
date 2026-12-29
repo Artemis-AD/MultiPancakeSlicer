@@ -388,15 +388,15 @@ func (m *SendManager) keeps(option func(*Config) bool) bool {
 
 func (m *SendManager) retune(before, after *Config) {
 	if before.printerNetwork() != after.printerNetwork() {
-		if err := m.moveNetwork(after.printerNetwork(), m.cfg.Listen); err != nil {
+		if err := m.moveNetwork(after, m.cfg.Listen); err != nil {
 			log.Printf("printer connections: %v", err)
 		}
 	}
 	m.hub.changed()
 }
 
-func (m *SendManager) moveNetwork(network, listen string) error {
-	hosts, err := parseHostPolicy(network, listen)
+func (m *SendManager) moveNetwork(cfg *Config, listen string) error {
+	hosts, err := cfg.printerPolicy(listen)
 	if err != nil {
 		return err
 	}

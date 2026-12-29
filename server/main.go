@@ -194,7 +194,7 @@ func parseConfig(flags *flag.FlagSet, args []string) Config {
 	flags.Int64Var(&c.PrintArchiveQuota, "print-archive-quota", archive, "bytes of sent prints kept for reprinting, oldest dropped first; 0 keeps all (ORCA_WEB_PRINT_ARCHIVE_QUOTA)")
 	flags.BoolVar(&c.RequestLog, "request-log", envBool("ORCA_WEB_REQUEST_LOG"), "JSON request logging (ORCA_WEB_REQUEST_LOG)")
 	flags.BoolVar(&c.Metrics, "metrics", envBool("ORCA_WEB_METRICS"), "expose GET /metrics (ORCA_WEB_METRICS)")
-	flags.StringVar(&c.PrinterNetwork, "printer-network", env("ORCA_WEB_PRINTER_NETWORK", "lan"), "where printers may live, for printer connections and Send: lan (private IPv4/IPv6 ranges), CIDRs and host names, or off (ORCA_WEB_PRINTER_NETWORK)")
+	flags.StringVar(&c.PrinterNetwork, "printer-network", env("ORCA_WEB_PRINTER_NETWORK", "lan"), "where printers may live, for printer connections and Send: lan (private IPv4/IPv6 ranges), localhost, CIDRs and host names, or off (ORCA_WEB_PRINTER_NETWORK)")
 	flags.StringVar(&c.ReleaseFeed, "release-feed", env("ORCA_WEB_RELEASE_FEED", "stable"), "update notices channel: stable, dev, off, or GitHub owner/repo (ORCA_WEB_RELEASE_FEED)")
 	flags.StringVar(&c.ReleaseToken, "release-token", env("ORCA_WEB_RELEASE_TOKEN", ""), "token for a private -release-feed, sent only to GitHub's API (ORCA_WEB_RELEASE_TOKEN)")
 	flags.BoolVar(&c.CustomEngine, "custom-engine", envBool("ORCA_WEB_CUSTOM_ENGINE"), "run an engine that isn't the one in the manifest; its slices aren't qualified (ORCA_WEB_CUSTOM_ENGINE)")
@@ -290,7 +290,7 @@ func startService(cfg *Config) (*JobManager, *resolve.Catalog, error) {
 	if st, err := os.Stat(filepath.Join(cfg.Resources, "profiles")); err != nil || !st.IsDir() {
 		return nil, nil, fmt.Errorf("no profiles directory under %s", cfg.Resources)
 	}
-	hosts, err := parseHostPolicy(live.printerNetwork(), cfg.Listen)
+	hosts, err := live.printerPolicy(cfg.Listen)
 	if err != nil {
 		return nil, nil, err
 	}

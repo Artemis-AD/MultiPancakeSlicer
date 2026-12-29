@@ -27,6 +27,7 @@ type hostPolicy struct {
 	prefixes []netip.Prefix
 	names    []string
 	ports    []uint16
+	pinned   bool
 }
 
 var deniedPrefixes = []netip.Prefix{
@@ -45,6 +46,14 @@ func (c *Config) printerNetwork() string {
 		return c.PrinterNetwork
 	}
 	return c.PrinterNetwork + "," + strings.Join(c.PrinterHosts, ",")
+}
+
+func (c *Config) printerPolicy(listen string) (*hostPolicy, error) {
+	hosts, err := parseHostPolicy(c.printerNetwork(), listen)
+	if hosts != nil {
+		hosts.pinned = c.Pins["printer_network"] != ""
+	}
+	return hosts, err
 }
 
 func parseHostPolicy(list, listen string) (*hostPolicy, error) {
@@ -117,15 +126,20 @@ var errHostRefused = errors.New("This server's network settings don't allow conn
 
 const notAllowed = "not in the allowed list"
 
-type hostRefusal struct{ reason string }
+type hostRefusal struct{ reason, step string }
 
-func (e *hostRefusal) Error() string {
-	if strings.HasSuffix(e.reason, notAllowed) {
-		return errHostRefused.Error() + " To allow it, add it in Settings, under Printers."
-	}
-	return errHostRefused.Error()
-}
+func (e *hostRefusal) Error() string { return errHostRefused.Error() + e.step }
 func (e *hostRefusal) Unwrap() error { return errHostRefused }
+
+func (h *hostPolicy) step(reason string) string {
+	switch {
+	case reason != notAllowed && reason != "loopback":
+		return ""
+	case h.pinned || reason == "loopback" && !desktopRun():
+		return " Whoever runs this server can allow it with ORCA_WEB_PRINTER_NETWORK."
+	}
+	return " To allow it, add it in Settings, under Printers."
+}
 
 func hostURL(typed string) (*url.URL, error) {
 	typed = strings.TrimSpace(typed)
@@ -159,7 +173,7 @@ func (h *hostPolicy) resolve(ctx context.Context, u *url.URL) (netip.AddrPort, e
 	port := urlPort(u)
 	for _, own := range h.ports {
 		if port == own {
-			return netip.AddrPort{}, &hostRefusal{fmt.Sprintf("port %d is this service's own", port)}
+			return netip.AddrPort{}, &hostRefusal{reason: fmt.Sprintf("port %d is this service's own", port)}
 		}
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
@@ -179,7 +193,7 @@ func (h *hostPolicy) resolve(ctx context.Context, u *url.URL) (netip.AddrPort, e
 	}
 	for _, ip := range addrs {
 		if reason := h.check(ip.Unmap().WithZone(""), named); reason != "" {
-			return netip.AddrPort{}, &hostRefusal{fmt.Sprintf("%s resolves to %s: %s", host, ip, reason)}
+			return netip.AddrPort{}, &hostRefusal{fmt.Sprintf("%s resolves to %s: %s", host, ip, reason), h.step(reason)}
 		}
 	}
 	return netip.AddrPortFrom(addrs[0].Unmap().WithZone(""), port), nil

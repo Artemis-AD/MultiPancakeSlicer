@@ -124,8 +124,12 @@ var settingDefs = func() []settingDef {
 			set: func(c *Config, v any) error {
 				hosts := v.([]string)
 				for _, host := range hosts {
-					if _, err := parseHostPolicy(host, ""); err != nil || host == "off" || host == "lan" {
+					policy, err := parseHostPolicy(host, "")
+					if err != nil || policy == nil || host == "lan" {
 						return fmt.Errorf("%q isn't an IP address, a range such as 203.0.113.0/24, or a host name.", host)
+					}
+					if !desktopRun() && slices.ContainsFunc(policy.prefixes, func(p netip.Prefix) bool { return p.Addr().IsLoopback() }) {
+						return fmt.Errorf("%s is the server itself. Whoever runs it can allow that with ORCA_WEB_PRINTER_NETWORK.", host)
 					}
 				}
 				c.PrinterHosts = hosts
@@ -210,6 +214,9 @@ func settingPins(flags *flag.FlagSet) map[string]string {
 		} else if strings.TrimSpace(os.Getenv(def.env)) != "" {
 			pins[def.key] = def.env
 		}
+	}
+	if pin := pins["printer_network"]; pin != "" {
+		pins["printer_hosts"] = pin
 	}
 	return pins
 }
