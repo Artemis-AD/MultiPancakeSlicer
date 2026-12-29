@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -238,6 +239,48 @@ func (s *Server) specProfiles(req *JobRequest, spec *SliceSpec) error {
 	}
 	req.Overrides, err = overrides(string(encoded))
 	return err
+}
+
+var startCodeTag = regexp.MustCompile(`(?m)^;=+\s*machine:\s*(.+?)(?:-\d\.\d+)?\s*=*\s*$`)
+
+func startCodeMachine(gcode string) string {
+	if m := startCodeTag.FindStringSubmatch(strings.ReplaceAll(gcode, `\n`, "\n")); m != nil {
+		return strings.ToLower(m[1])
+	}
+	return ""
+}
+
+func (s *Server) foreignStartCode(req *JobRequest) (own, other string) {
+	tag := ""
+	for _, setting := range req.Overrides {
+		if setting[0] == "machine_start_gcode" {
+			tag = startCodeMachine(setting[1])
+		}
+	}
+	model, _ := variantOf(s.catalog, req.Printer)
+	if tag == "" || model == nil {
+		return "", ""
+	}
+	frame := func(machine *resolve.Preset) string {
+		return strings.Join(resolve.ConfigList(machine.Config["printable_area"]), ",") + firstText(machine.Config["printer_structure"])
+	}
+	machine := s.catalog.Machine(req.Printer)
+	if startCodeMachine(firstText(machine.Config["machine_start_gcode"])) == tag {
+		return "", ""
+	}
+	for _, id := range s.catalog.Order("printers") {
+		for _, variant := range s.catalog.Printers[id].Variants {
+			donor := s.catalog.Machine(variant.ID)
+			if startCodeMachine(firstText(donor.Config["machine_start_gcode"])) != tag {
+				continue
+			}
+			if frame(donor) == frame(machine) {
+				return "", ""
+			}
+			other = id
+		}
+	}
+	return model.ID, other
 }
 
 func (s *Server) inlineVariant(ref *ProfileRef) string {
