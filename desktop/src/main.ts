@@ -359,13 +359,14 @@ async function startServer(custom: string): Promise<{ origin: string; session: s
     '--listen', listen,
     '--static', web,
     '--tool', custom || path.join(engine, `nonplanar_slice_tool${EXE}`),
+  if (!WINDOWS) env.ORCA_DESKTOP_PARENT_PIPE = '1';
     ...(custom ? ['--custom-engine'] : []),
     '--resources', path.join(engine, 'resources'),
     '--data-dir', path.join(data, 'data'),
     '--job-root', path.join(data, 'jobs'),
   ];
   const child = spawn(WINDOWS ? path.join(engine, SERVER_GUARD) : executable, WINDOWS ? [executable, ...args] : args,
-    { env, stdio: [WINDOWS ? 'pipe' : 'ignore', log, log], windowsHide: true });
+    { env, stdio: ['pipe', log, log], windowsHide: true });
   fs.closeSync(log);
   server = child;
   child.stdin?.on('error', () => {});
@@ -408,7 +409,7 @@ function stopServer(): Promise<void> {
   const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
   if (WINDOWS) child.stdin?.end();
   else child.kill('SIGTERM');
-  const timer = setTimeout(() => child.kill('SIGKILL'), WINDOWS ? 6000 : 3000);
+  const timer = setTimeout(() => child.kill('SIGKILL'), WINDOWS ? 6000 : 10000);
   stoppingServer = exited.finally(() => clearTimeout(timer));
   return stoppingServer;
 }
