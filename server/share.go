@@ -33,7 +33,7 @@ func shareHidden(name string) bool {
 
 func shareFileName(name string) bool {
 	base := filepath.Base(name)
-	if len(base) > 200 || strings.ContainsFunc(base, unicode.IsControl) {
+	if strings.ContainsFunc(base, unicode.IsControl) {
 		return false
 	}
 	lower := strings.ToLower(base)

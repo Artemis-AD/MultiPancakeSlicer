@@ -668,13 +668,18 @@ func (s *Server) prepareSend(w http.ResponseWriter, r *http.Request, j *Job, bod
 	if s.refuseOtherModel(w, j, p) {
 		return nil
 	}
-	rec, err := s.printRecord(j)
-	if err != nil {
-		fail(w, 422, "print_unreadable", err.Error())
-		return nil
+	var fault string
+	var broken bool
+	if rec, err := s.printRecord(j); err == nil {
+		fault, broken = rec.Fault, rec.Broken
+	} else {
+		var record sliceRecord
+		if json.Unmarshal(j.Record(), &record) == nil {
+			fault, broken = record.Preflight.fault()
+		}
 	}
-	if !rec.sendable(body.Accept) {
-		fail(w, 409, map[bool]string{true: "print_incompatible", false: "print_mismatch"}[rec.Broken], rec.Fault)
+	if fault != "" && (broken || !slices.Contains(body.Accept, fault)) {
+		fail(w, 409, map[bool]string{true: "print_incompatible", false: "print_mismatch"}[broken], fault)
 		return nil
 	}
 	if j.Request.Output != caps.output && !(j.Request.Output == "gcode" && !start) {
