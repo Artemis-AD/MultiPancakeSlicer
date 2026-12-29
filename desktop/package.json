@@ -59,6 +59,7 @@
       }
     ],
     "asarUnpack": [],
+    "afterPack": "./scripts/after-pack.cjs",
     "electronLanguages": [
       "en-US"
     ],
