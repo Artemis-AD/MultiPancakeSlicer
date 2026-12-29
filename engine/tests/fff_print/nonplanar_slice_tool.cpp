@@ -4118,6 +4118,7 @@ int run_tool(int argc, char **argv, LiveSession *live)
 
         if (!args.flatten_catalog.empty()) { flatten_catalog(args); return 0; }
         DynamicPrintConfig config = slice_presets(args);
+        const DynamicPrintConfig profile = config;
         Model model;
         const bool project_input = boost::algorithm::iequals(fs::path(args.model).extension().string(), ".3mf");
         if (heads.valid() && (project_input || !args.plate.empty() || !args.project.empty() || !args.calib.empty()))
@@ -4253,6 +4254,9 @@ int run_tool(int argc, char **argv, LiveSession *live)
             if (full_config)
                 full_config->set_deserialize_strict(key, value);
         }
+        config.fill_nil(&profile);
+        if (full_config)
+            full_config->fill_nil(&profile);
         std::unique_ptr<NativeStep> native_step;
         bool bounds_only = false;
         if (args.native_step) {
