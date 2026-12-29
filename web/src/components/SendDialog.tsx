@@ -151,13 +151,13 @@ function QueueView({ close, jobId, ready, head }: { close: () => void; jobId: st
   </>;
 }
 
-function SendProgress({ outcome, transfer: t, status, busy, cancellable, file, blocked, retry, edit, close }: {
-  outcome: SendOutcome; transfer: Transfer | null; status?: PrinterStatus; busy: boolean; cancellable: boolean; file: ReactNode; blocked: boolean; retry(): void; edit(): void; close(): void }) {
+function SendProgress({ outcome, transfer: t, status, busy, uploaded = 0, cancellable, file, blocked, retry, edit, close }: {
+  outcome: SendOutcome; transfer: Transfer | null; status?: PrinterStatus; busy: boolean; uploaded?: number; cancellable: boolean; file: ReactNode; blocked: boolean; retry(): void; edit(): void; close(): void }) {
   const settled = !busy, failedSend = outcome.tone === 'error';
   const jobLine = settled && t?.outcome === 'printing' && status?.online ? status.state === 'busy' ? 'Preparing to print…'
     : status.state === 'printing' || status.state === 'paused' ? [status.state === 'paused' ? 'Paused' : '', status.progress != null ? `${Math.round(status.progress * 100)}%` : '',
       status.remaining_s ? `${Math.round(status.remaining_s / 60)} min left` : ''].filter(Boolean).join(SEP) : '' : '';
-  const bar = !t ? 0 : t.state === 'uploading' ? t.sent / Math.max(1, t.total) : t.state === 'starting' ? 1
+  const bar = !t ? uploaded : t.state === 'uploading' ? t.sent / Math.max(1, t.total) : t.state === 'starting' ? 1
     : jobLine && status?.progress != null && (status.state === 'printing' || status.state === 'paused') ? status.progress : null;
   const meter = busy ? outcome.detail : jobLine;
   return <>
@@ -206,7 +206,7 @@ function SendFileView({ close, printer, head, edit, opened }: { close: () => voi
     if (now.context.jobId && (now.context.jobId !== opened.id || now.context.target !== printer) && now.value !== 'sending') printerSend.reset();
   }, [opened.id, printer]);
   if (outcome && (busy || sendState.value === 'sent' || mine?.state === 'failed' || mine?.state === 'cancelled'))
-    return <SendProgress outcome={outcome} transfer={shown} status={status} busy={busy} cancellable={shown ? shown.state === 'uploading' : uploaded < 1} file={file} blocked={!!blocked} retry={() => send(!!shown?.start)} edit={edit} close={close} />;
+    return <SendProgress outcome={outcome} transfer={shown} status={status} busy={busy} uploaded={uploaded} cancellable={shown ? shown.state === 'uploading' : uploaded < 1} file={file} blocked={!!blocked} retry={() => send(!!shown?.start)} edit={edit} close={close} />;
   return <>
     <ModalBody className="send-body">
       {head}
