@@ -358,6 +358,10 @@ func (s *Server) printRecord(j *Job) (*printRecord, error) {
 	return rec, nil
 }
 
+func (rec *printRecord) sendable(accept []string) bool {
+	return rec.Fault == "" || !rec.Broken && slices.Contains(accept, rec.Fault)
+}
+
 func (rec *printRecord) addNozzle(extruder int, diameter float64) {
 	n := printNozzle{max(0, extruder), diameter}
 	if !slices.Contains(rec.Nozzles, n) {

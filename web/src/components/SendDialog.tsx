@@ -27,13 +27,14 @@ import { DeviceCamera } from '../printers/DeviceCamera';
 import { connectionOf, connectionOutput, controlDevice, KIND_LABEL, presenceStatus, readTrays, type Tray } from '../printers/connections';
 import { printerCapabilities } from '../printers/capabilities';
 import { noticeSend, openDevice, sendOutcome } from '../printers/sendOutcome';
-import { FilamentMap, PrinterTargets, TargetSkeleton } from '../printers/PrintTargets';
+import { FaultNote, FilamentMap, PrinterTargets, TargetSkeleton, type Fault } from '../printers/PrintTargets';
 import { ANY_PRINTER, blocked as blockedMatch, canQueue, materialText, noticeQueued, queuePrint, ready, useMatches, type PrintMatch, type TrayPicks } from '../printers/print-queue';
 import '../printers/printers.css';
 import '../printers/device.css';
 import { slotFilaments } from '../profiles/slots';
 import { summarize } from '../flow/slice';
 import { readStatistics, spacedTime } from '../preview/format';
+import { preflightFault } from '../preview/preflight';
 import { preferenceJson, savePreferences } from '../saved-preferences';
 
 const OPTIONS_KEY = 'orca.web.sendOptions';
@@ -77,6 +78,9 @@ export default function SendDialog({ close: dismiss }: { close: () => void }) {
     : { printer: plate, name: plateName, state: connections.some((c) => c.printer === plate) ? 'Bambu Connect' : 'Not connected' };
   const count = connections.filter((c) => c.kind !== 'bambu-connect').length + (apart ? 1 : 0);
   const listed = count > 1 && jobReady && !editing && !error;
+  const record = useStore((s) => s.job.status?.record), [accepted, setAccepted] = useState(false);
+  const fault = jobReady ? matches?.flatMap((m) => m.problems).find((p) => p.code === 'gcode') ?? preflightFault(record) : undefined;
+  const note = fault && <FaultNote fault={fault} accepted={accepted} onAccept={setAccepted} />, held = !!fault && (!!fault.block || !accepted);
   const title = setup && !listed ? 'Printer connection' : 'Send to printer';
   const head = <>
     {listed ? <section className="send-section" aria-label="Printer"><div className="send-section-head"><h3>Printer</h3><button type="button" className="btn send-action" disabled={any || !connection} onClick={() => setEditing(true)}>Connection</button></div>
@@ -91,8 +95,8 @@ export default function SendDialog({ close: dismiss }: { close: () => void }) {
   return (
     <Modal size="m" className="send-dialog" label={title} onClose={close}>
       <ModalTitle title={title} onClose={close} />
-      {any && jobId ? <QueueView close={close} jobId={jobId} ready={jobReady} head={head} />
-        : connection && !editing ? <SendView key={printer} close={close} printer={printer} head={head} edit={() => setEditing(true)} match={matches?.find((m) => m.printer === printer)} matchError={error}
+      {any && jobId ? <QueueView close={close} jobId={jobId} ready={jobReady && !held} head={head} note={note} />
+        : connection && !editing ? <SendView key={printer} close={close} printer={printer} head={head} edit={() => setEditing(true)} match={matches?.find((m) => m.printer === printer)} matchError={error} fault={fault} note={note} held={held}
           pick={(filament, tray) => { setTarget(printer); setPicks((was) => ({ ...was, [filament]: tray })); }} />
         : <ModalBody className="send-body">{head}</ModalBody>}
     </Modal>
@@ -110,20 +114,21 @@ function useQueue(jobId: string | null, close: () => void) {
   return { busy, failure, add };
 }
 
-function QueueView({ close, jobId, ready, head }: { close: () => void; jobId: string; ready: boolean; head: ReactNode }) {
+function QueueView({ close, jobId, ready, head, note }: { close: () => void; jobId: string; ready: boolean; head: ReactNode; note: ReactNode }) {
   const queue = useQueue(jobId, close), plateIndex = useStore((s) => s.plateIndex);
   return <>
     <ModalBody className="send-body">
       {head}
       <p className="send-file" title={exportFilename()}><span>{exportFilename()}</span><span>Plate {plateIndex}</span></p>
+      {note}
       {queue.failure && <div role="alert" className="warning-text">{queue.failure}</div>}
     </ModalBody>
     <ModalFooter><button type="button" className="btn-primary" disabled={!ready || queue.busy} onClick={() => void queue.add(ANY_PRINTER, 'any matching printer', {})}>Add to queue</button></ModalFooter>
   </>;
 }
 
-function SendView({ close, printer, head, edit, match, matchError, pick }: { close: () => void; printer: string; head: ReactNode; edit(): void;
-  match?: PrintMatch; matchError: string; pick(filament: number, tray: string): void }) {
+function SendView({ close, printer, head, edit, match, matchError, fault, note, held, pick }: { close: () => void; printer: string; head: ReactNode; edit(): void;
+  match?: PrintMatch; matchError: string; fault?: Fault; note: ReactNode; held: boolean; pick(filament: number, tray: string): void }) {
   const connection = useStore((s) => connectionOf(s.printerConnections, printer))!;
   const status = useStore((s) => s.printerConnections.status[printer]);
   const jobId = useStore((s) => s.job.id);
@@ -193,13 +198,13 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
 
   const inUse = new Set(listed.map(({ i }) => i));
   const materials = bambu && record ? preprintMaterialChecks(record, status, filaments, shown, trays ?? []).filter((row) => inUse.has(row.filament)) : [];
-  const problems = match?.problems.filter((p) => p.code !== 'file' && !(p.code === 'material' && (ad5x && !useIFS || swapsAll && !p.block))) ?? [];
+  const problems = match?.problems.filter((p) => p.code !== 'file' && p.code !== 'gcode' && !(p.code === 'material' && (ad5x && !useIFS || swapsAll && !p.block))) ?? [];
   const grams: number[] = [];
   for (const f of readStatistics(sent.status?.record?.statistics)?.per_extruder ?? []) grams[f.extruder_id] = f.used_filament_g;
   const warnings = [...problems.filter((p) => !p.block).map((p) => p.text),
     ...(bambu && record ? [...preprintWarnings(record, machineConfig, status, listed.map(({ f }) => f)), ...spoolWarnings(shown, trays ?? [], grams), ...materials.filter((row) => !row.blocked).map((row) => row.message)] : []),
     ...(bambu && shared.length && !swapping ? [offline ? 'Multi-color with external needs the printer online.' : `Filaments ${shared.map((slot) => slot.filament).join(', ')} share the external spool. The printer won't pause to swap them.`] : [])];
-  const materialBlocks = [...problems.filter((p) => p.block && p.code !== 'gcode').map((p) => p.text), ...materials.filter((row) => row.blocked).map((row) => row.message)];
+  const materialBlocks = [...problems.filter((p) => p.block).map((p) => p.text), ...materials.filter((row) => row.blocked).map((row) => row.message)];
   const details = useStore((s) => s.job.state === 'done' && !s.job.stale ? detailTexts(s.job.warnings?.filter((w) => !stockSetting(s, w)), s.objects.map((o) => o.name)).join('\n') : '').split('\n').filter(Boolean), [showDetails, setShowDetails] = useState(false);
   const risks = useStore((s) => s.job.state === 'done' && !s.job.stale ? riskTexts(s.job.warnings?.filter((w) => !stockSetting(s, w)), s.objects.map((o) => o.name)).join('\n') : '').split('\n').filter(Boolean);
   const ifsSlots = match && match.slots.length && match.slots.every((slot) => slot.matched && slot.tray) ? Object.fromEntries(match.slots.map((slot) => [slot.filament - 1, Number(slot.tray!.key)])) : {};
@@ -209,7 +214,7 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
   const send = async (start: boolean) => {
     if (!jobId) return;
     if (start && warnings.length && !await confirmDialog('Check printer setup', warnings.join('\n'), ['Print anyway', 'Cancel'])) return;
-    const options = { ...printOptions, ...(ad5x && start ? { ifs_slots: useIFS ? ifsSlots : {} } : {}),
+    const options = { ...printOptions, ...(fault ? { accept: [fault.text] } : {}), ...(ad5x && start ? { ifs_slots: useIFS ? ifsSlots : {} } : {}),
       ...(bambu && start && match ? { trays: Object.fromEntries(match.slots.flatMap((slot) => slot.tray ? [[slot.filament, slot.tray.key]] : [])), override: mismatched.flatMap((slot) => slot.slot ?? []) } : {}) };
     savePreferences({ [OPTIONS_KEY]: { ...savedOptions(), [printer]: { leveling, flowCali, vibration, timelapse, useIFS } } });
     await printerSend.submit(printer, jobId, { start, filename: exportFilename(), ...options });
@@ -225,7 +230,7 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
   const shownTransfer = useStore((s) => (mine && s.printerConnections.transfers.find((t) => t.id === mine.id)) || mine);
   const outcome = shownTransfer ? sendOutcome(shownTransfer) : busy ? { tone: 'progress' as const, title: `Sending to ${connection.name}`, detail: 'Connecting to the printer…' } : null;
   const running = status?.online && (status.state === 'printing' || status.state === 'paused' || status.state === 'busy');
-  const blocked = !jobId || !jobReady ? 'Slice your plate first before sending it to the printer.' : !fits ? `${KIND_LABEL[kind]} takes .${connectionOutput(kind)} files; this printer profile exports .${output}.` : problems.find((p) => p.code === 'gcode' && p.block)?.text ?? '';
+  const blocked = !jobId || !jobReady ? 'Slice your plate first before sending it to the printer.' : !fits ? `${KIND_LABEL[kind]} takes .${connectionOutput(kind)} files; this printer profile exports .${output}.` : '';
   const nozzleMap = sliced?.mapping?.filament_map;
   const unmappedNozzle = nozzleMap && [...usedSlots].filter((n) => !(nozzleMap[n - 1] > 0));
   const nozzleNote = !bambu || !multiNozzle || !jobReady ? null : !sliced ? { error: false, text: 'Checking nozzle settings from slice…' }
@@ -261,7 +266,7 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
       <ModalFooter>
         {busy && t?.state !== 'starting' ? <button type="button" className="btn" disabled={t?.state !== 'uploading'} onClick={() => printerSend.cancel()}>Cancel upload</button> : busy ? <button type="button" className="btn-primary" onClick={close}>Done</button> : failedSend ? <>
           {t?.reason === 'credentials' && <button type="button" className="btn" onClick={() => { printerSend.reset(); edit(); }}>Connection settings</button>}
-          <button type="button" className="btn-primary" disabled={!!blocked} onClick={() => void send(!!t?.start)}>Retry</button>
+          <button type="button" className="btn-primary" disabled={!!blocked || held} onClick={() => void send(!!t?.start)}>Retry</button>
         </> : <>
           <button type="button" className="btn" onClick={() => { close(); openDevice(); }}>Open in Device</button>
           <button type="button" className="btn-primary" onClick={close}>Done</button>
@@ -282,6 +287,7 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
       </>}
       {nozzleNote && <div className={nozzleNote.error ? 'warning-text' : 'send-meta'} role={nozzleNote.error ? 'alert' : 'status'}>{nozzleNote.text}</div>}
       {blocked && <div className="warning-text">{blocked}</div>}
+      {note}
       {bambu && fits && <div className="send-options" role="group" aria-label="Print options">
         <label className="modal-check"><Check checked={leveling} disabled={busy} onCheckedChange={setLeveling} />Bed leveling</label>
         <label className="modal-check"><Check checked={flowCali} disabled={busy} onCheckedChange={setFlowCali} />Flow calibration</label>
@@ -312,11 +318,11 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
     <ModalFooter>
       {sendState.value === 'failed' && <button type="button" className="btn" onClick={() => void printerSend.retry()}>Reconnect</button>}
       {kind === 'bambu-connect' ? (window.orcaDesktop?.bambuConnect
-        ? <button type="button" className="btn-primary" disabled={!!blocked || !!working} onClick={() => void handOff()}>Open in Bambu Connect</button>
-        : <button type="button" className="btn-primary" disabled={!!blocked} onClick={() => void download('gcode.3mf')}>Download .gcode.3mf</button>) : <>
-        <button type="button" className="btn" disabled={busy || queue.busy || !!blocked || !match || !canQueue(match)} onClick={() => void queue.add(printer, setupName(printer), printOptions)}>Add to queue</button>
-        <button type="button" className="btn" disabled={busy || !!blocked} onClick={() => void send(false)}>Upload only</button>
-        <button type="button" className="btn-primary" disabled={busy || !!blocked || needsMap || running || !!materialBlocks.length} onClick={() => void send(true)}>Print</button>
+        ? <button type="button" className="btn-primary" disabled={!!blocked || held || !!working} onClick={() => void handOff()}>Open in Bambu Connect</button>
+        : <button type="button" className="btn-primary" disabled={!!blocked || held} onClick={() => void download('gcode.3mf')}>Download .gcode.3mf</button>) : <>
+        <button type="button" className="btn" disabled={busy || queue.busy || !!blocked || held || !match || !canQueue(match)} onClick={() => void queue.add(printer, setupName(printer), printOptions)}>Add to queue</button>
+        <button type="button" className="btn" disabled={busy || !!blocked || held} onClick={() => void send(false)}>Upload only</button>
+        <button type="button" className="btn-primary" disabled={busy || !!blocked || held || needsMap || running || !!materialBlocks.length} onClick={() => void send(true)}>Print</button>
       </>}
     </ModalFooter>
   </>;

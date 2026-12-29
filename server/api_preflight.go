@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -128,8 +129,12 @@ func (s *Server) preflight(w http.ResponseWriter, r *http.Request, j *Job, body 
 	}
 	if finished && ready == nil {
 		refusal := shadow.failure()
-		check := out.add("file", "fail", refusal.Error)
-		check.Code, check.Step = refusal.Code, refusal.Step
+		at := slices.IndexFunc(out.Checks, func(c preflightCheck) bool { return c.ID == "gcode" && c.Message == refusal.Error })
+		if at < 0 {
+			out.add("file", "fail", refusal.Error)
+			at = len(out.Checks) - 1
+		}
+		out.Checks[at].Code, out.Checks[at].Step = refusal.Code, refusal.Step
 		var detail struct {
 			Plan *sendPlan `json:"plan"`
 		}
@@ -178,8 +183,8 @@ func (s *Server) preflightMatch(r *http.Request, out *preflightReport, j *Job, p
 		id := map[string]string{"printer": "model", "bed": "bed_size", "material": "filament", "topology": "filament"}[problem.Code]
 		found[cmpOr(id, problem.Code)] = problem
 	}
-	if problem, bad := found["gcode"]; bad {
-		out.add("gcode", map[bool]string{true: "fail", false: "warn"}[problem.Block], problem.Text)
+	if rec.Fault != "" {
+		out.add("gcode", map[bool]string{true: "warn", false: "fail"}[rec.sendable(body.Accept)], rec.Fault)
 	}
 	blocked := found["model"].Block || found["file"].Block
 	passed := []struct{ id, message string }{{"model", "Sliced for " + cmpOr(rec.Model, "an unnamed printer") + "."}, {"nozzle", "The nozzle size matches."}, {"bed_size", "The bed is big enough."}}

@@ -105,7 +105,7 @@ export function matchState(m: PrintMatch): { label: string; tone: StatusTone } {
 }
 
 export function targetState(m: PrintMatch): { label: string; tone: StatusTone } {
-  const problem = m.problems[0];
+  const problem = m.problems.find((p) => p.code !== 'gcode');
   return problem && !['offline', 'connecting'].includes(m.state) ? { label: problem.text.split(':')[0], tone: problem.block ? 'error' : 'paused' } : matchState(m);
 }
 

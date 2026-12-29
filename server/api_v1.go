@@ -211,12 +211,12 @@ func (p *slicePreflight) fault() (string, bool) {
 	}
 	for _, f := range p.Findings {
 		if f.Code == "malformed_move" {
-			return fmt.Sprintf("Broken G-code line on layer %d: %s", f.Layer, f.Message), true
+			return fmt.Sprintf("Broken G-code line on layer %d: %s", max(1, f.Layer), f.Message), true
 		}
 	}
 	for _, f := range p.Findings {
 		if f.Severity == "error" {
-			return fmt.Sprintf("Pre-flight error on layer %d: %s (%s)", f.Layer, strings.ReplaceAll(f.Code, "_", " "), f.Message), false
+			return fmt.Sprintf("Pre-flight error on layer %d: %s (%s)", max(1, f.Layer), strings.ReplaceAll(f.Code, "_", " "), f.Message), false
 		}
 	}
 	return "Pre-flight found errors in this file", false

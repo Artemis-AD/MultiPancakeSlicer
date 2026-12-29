@@ -579,6 +579,7 @@ type sendBody struct {
 	Timelapse      bool           `json:"timelapse,omitempty"`
 	VibrationCali  *bool          `json:"vibration_cali,omitempty"`
 	Override       []string       `json:"override,omitempty"`
+	Accept         []string       `json:"accept,omitempty" doc:"Pre-flight errors to send anyway, worded as in the refusal"`
 	ExternalChange bool           `json:"external_change,omitempty" doc:"Pause at each color change to swap the external spool"`
 	FlashforgeIFS  *bool          `json:"flashforge_ifs,omitempty"`
 	IFSSlots       map[int]int    `json:"ifs_slots,omitempty"`
@@ -666,8 +667,8 @@ func (s *Server) prepareSend(w http.ResponseWriter, r *http.Request, j *Job, bod
 	if s.refuseOtherModel(w, j, p) {
 		return nil
 	}
-	if rec, err := s.printRecord(j); err == nil && rec.Broken {
-		fail(w, 409, "print_incompatible", rec.Fault)
+	if rec, err := s.printRecord(j); err == nil && !rec.sendable(body.Accept) {
+		fail(w, 409, map[bool]string{true: "print_incompatible", false: "print_mismatch"}[rec.Broken], rec.Fault)
 		return nil
 	}
 	if j.Request.Output != caps.output && !(j.Request.Output == "gcode" && !start) {
