@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -146,9 +147,13 @@ func readQidiBox(ctx context.Context, p *PrinterConfig) ([]spoolSlot, error) {
 	if err != nil {
 		return nil, err
 	}
-	objects := []string{"save_variables=variables", "multi_color_controller=box"}
-	for i := 0; i < qidiBoxes*4; i++ {
-		objects = append(objects, fmt.Sprintf("box_stepper%%20slot%d=runout_button", i))
+	var objects []string
+	for _, name := range moonrakerLayoutOf(ctx, h, base).box {
+		field := cmp.Or(map[string]string{"save_variables": "variables", "multi_color_controller": "box"}[name], "runout_button")
+		objects = append(objects, url.PathEscape(name)+"="+field)
+	}
+	if len(objects) == 0 {
+		return nil, errors.New("The printer didn't list a QIDI Box.")
 	}
 	var reply struct {
 		Result struct {
