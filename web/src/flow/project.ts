@@ -6,7 +6,6 @@ import type { DraftCheckpoint, DraftDurability, ProjectFailure } from './project
 import { documentGeneration, leaveDocument, newDocument, onLeaveDocument, sameContents, snapshot, subscribeHistory, type Doc } from '../state/history';
 import { getState, setState, subscribeStore, toast } from '../state/store';
 import { tools } from './tools';
-import { librarySync } from './library-sync';
 import { createMachine, useMachine, type Machine, type Snapshot } from './fsm';
 import { currentRoute, pageTab, urlProject, writeRoute } from './routes';
 import type { createDraftJournal } from './project-journal';
@@ -97,12 +96,6 @@ function checkpointProject(document = snapshot(), id = project.get().context.id,
     if (activeWrite(id, gen, version)) project.send({ type: 'DRAFT', id, durability: { state: 'failed', checkpoint: receipt.checkpoint, message: errorText(error) } });
   });
   return receipt;
-}
-function draftKept(send: typeof import('../persist/leaving-draft').sendLeavingDraft): boolean {
-  const { id, revision, draft } = project.get().context, document = snapshot();
-  if (draft.state === 'durable' && captured?.id === id && (sameDoc(captured.document, document) || sameContents(captured.document, document))) return true;
-  if (project.get().value === 'failed' || draft.state === 'failed' || !navigator.onLine || librarySync.get().value === 'reconnecting') return false;
-  return send(journal.leaving(id), session.owner, id, revision, document, Date.now(), []);
 }
 function writeProjectRoute(replace = false) {
   const { id, savedAt } = project.get().context;
@@ -350,7 +343,6 @@ function followTabs() {
     } else if (pageTab(from) && project.get().value !== 'opening') {
       routeVersion++; routing = false;
       writeProjectRoute();
-      if (journal && tab === 'prepare' && project.get().value === 'blank') void route();
     }
   });
 }
@@ -365,13 +357,13 @@ export function startProjects(ready: Promise<unknown> = Promise.resolve()): Prom
   return started;
 }
 async function start(ready: Promise<unknown>) {
-  const modules = Promise.all([import('./project-recovery'), import('../persist/drafts'), journalTools(), import('../persist/leaving-draft')]);
+  const modules = Promise.all([import('./project-recovery'), import('../persist/drafts'), journalTools()]);
   const listed = projectStore();
   const page = urlProject();
   if (page) void import('../plater/geometry').then(({ request }) => request({ type: 'stats', positions: new Float32Array(9), index: null }, () => {})).catch(() => {});
   void import('../persist/service-session').then(({ loadServiceSession }) => loadServiceSession()).catch(() => {});
   await ready.catch(() => {});
-  const [recovery, drafts, { createDraftJournal }, { sendLeavingDraft }] = await modules;
+  const [recovery, drafts, { createDraftJournal }] = await modules;
   recoveryCore = recovery;
   store = await listed ?? await projectStore(true);
   journal = createDraftJournal<Doc>(session.owner, draftStorage, codec, (id) => drafts.beginProjectDraftMutation(id));
@@ -427,7 +419,6 @@ async function start(ready: Promise<unknown>) {
     if (window.orcaDesktop || writesDiscarded()) return;
     const v = project.get().value;
     if (project.get().context.loadError || (v !== 'editing' && v !== 'saving' && v !== 'failed' && !(v === 'conflict' && project.get().context.dirty))) return;
-    if (draftKept(sendLeavingDraft)) return;
     flush(); e.preventDefault(); e.returnValue = '';
   });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });

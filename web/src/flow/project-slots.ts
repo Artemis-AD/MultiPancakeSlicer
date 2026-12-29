@@ -7,7 +7,7 @@ import { documentStrip, type Strip } from '../profiles/slots';
 import { writeStrip } from '../profiles/slot-writes';
 import { catalogList } from '../catalog/read';
 import { addCatalogProducts } from '../profiles/catalog-add';
-import { patchServiceSession, sessionDocument } from '../persist/service-session';
+import { patchServiceSession, sessionDocument, subscribeServiceSession } from '../persist/service-session';
 import { jsonWrite, serviceJson } from '../persist/service';
 import type { SlotOfferWire } from '../boot-shape';
 import { urlProject as openProject } from './routes';
@@ -60,11 +60,23 @@ function ownStrip(strip: Strip | null) {
   const next = strip && { filaments: strip.filaments, colours: strip.colours, mixes: strip.mixes as Record<number, unknown> };
   if (JSON.stringify(getState().projectSlots) !== JSON.stringify(next)) setState({ projectSlots: next });
 }
-projectSlots.subscribe(({ value }) => { if (value !== 'offered') ownStrip(null); });
+let offerProject: string | null = null;
+let silent = false;
+const offerId = () => offerProject ?? openProject();
+function sendSilent(ev: ChoiceEvent) {
+  silent = true;
+  try { projectSlots.send(ev); }
+  finally { silent = false; }
+}
+projectSlots.subscribe(({ value }) => { if (!silent && value !== 'offered') ownStrip(null); });
 projectSlots.subscribe(({ value }) => {
-  const id = openProject();
-  if (!id || (value !== 'kept' && value !== 'dismissed') || dismissed(id)) return;
+  const id = offerId();
+  if (silent || !id || (value !== 'kept' && value !== 'dismissed') || dismissed(id)) return;
   patchServiceSession({ projectSlotNotices: { [id]: { dismissed: true, at: Date.now() } } });
+});
+subscribeServiceSession(() => {
+  const id = offerId(), value = projectSlots.get().value;
+  if (id && (value === 'offered' || value === 'failed') && dismissed(id)) sendSilent({ type: 'NONE' });
 });
 
 async function use(o: SlotOffer) {
@@ -105,26 +117,27 @@ export async function documentOffer(doc: { printer?: string; filamentEdits?: Rec
   return serviceJson<SlotOfferWire>(appUrl('/api/slot-offer'), jsonWrite('POST', { printer: doc.printer || getState().printer, strip,
     values: doc.projectSlotValues ?? [], edits: doc.filamentEdits ?? {} })).then(answered).catch((e: unknown) => e instanceof Error ? e : new Error(String(e)));
 }
-export function settleOffer(o: SlotOffer | Error | null): void {
+export function settleOffer(o: SlotOffer | Error | null, projectId: string | null = openProject()): void {
   waiting?.(); waiting = null;
-  const id = openProject();
-  if (id && dismissed(id)) projectSlots.send({ type: 'DISMISS' });
-  else if (o instanceof Error) projectSlots.send({ type: 'FAIL', error: o.message });
+  offerProject = projectId;
+  if (projectId && dismissed(projectId)) sendSilent({ type: 'NONE' });
+  else if (o instanceof Error) sendSilent({ type: 'FAIL', error: o.message });
   else if (o && shown(o)) projectSlots.send({ type: 'OFFER', offer: o });
-  else projectSlots.send({ type: 'NONE' });
+  else sendSilent({ type: 'NONE' });
 }
 export function offerStrip(strip: Strip | null, values: (Config | undefined)[] = []): void {
   waiting?.(); waiting = null;
   const id = openProject();
+  offerProject = id;
   let cancelled = false;
   const decide = async () => {
-    if (!strip) { projectSlots.send({ type: 'NONE' }); return; }
+    if (!strip) { sendSilent({ type: 'NONE' }); return; }
     const s = getState();
     let plan: SlotOffer;
     try { plan = answered(await serviceJson<SlotOfferWire>(appUrl('/api/slot-offer'), jsonWrite('POST', { printer: s.printer, strip, values: values.map((v) => v ?? null), edits: s.filamentEdits }))); }
-    catch (e) { if (!cancelled) projectSlots.send({ type: 'FAIL', error: e instanceof Error ? e.message : String(e) }); return; }
+    catch (e) { if (!cancelled) sendSilent(id && dismissed(id) ? { type: 'NONE' } : { type: 'FAIL', error: e instanceof Error ? e.message : String(e) }); return; }
     if (cancelled) return;
-    if (id && dismissed(id)) projectSlots.send({ type: 'DISMISS' });
+    if (id && dismissed(id)) sendSilent({ type: 'NONE' });
     else if (shown(plan)) { ownStrip(strip); projectSlots.send({ type: 'OFFER', offer: plan }); }
     else projectSlots.send({ type: 'NONE' });
   };
@@ -134,5 +147,5 @@ export function offerStrip(strip: Strip | null, values: (Config | undefined)[] =
   waiting = () => { cancelled = true; stop(); };
 }
 onLeaveDocument(() => {
-  waiting?.(); waiting = null; projectSlots.send({ type: 'RESET' });
+  waiting?.(); waiting = null; offerProject = null; sendSilent({ type: 'RESET' });
 });

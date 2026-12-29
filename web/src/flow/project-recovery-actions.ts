@@ -24,10 +24,10 @@ export interface RecoveryRuntime {
   drafts(): Promise<ProjectDraftStore>;
 }
 const codec = () => import('../persist/session');
-async function documentOffer(document: StoredDoc): Promise<() => void> {
+async function documentOffer(document: StoredDoc, projectId: string | null = null): Promise<() => void> {
   const m = await import('./project-slots');
   const offer = await m.documentOffer(document as Parameters<typeof m.documentOffer>[0]);
-  return () => m.settleOffer(offer);
+  return () => m.settleOffer(offer, projectId);
 }
 export async function keepProjectVersion(runtime: RecoveryRuntime) {
   const id = project.get().context.id, gen = documentGeneration();
@@ -57,6 +57,13 @@ export async function reloadProject(runtime: RecoveryRuntime) {
   }
 }
 export async function openProject(runtime: RecoveryRuntime, id: string, options: { history?: boolean; reload?: boolean } = {}) {
+  const cur = project.get();
+  if (!options.reload && !versionShown() && cur.context.id === id && (cur.value === 'saved' || cur.value === 'editing' || cur.value === 'saving')) {
+    runtime.beginOpen();
+    if (options.history !== false) writeRoute(`/p/${encodeURIComponent(id)}`);
+    setState({ tab: 'prepare' });
+    return;
+  }
   if (versionShown()) options = { ...options, reload: true };
   const mine = runtime.beginOpen(), signal = runtime.openSignal();
   if (!options.reload && !project.get().context.loadError) await flushProject();
@@ -80,8 +87,9 @@ export async function openProject(runtime: RecoveryRuntime, id: string, options:
     const rec = await store.load(id, signal);
     if (!runtime.isCurrent(mine)) return;
     if (!rec || runtime.removed.has(rec.meta.id)) return missing();
+    if (rec.meta.id !== id) writeRoute(`/p/${encodeURIComponent(rec.meta.id)}`, true);
     const document = recoveryDocument(rec.doc) as StoredDoc;
-    const offered = documentOffer(document);
+    const offered = documentOffer(document, rec.meta.id);
     const fields = await (await codec()).decode(document, (k) => store.getBlob(rec.meta.id, k, signal));
     const settleOffer = await offered;
     if (!runtime.isCurrent(mine)) return;
@@ -111,7 +119,7 @@ export async function viewProjectVersion(runtime: RecoveryRuntime, id: string, r
   if (!runtime.isCurrent(mine) || project.get().context.id !== id) return false;
   const document = recoveryDocument(record.doc) as StoredDoc;
   if (!runtime.isCurrent(mine)) return false;
-  const offered = documentOffer(document);
+  const offered = documentOffer(document, id);
   const fields = await (await codec()).decode(document, (k) => runtime.storage()!.getBlob(id, k));
   const settleOffer = await offered;
   if (!runtime.isCurrent(mine)) return false;
