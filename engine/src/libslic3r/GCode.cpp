@@ -1601,7 +1601,7 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
                 check_add_eol(start_pos_str);
                 wipe_next_start_point_str = start_pos_str;
             } else {
-                Vec3f gcode_last_pos;
+                Vec3f gcode_last_pos = gcodegen.writer().get_position().cast<float>() - Vec3f(plate_origin_2d.x(), plate_origin_2d.y(), 0.f);
                 GCodeProcessor::get_last_position_from_gcode(toolchange_gcode_str, gcode_last_pos);
                 Vec2f       gcode_last_pos2d{gcode_last_pos[0], gcode_last_pos[1]};
                 Point       gcode_last_pos2d_object = gcodegen.gcode_to_point(gcode_last_pos2d.cast<double>() + plate_origin_2d.cast<double>());
