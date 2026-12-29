@@ -938,7 +938,7 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         Flow outer_wall_flow = Flow(outer_wall_line_width, config.layer_height, config.nozzle_diameter.get_at(extruder_id));
         float outer_wall_speed = print.default_region_config().outer_wall_speed.get_at(extruder_id);
         outer_wall_volumetric_speed = outer_wall_speed * outer_wall_flow.mm3_per_mm();
-        if (outer_wall_volumetric_speed > filament_max_volumetric_speed)
+        if (filament_max_volumetric_speed > 0 && (outer_wall_volumetric_speed <= 0 || outer_wall_volumetric_speed > filament_max_volumetric_speed))
             outer_wall_volumetric_speed = filament_max_volumetric_speed;
         return outer_wall_volumetric_speed;
     }
@@ -11340,7 +11340,7 @@ void GCode::emit_conformal_moves(std::string &gcode, const ExtrusionPathConforma
                                                                   NOZZLE_CONFIG(small_perimeter_speed).get_abs_value(NOZZLE_CONFIG(outer_wall_speed));
 
     const bool   curved_top  = path.role() == erTopSolidInfill && path.patch_id >= 0;
-    const double speed_scale = curved_top ? 0.01 * m_config.nonplanar_top_speed_factor.value : 1.;
+    const double speed_scale = curved_top ? 0.01 * std::max(10., m_config.nonplanar_top_speed_factor.value) : 1.;
     if (speed_scale > 1.)
         speed *= speed_scale;
     if (const std::vector<double> &tilt_flow = m_config.nonplanar_tilt_flow.values;
@@ -13043,7 +13043,7 @@ void GCode::_extrude(std::string &gcode, const ExtrusionPath &path, const std::s
     const double flow_speed_limit = max_flow > 0. && _mm3_per_mm > 0. ? max_flow / _mm3_per_mm : std::numeric_limits<double>::max();
     if (speed == 0)
         speed = max_flow / _mm3_per_mm;
-    const double curved_shell_speed = z_absolute && path.nonplanar_source ? 0.01 * m_config.nonplanar_curved_shell_speed.value : 1.;
+    const double curved_shell_speed = z_absolute && path.nonplanar_source ? 0.01 * std::max(10., m_config.nonplanar_curved_shell_speed.value) : 1.;
     if (curved_shell_speed > 1.)
         speed *= curved_shell_speed;
 
