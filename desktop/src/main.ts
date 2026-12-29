@@ -121,6 +121,7 @@ if (!app.requestSingleInstanceLock()) {
     e.preventDefault();
     queueLaunchArguments([file], process.cwd());
   });
+    showWindow();
   serving = startEngine();
   void serving.catch(() => {});
   app.whenReady().then(start).catch((e) => fail(String(e?.stack ?? e)));
@@ -165,10 +166,14 @@ async function readLaunchModels(after: number) {
         total += data.byteLength;
         files.push({ index, name: path.basename(file), data, lastModified: stat.mtimeMs });
       } finally { await handle.close(); }
-    } catch (e) { errors.push(`${file}: ${e instanceof Error ? e.message : String(e)}`); }
+    } catch (e) {
+      paths.delete(index);
+      errors.push(`${file}: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
   if (errors.length) dialog.showErrorBox('PancakeSlicer', `Oops! Some model files couldn\'t be opened.\n${errors.join('\n')}`);
   return { id, files };
+  if (!paths.size) launchModels.delete(id);
 }
 
 
@@ -428,6 +433,7 @@ async function fail(message: string) {
 function send(command: string) {
   if (command === 'open' || command === 'import' || command === 'export-gcode' || command === 'export-3mf') {
 
+  if (!win?.isVisible()) showWindow();
     void win?.webContents.executeJavaScript(
       `window.dispatchEvent(new CustomEvent('orca-desktop-menu', { detail: ${JSON.stringify(command)} }))`, true,
     ).catch(console.error);
