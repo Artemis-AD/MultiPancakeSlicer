@@ -99,7 +99,7 @@ export default function Plater3D() {
     });
     const controls = views.controls;
     let frame = 0;
-    let viewportVisible = false;
+    let hidden = false;
     let moving = false;
     let settle: ReturnType<typeof setTimeout> | undefined;
     controls.addEventListener('start', () => { clearTimeout(settle); moving = true; });
@@ -1672,22 +1672,19 @@ void main() {
 
     const resize = () => {
       const w = el.clientWidth, h = el.clientHeight;
-      if (!w || !h) { viewportVisible = false; return; }
+      const back = hidden;
+      hidden = !w || !h;
+      if (hidden) return;
       const size = renderer.getSize(new THREE.Vector2());
       const ratio = pixelRatio(w, h);
       if (ratio !== renderer.getPixelRatio()) renderer.setPixelRatio(ratio);
       if (size.x !== w || size.y !== h || renderer.domElement.width !== Math.floor(w * ratio)) renderer.setSize(w, h);
       views.resize(w, h);
       measuring.resize(w, h);
-      if (!viewportVisible && getState().tab === 'prepare') {
-        viewportVisible = true;
-        if (frame) cancelAnimationFrame(frame);
-        frame = 0;
-        draw();
-      } else {
-        viewportVisible = true;
-        render();
-      }
+      if (!back) return render();
+      cancelAnimationFrame(frame);
+      frame = 0;
+      draw();
     };
     const ro = new ResizeObserver(resize);
     ro.observe(el);
