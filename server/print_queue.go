@@ -579,7 +579,8 @@ func (s *Server) startPrint(w http.ResponseWriter, r *http.Request, id string, b
 		options.Trays[slot.Filament] = slot.Tray.Key
 		if !slot.Matched {
 			options.Override = append(options.Override, slot.Slot)
-		} else if n, err := strconv.Atoi(slot.Tray.Key); err == nil {
+		}
+		if n, err := strconv.Atoi(slot.Tray.Key); err == nil {
 			picked[slot.Filament-1] = n
 		}
 	}

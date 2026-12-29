@@ -793,7 +793,7 @@ func (s *Server) startSend(w http.ResponseWriter, r *http.Request, j *Job, body 
 	audit(map[string]any{"event": "send_accepted", "job_id": j.ID, "printer": p.Printer, "kind": p.Kind, "client": client, "start_print": start, "bytes": f.Size()})
 	options := bambuOptions{bedLeveling: body.BedLeveling == nil && caps.bedLeveling || body.BedLeveling != nil && *body.BedLeveling, flowCali: body.FlowCali, timelapse: body.Timelapse, vibrationCali: body.VibrationCali == nil || *body.VibrationCali, amsMapping: amsMapping, amsMapping2: amsMapping2}
 	options.flashforgeIFS = body.FlashforgeIFS
-	options.ifsSlots = body.IFSSlots
+	options.ifsSlots, options.ifsOverride = body.IFSSlots, body.Override
 	for _, t := range amsMapping {
 		options.useAMS = options.useAMS || t >= 0
 	}
@@ -862,6 +862,7 @@ func (u *upload) done() string {
 type bambuOptions struct {
 	flashforgeIFS                                           *bool
 	ifsSlots                                                map[int]int
+	ifsOverride                                             []string
 	bedLeveling, flowCali, timelapse, vibrationCali, useAMS bool
 	amsMapping                                              []int
 	amsMapping2                                             []bambuTrayAddress
