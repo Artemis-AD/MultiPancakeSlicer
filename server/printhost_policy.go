@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -48,7 +49,9 @@ func parseHostPolicy(list, listen string) (*hostPolicy, error) {
 	}
 	h := &hostPolicy{}
 	for _, entry := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' || r == '\t' }) {
-		if entry == "lan" {
+		if entry == "localhost" {
+			h.prefixes = append(h.prefixes, netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128"))
+		} else if entry == "lan" {
 			for _, p := range lanPrefixes {
 				h.prefixes = append(h.prefixes, netip.MustParsePrefix(p))
 			}
@@ -174,6 +177,9 @@ func (h *hostPolicy) check(ip netip.Addr, named bool) string {
 		if reason := denied(netip.AddrFrom4([4]byte(embedded[12:]))); reason != "" {
 			return "NAT64 of " + reason
 		}
+	}
+	if ip.IsLoopback() && slices.ContainsFunc(h.prefixes, func(p netip.Prefix) bool { return p.Addr().IsLoopback() && p.Contains(ip) }) {
+		return ""
 	}
 	if reason := denied(ip); reason != "" {
 		return reason
