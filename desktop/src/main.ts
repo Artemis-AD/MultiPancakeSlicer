@@ -289,8 +289,10 @@ function probePort(port: number): Promise<number> {
 }
 
 function engineEnv(engine: string): NodeJS.ProcessEnv {
-  const lib = path.join(engine, 'lib');
-  return process.platform === 'linux' && fs.existsSync(lib) ? { ...process.env, LD_LIBRARY_PATH: [lib, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':') } : { ...process.env };
+  const env = { ...process.env }, lib = path.join(engine, 'lib');
+  if (process.platform === 'linux' && fs.existsSync(lib)) env.LD_LIBRARY_PATH = [lib, env.LD_LIBRARY_PATH].filter(Boolean).join(':');
+  if (MAC) env.PATH = [env.PATH, '/opt/homebrew/bin', '/usr/local/bin'].filter(Boolean).join(':');
+  return env;
 }
 
 async function startEngine() {
