@@ -207,15 +207,16 @@ function SendView({ close, printer, head, edit, match, matchError, fault, note, 
   const materialBlocks = [...problems.filter((p) => p.block).map((p) => p.text), ...materials.filter((row) => row.blocked).map((row) => row.message)];
   const details = useStore((s) => s.job.state === 'done' && !s.job.stale ? detailTexts(s.job.warnings?.filter((w) => !stockSetting(s, w)), s.objects.map((o) => o.name)).join('\n') : '').split('\n').filter(Boolean), [showDetails, setShowDetails] = useState(false);
   const risks = useStore((s) => s.job.state === 'done' && !s.job.stale ? riskTexts(s.job.warnings?.filter((w) => !stockSetting(s, w)), s.objects.map((o) => o.name)).join('\n') : '').split('\n').filter(Boolean);
-  const ifsSlots = match && match.slots.length && match.slots.every((slot) => slot.matched && slot.tray) ? Object.fromEntries(match.slots.map((slot) => [slot.filament - 1, Number(slot.tray!.key)])) : {};
+  const ifsSlots = match && match.slots.length && match.slots.every((slot) => slot.tray) ? Object.fromEntries(match.slots.map((slot) => [slot.filament - 1, Number(slot.tray!.key)])) : {};
   const printOptions = flashforge ? { bed_leveling: leveling, ...(ad5x ? { flashforge_ifs: useIFS } : {}) } : elegoo ? { bed_leveling: leveling, timelapse }
     : bambu ? { bed_leveling: leveling, flow_cali: flowCali, vibration_cali: vibration, timelapse: capabilities.timelapse && timelapse, ...(swapping ? { external_change: true } : {}) } : {};
   const queue = useQueue(jobId ?? null, close);
   const send = async (start: boolean) => {
     if (!jobId) return;
+    const override = mismatched.flatMap((slot) => slot.slot ?? []);
     if (start && warnings.length && !await confirmDialog('Check printer setup', warnings.join('\n'), ['Print anyway', 'Cancel'])) return;
-    const options = { ...printOptions, ...(fault ? { accept: [fault.text] } : {}), ...(ad5x && start ? { ifs_slots: useIFS ? ifsSlots : {} } : {}),
-      ...(bambu && start && match ? { trays: Object.fromEntries(match.slots.flatMap((slot) => slot.tray ? [[slot.filament, slot.tray.key]] : [])), override: mismatched.flatMap((slot) => slot.slot ?? []) } : {}) };
+    const options = { ...printOptions, ...(fault ? { accept: [fault.text] } : {}), ...(ad5x && start ? { ifs_slots: useIFS ? ifsSlots : {}, override } : {}),
+      ...(bambu && start && match ? { trays: Object.fromEntries(match.slots.flatMap((slot) => slot.tray ? [[slot.filament, slot.tray.key]] : [])), override } : {}) };
     savePreferences({ [OPTIONS_KEY]: { ...savedOptions(), [printer]: { leveling, flowCali, vibration, timelapse, useIFS } } });
     await printerSend.submit(printer, jobId, { start, filename: exportFilename(), ...options });
   };
