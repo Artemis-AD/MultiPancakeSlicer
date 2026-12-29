@@ -1119,6 +1119,15 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
         }
     }
 
+    for (const std::string &key : print_options_with_variant) {
+        auto *values = dynamic_cast<ConfigOptionVectorBase *>(new_full_config.option(key));
+        const ConfigOptionDef *def = print_config_def.get(key);
+        if (values == nullptr || !values->nullable() || def == nullptr || !def->default_value)
+            continue;
+        for (size_t i = 0; i < values->size(); ++i)
+            if (values->is_nil(i))
+                values->set_at(def->default_value.get(), i, 0);
+    }
     new_full_config.normalize_fdm_1();
     t_config_option_keys changed_keys = new_full_config.normalize_fdm_2(objects().size(), used_filaments.size());
     if (keep_conformal_tower && new_full_config.option<ConfigOptionFloats>("filament_diameter")->values.size() > 1 &&
