@@ -193,7 +193,7 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
   for (const f of readStatistics(sent.status?.record?.statistics)?.per_extruder ?? []) grams[f.extruder_id] = f.used_filament_g;
   const warnings = [...problems.filter((p) => !p.block).map((p) => p.text),
     ...(bambu && record ? [...preprintWarnings(record, machineConfig, status, listed.map(({ f }) => f)), ...spoolWarnings(shown, trays ?? [], grams), ...materials.filter((row) => !row.blocked).map((row) => row.message)] : [])];
-  const materialBlocks = [...problems.filter((p) => p.block).map((p) => p.text), ...materials.filter((row) => row.blocked).map((row) => row.message)];
+  const materialBlocks = [...problems.filter((p) => p.block && p.code !== 'gcode').map((p) => p.text), ...materials.filter((row) => row.blocked).map((row) => row.message)];
   const details = useStore((s) => s.job.state === 'done' && !s.job.stale ? detailTexts(s.job.warnings?.filter((w) => !stockSetting(s, w)), s.objects.map((o) => o.name)).join('\n') : '').split('\n').filter(Boolean), [showDetails, setShowDetails] = useState(false);
   const risks = useStore((s) => s.job.state === 'done' && !s.job.stale ? riskTexts(s.job.warnings?.filter((w) => !stockSetting(s, w)), s.objects.map((o) => o.name)).join('\n') : '').split('\n').filter(Boolean);
   const ifsSlots = match && match.slots.length && match.slots.every((slot) => slot.matched && slot.tray) ? Object.fromEntries(match.slots.map((slot) => [slot.filament - 1, Number(slot.tray!.key)])) : {};
@@ -219,7 +219,7 @@ function SendView({ close, printer, head, edit, match, matchError, pick }: { clo
   const shownTransfer = useStore((s) => (mine && s.printerConnections.transfers.find((t) => t.id === mine.id)) || mine);
   const outcome = shownTransfer ? sendOutcome(shownTransfer) : busy ? { tone: 'progress' as const, title: `Sending to ${connection.name}`, detail: 'Connecting to the printer…' } : null;
   const running = status?.online && (status.state === 'printing' || status.state === 'paused' || status.state === 'busy');
-  const blocked = !jobId || !jobReady ? 'Slice your plate first before sending it to the printer.' : !fits ? `${KIND_LABEL[kind]} takes .${connectionOutput(kind)} files; this printer profile exports .${output}.` : '';
+  const blocked = !jobId || !jobReady ? 'Slice your plate first before sending it to the printer.' : !fits ? `${KIND_LABEL[kind]} takes .${connectionOutput(kind)} files; this printer profile exports .${output}.` : problems.find((p) => p.code === 'gcode' && p.block)?.text ?? '';
   const nozzleMap = sliced?.mapping?.filament_map;
   const unmappedNozzle = nozzleMap && [...usedSlots].filter((n) => !(nozzleMap[n - 1] > 0));
   const nozzleNote = !bambu || !multiNozzle || !jobReady ? null : !sliced ? { error: false, text: 'Checking nozzle settings from slice…' }

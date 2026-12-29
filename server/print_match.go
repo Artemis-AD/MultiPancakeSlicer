@@ -299,6 +299,9 @@ func (t printTarget) match(lib *resolve.Library, rec *printRecord, picks map[int
 		m.problem("file", true, "File mismatch: %s takes .%s files, this is .%s", t.name, caps.output, rec.Output)
 		return m
 	}
+	if rec.Fault != "" {
+		m.problem("gcode", rec.Broken, "%s", rec.Fault)
+	}
 	if rec.Model == "" {
 		m.problem("printer", false, "This file doesn't say which printer it was sliced for")
 	}

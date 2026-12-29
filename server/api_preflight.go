@@ -33,7 +33,7 @@ func (c *captured) failure() failure {
 }
 
 type preflightCheck struct {
-	ID      string `json:"id" doc:"slice, printer, idle, bed, model, nozzle, bed_size, filament, file, clearance, hotspots or warnings"`
+	ID      string `json:"id" doc:"slice, printer, idle, bed, model, nozzle, bed_size, filament, gcode, file, clearance, hotspots or warnings"`
 	Status  string `json:"status" doc:"pass, warn, fail or unknown"`
 	Message string `json:"message"`
 	Code    string `json:"code,omitempty"`
@@ -177,6 +177,9 @@ func (s *Server) preflightMatch(r *http.Request, out *preflightReport, j *Job, p
 	for _, problem := range match.Problems {
 		id := map[string]string{"printer": "model", "bed": "bed_size", "material": "filament", "topology": "filament"}[problem.Code]
 		found[cmpOr(id, problem.Code)] = problem
+	}
+	if problem, bad := found["gcode"]; bad {
+		out.add("gcode", map[bool]string{true: "fail", false: "warn"}[problem.Block], problem.Text)
 	}
 	blocked := found["model"].Block || found["file"].Block
 	passed := []struct{ id, message string }{{"model", "Sliced for " + cmpOr(rec.Model, "an unnamed printer") + "."}, {"nozzle", "The nozzle size matches."}, {"bed_size", "The bed is big enough."}}

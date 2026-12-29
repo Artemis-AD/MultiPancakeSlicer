@@ -353,6 +353,10 @@ func (s *Server) getQueuedPrint(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) queueTarget(w http.ResponseWriter, r *http.Request, rec *printRecord, printer string) bool {
+	if rec.Broken {
+		fail(w, 409, "print_incompatible", rec.Fault)
+		return false
+	}
 	if printer == "" {
 		return true
 	}

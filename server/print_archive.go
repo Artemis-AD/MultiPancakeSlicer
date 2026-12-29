@@ -54,6 +54,8 @@ type printRecord struct {
 	Mapping     *BambuJobMapping `json:"mapping,omitempty"`
 	Project     string           `json:"project,omitempty"`
 	Version     uint64           `json:"version,omitempty"`
+	Fault       string           `json:"fault,omitempty"`
+	Broken      bool             `json:"broken,omitempty"`
 }
 
 type printSummary struct {
@@ -308,6 +310,7 @@ func (s *Server) printRecord(j *Job) (*printRecord, error) {
 			}
 		}
 	}
+	rec.Fault, rec.Broken = record.Preflight.fault()
 	if rec.Output == "gcode.3mf" {
 		if rec.Mapping, err = readBambuJobMapping(j.OutputPath("gcode.3mf")); err != nil {
 			return nil, err
