@@ -136,6 +136,7 @@ export class PreviewScene {
 
   resize() {
     if (this.disposed) return;
+    const wasHidden = !this.hostW || !this.hostH;
     const w = (this.hostW = this.host.clientWidth), h = (this.hostH = this.host.clientHeight);
     if (!w || !h) return;
     const size = this.renderer.getSize(new THREE.Vector2());
@@ -146,7 +147,11 @@ export class PreviewScene {
       this.renderer.setSize(w, h);
     }
     this.views.resize(w, h);
-    this.request();
+    if (wasHidden && getState().tab === 'preview') {
+      if (this.frame) cancelAnimationFrame(this.frame);
+      this.frame = 0;
+      this.renderNow();
+    } else this.request();
   }
 
   setBed(machine: PrinterPreset | undefined) {

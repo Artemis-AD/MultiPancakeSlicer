@@ -19,6 +19,7 @@ import { setThemePref } from '../theme';
 import { canEditLayers } from '../components/LayerHeight';
 import { exportKind } from '../export-format';
 import { openSettings } from '../app-settings/open';
+import { ownWindow } from '../keys';
 import { registerCommand, registerProvider, type Command } from './registry';
 import { reportProblem } from '../build-info';
 
@@ -155,6 +156,7 @@ export const CORE: Command[] = [
   { id: 'calib.save', title: 'Calibrate: Save result', group: 'Calibration', keywords: 'pressure advance temperature flow retraction', enabled: () => !!latestCalibration(s()) || 'Slice a calibration test first', run: () => { const run = latestCalibration(s()); if (run) setState({ calibDialog: `save:${run.test}` }); } },
 
   { id: 'key.tab', title: 'Prepare / Preview (in a 3D view)', group: 'View', keys: 'Tab' },
+  ...(ownWindow ? [{ id: 'key.switch', title: 'Prepare / Preview', group: 'View', keys: 'Ctrl+Tab' }] : []),
   { id: 'key.views', title: 'Views', group: 'View', keys: '0 … 6' },
   { id: 'key.leave', title: 'Leave the 3D view', group: 'View', keys: 'Shift+Tab / Esc' },
   { id: 'key.zoom', title: 'Zoom in / out', group: 'View', keys: 'I / O' },

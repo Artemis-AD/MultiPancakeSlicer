@@ -1,6 +1,6 @@
 import { openUrlImport } from './url-import';
 import { UrlImportHost } from './components/UrlImport';
-import { Modal, ModalTitle } from './components/Modal';
+import { Modal, ModalTitle, modalOpen } from './components/Modal';
 import { openPalette } from './commands/registry';
 import { openSettings } from './app-settings/open';
 import { Suspense, useEffect, useRef, useState, type ComponentType } from 'react';
@@ -52,7 +52,7 @@ const ProjectBanner = preloadable(() => import('./projects/ProjectBanner').then(
 const Plater3D = preloadable(() => Promise.all([import('./plater/Plater3D'), threeReady, graphicsWarm])
   .then(([m]) => graphicsCapability().webgl2 ? m : { default: NoGraphics }));
 import { deleteAll, getState, isSelected, removeSelected, setState, subscribeStore, togglePrintable, updateInstances, useStore, type Instance, type PlateObject } from './state/store';
-import { inText, ownsKeys } from './keys';
+import { inLayer, inText, ownsKeys } from './keys';
 import { copySelection, cutSelection, pasteClipboard, selectAll, startRename } from './edit';
 const ContextMenu = preloadable(() => import('./components/ContextMenu'));
 const MeasurePanel = preloadable(() => import('./components/MeasurePanel'));
@@ -126,6 +126,11 @@ function focusSoon(find: () => HTMLElement | null | undefined, frames = 60) {
   requestAnimationFrame(() => step(frames));
 }
 
+const switchView = () => {
+  if (getState().tab === 'prepare') openPreview(); else setState({ tab: 'prepare' });
+  focusSoon(visibleCanvas);
+};
+
 export default function App() {
   const setupOpen = useSetup((s) => s.value !== 'closed');
   const projects = useStore((s) => s.tab === 'projects');
@@ -177,10 +182,18 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const tab = getState().tab;
+      if (e.key === 'Tab') {
+        if (e.metaKey || !['prepare', 'preview'].includes(tab) || modalOpen() || document.querySelector('[aria-modal="true"]') || inLayer(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) switchView();
+        return;
+      }
+      if (e.shiftKey) return;
       const find = e.key.toLowerCase() === 'f' && tab !== 'settings';
-      const slicing = e.key === 'Enter' && ['prepare', 'preview'].includes(tab) && !(e.target instanceof Element && e.target.closest('[role="dialog"],dialog,[role="menu"],[role="listbox"]'));
+      const slicing = e.key === 'Enter' && ['prepare', 'preview'].includes(tab) && !inLayer(e);
       if (!find && !slicing) return;
       e.preventDefault();
       e.stopPropagation();
@@ -221,8 +234,7 @@ export default function App() {
       else if (ctrl) return;
       else if (e.key === 'Tab' && !e.shiftKey && !e.altKey && document.activeElement instanceof HTMLCanvasElement) {
         e.preventDefault();
-        if (getState().tab === 'prepare') openPreview(); else setState({ tab: 'prepare' });
-        focusSoon(visibleCanvas);
+        switchView();
       }
       else if (!prepare) return;
       else if (getState().gizmo === 'measure' && (e.key === 'Delete' || e.key === 'Backspace')) setMeasure({});
