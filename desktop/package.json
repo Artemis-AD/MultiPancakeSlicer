@@ -112,6 +112,7 @@
       "target": [
         "AppImage",
         "deb",
+        "pacman",
         "tar.gz"
       ],
       "category": "Graphics",
@@ -128,6 +129,16 @@
         "libxss1",
         "libasound2 | libasound2t64",
         "libgbm1"
+      ]
+    },
+    "pacman": {
+      "packageName": "pancake-slicer",
+      "artifactName": "PancakeSlicer-${version}-${os}-${arch}.pkg.tar.xz",
+      "depends": [
+        "gtk3",
+        "nss",
+        "alsa-lib",
+        "mesa"
       ]
     }
   },
