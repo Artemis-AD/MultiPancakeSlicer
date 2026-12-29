@@ -580,7 +580,7 @@ type sendBody struct {
 	VibrationCali  *bool          `json:"vibration_cali,omitempty"`
 	Override       []string       `json:"override,omitempty"`
 	Accept         []string       `json:"accept,omitempty" doc:"Pre-flight errors to send anyway, worded as in the refusal"`
-	ExternalChange bool           `json:"external_change,omitempty" doc:"Pause at each color change to swap the external spool"`
+	ExternalChange *bool          `json:"external_change,omitempty" doc:"Pause at each color change to swap the external spool. On by default when filaments share it and the printer can"`
 	FlashforgeIFS  *bool          `json:"flashforge_ifs,omitempty"`
 	IFSSlots       map[int]int    `json:"ifs_slots,omitempty"`
 	Trays          map[int]string `json:"trays,omitempty" doc:"Filament number to tray, such as {\"1\": \"ams0.2\"}"`
@@ -614,12 +614,13 @@ func (s *Server) sendJob(w http.ResponseWriter, r *http.Request) {
 }
 
 type readySend struct {
-	printer     *PrinterConfig
-	filename    string
-	start       bool
-	amsMapping  []int
-	amsMapping2 []bambuTrayAddress
-	plan        *sendPlan
+	printer        *PrinterConfig
+	filename       string
+	start          bool
+	externalChange bool
+	amsMapping     []int
+	amsMapping2    []bambuTrayAddress
+	plan           *sendPlan
 }
 
 func (s *Server) prepareSend(w http.ResponseWriter, r *http.Request, j *Job, body sendBody) *readySend {
@@ -711,12 +712,12 @@ func (s *Server) prepareSend(w http.ResponseWriter, r *http.Request, j *Job, bod
 			fail(w, 409, "topology_mismatch", err.Error())
 			return nil
 		}
-		if body.ExternalChange {
-			if !status.ExternalChange || !plan.sharesExternal() {
-				fail(w, 409, "external_change_unavailable", p.Name)
-				return nil
-			}
+		pauses := status.ExternalChange && plan.sharesExternal()
+		if body.ExternalChange != nil && *body.ExternalChange && !pauses {
+			fail(w, 409, "external_change_unavailable", p.Name)
+			return nil
 		}
+		ready.externalChange = pauses && (body.ExternalChange == nil || *body.ExternalChange)
 		plan.addressExternal(v1, status.Trays)
 		ready.amsMapping, ready.amsMapping2, ready.plan = v0, v1, &plan
 	}
@@ -800,7 +801,7 @@ func (s *Server) startSend(w http.ResponseWriter, r *http.Request, j *Job, body 
 	m.queue.sending(queued, view.ID)
 	m.hub.changed()
 	audit(map[string]any{"event": "send_accepted", "job_id": j.ID, "printer": p.Printer, "kind": p.Kind, "client": client, "start_print": start, "bytes": f.Size()})
-	options := bambuOptions{bedLeveling: body.BedLeveling == nil && caps.bedLeveling || body.BedLeveling != nil && *body.BedLeveling, flowCali: body.FlowCali, timelapse: body.Timelapse, vibrationCali: body.VibrationCali == nil || *body.VibrationCali, externalChange: body.ExternalChange && start, amsMapping: amsMapping, amsMapping2: amsMapping2}
+	options := bambuOptions{bedLeveling: body.BedLeveling == nil && caps.bedLeveling || body.BedLeveling != nil && *body.BedLeveling, flowCali: body.FlowCali, timelapse: body.Timelapse, vibrationCali: body.VibrationCali == nil || *body.VibrationCali, externalChange: ready.externalChange, amsMapping: amsMapping, amsMapping2: amsMapping2}
 	options.flashforgeIFS = body.FlashforgeIFS
 	options.ifsSlots, options.ifsOverride = body.IFSSlots, body.Override
 	for _, t := range amsMapping {

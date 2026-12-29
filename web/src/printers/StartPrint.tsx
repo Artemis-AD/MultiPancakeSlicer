@@ -15,7 +15,7 @@ export function StartPrint({ summary, item, printer, close }: PrintToStart & { c
   const { matches: all, error } = useMatches({ print: summary.id }, chosen, picks);
   const matches = all?.filter((m) => !item?.printer || m.printer === item.printer);
   const match = matches?.find((m) => m.printer === chosen) ?? (chosen === undefined ? matches?.find(ready) ?? matches?.[0] : undefined);
-  const fault = match?.problems.find((p) => p.code === 'gcode'), [accepted, accept] = useState(false);
+  const fault = match?.problems.find((p) => p.code === 'gcode'), [accepted, accept] = useState('');
   const select = (next: string) => { choose(next); setPicks({}); setFailure(''); };
   const act = async (work: () => Promise<void>) => {
     setBusy(true); setFailure('');
@@ -44,7 +44,7 @@ export function StartPrint({ summary, item, printer, close }: PrintToStart & { c
     </ModalBody>
     <ModalFooter>
       {!item && <button type="button" className="btn" disabled={busy || !match || !canQueue(match)} onClick={queue}>Add to queue</button>}
-      <button type="button" className="btn-primary" disabled={busy || !match?.idle || blocked(match) || !!fault && !accepted} onClick={start}>Bed cleared, start</button>
+      <button type="button" className="btn-primary" disabled={busy || !match?.idle || blocked(match) || !!fault && accepted !== fault.text} onClick={start}>Bed cleared, start</button>
     </ModalFooter>
   </Modal>;
 }

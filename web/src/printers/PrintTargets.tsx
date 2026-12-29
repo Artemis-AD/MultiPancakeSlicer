@@ -33,9 +33,9 @@ export function PrinterTargets({ matches, value, onChange, any = false, apart, d
 export const TargetSkeleton = ({ rows }: { rows: number }) => <div className="print-targets" role="status" aria-busy="true" aria-label="Checking your printers…">{Array.from({ length: rows }, (_, i) => <span key={i} className="print-target"><Skeleton width={140} height={12}/><Skeleton width={56} height={12}/></span>)}</div>;
 
 export interface Fault { text: string; block?: boolean }
-export function FaultNote({ fault, accepted, disabled = false, onAccept }: { fault: Fault; accepted: boolean; disabled?: boolean; onAccept(on: boolean): void }) {
+export function FaultNote({ fault, accepted, disabled = false, onAccept }: { fault: Fault; accepted: string; disabled?: boolean; onAccept(text: string): void }) {
   return <><div className="warning-text" role="alert">{fault.text}</div>
-    {!fault.block && <label className="modal-check"><Check checked={accepted} disabled={disabled} onCheckedChange={onAccept} />Send anyway</label>}</>;
+    {!fault.block && <label className="modal-check"><Check checked={accepted === fault.text} disabled={disabled} onCheckedChange={(on) => onAccept(on ? fault.text : '')} />Send anyway</label>}</>;
 }
 
 export function FilamentMap({ match, names = [], disabled = false, onPick }: { match: PrintMatch; names?: readonly (string | undefined)[]; disabled?: boolean; onPick(filament: number, tray: string): void }) {

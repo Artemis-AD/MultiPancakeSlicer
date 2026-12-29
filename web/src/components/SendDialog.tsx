@@ -78,9 +78,9 @@ export default function SendDialog({ close: dismiss }: { close: () => void }) {
     : { printer: plate, name: plateName, state: connections.some((c) => c.printer === plate) ? 'Bambu Connect' : 'Not connected' };
   const count = connections.filter((c) => c.kind !== 'bambu-connect').length + (apart ? 1 : 0);
   const listed = count > 1 && jobReady && !editing && !error;
-  const record = useStore((s) => s.job.status?.record), [accepted, setAccepted] = useState(false);
+  const record = useStore((s) => s.job.status?.record), [accepted, setAccepted] = useState('');
   const fault = jobReady ? matches?.flatMap((m) => m.problems).find((p) => p.code === 'gcode') ?? preflightFault(record) : undefined;
-  const note = fault && <FaultNote fault={fault} accepted={accepted} onAccept={setAccepted} />, held = !!fault && (!!fault.block || !accepted);
+  const note = fault && <FaultNote fault={fault} accepted={accepted} onAccept={setAccepted} />, held = !!fault && (!!fault.block || accepted !== fault.text);
   const title = setup && !listed ? 'Printer connection' : 'Send to printer';
   const head = <>
     {listed ? <section className="send-section" aria-label="Printer"><div className="send-section-head"><h3>Printer</h3><button type="button" className="btn send-action" disabled={any || !connection} onClick={() => setEditing(true)}>Connection</button></div>
@@ -209,7 +209,7 @@ function SendView({ close, printer, head, edit, match, matchError, fault, note, 
   const risks = useStore((s) => s.job.state === 'done' && !s.job.stale ? riskTexts(s.job.warnings?.filter((w) => !stockSetting(s, w)), s.objects.map((o) => o.name)).join('\n') : '').split('\n').filter(Boolean);
   const ifsSlots = match && match.slots.length && match.slots.every((slot) => slot.tray) ? Object.fromEntries(match.slots.map((slot) => [slot.filament - 1, Number(slot.tray!.key)])) : {};
   const printOptions = flashforge ? { bed_leveling: leveling, ...(ad5x ? { flashforge_ifs: useIFS } : {}) } : elegoo ? { bed_leveling: leveling, timelapse }
-    : bambu ? { bed_leveling: leveling, flow_cali: flowCali, vibration_cali: vibration, timelapse: capabilities.timelapse && timelapse, ...(swapping ? { external_change: true } : {}) } : {};
+    : bambu ? { bed_leveling: leveling, flow_cali: flowCali, vibration_cali: vibration, timelapse: capabilities.timelapse && timelapse, ...(swaps && !offline ? { external_change: externalChange } : {}) } : {};
   const queue = useQueue(jobId ?? null, close);
   const send = async (start: boolean) => {
     if (!jobId) return;
