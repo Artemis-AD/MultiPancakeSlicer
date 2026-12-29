@@ -54,6 +54,7 @@ type PrinterStatus struct {
 	AMSSettings    *AMSSettings       `json:"ams_settings,omitempty"`
 	CFSSlots       int                `json:"cfs_slots,omitempty"`
 	ExternalChange bool               `json:"external_change,omitempty"`
+	QidiBox        bool               `json:"qidi_box_connected,omitempty"`
 	Objects        []PrintObject      `json:"objects,omitempty"`
 	SkippedObjects []string           `json:"skipped_objects,omitempty"`
 	CurrentObject  string             `json:"current_object,omitempty"`

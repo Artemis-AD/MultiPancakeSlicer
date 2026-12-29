@@ -14,7 +14,7 @@ export interface PrinterConnection {
   host?: string; serial?: string; model?: string; url?: string; auth?: string; username?: string; slug?: string; limited_controls?: boolean; no_telemetry?: boolean;
   has_secret: boolean; trust?: string; web_ui?: string; cameras?: Camera[];
 }
-export interface Camera { id: string; name: string; format: 'mjpeg' | 'mp4'; url: string }
+export interface Camera { id: string; name: string; format: 'mjpeg' | 'mp4' | 'webrtc'; url: string }
 export interface Temp { actual: number; target: number }
 export interface NozzleStatus { id: number; extruder: number; diameter: number; type?: string; flow?: string; rack?: boolean; abnormal?: boolean; legacy?: boolean }
 export interface Tray { kind?: string; extruder?: number; id: number; ams: number; slot: number; type: string; color: string; name?: string; filament_id?: string; remaining?: number; grams_left?: number; active?: boolean }
@@ -31,6 +31,7 @@ export interface PrinterStatus {
   nozzle_temps?: (Temp & { id: number })[]; nozzle?: Temp; bed?: Temp; chamber?: Temp; nozzles?: NozzleStatus[]; fans?: Record<string, number>; trays?: Tray[]; ams_units?: AmsUnit[]; ams_settings?: AmsSettings; external_change?: boolean; at: string;
   controls?: { fans?: Record<string, { index: number; min: number; max: number; modern?: boolean }>; chamber?: { min: number; max: number }; speed_percent?: TuningRange; flow_percent?: TuningRange; z_offset?: TuningRange };
   cfs_slots?: number;
+  qidi_box_connected?: boolean;
   objects?: PrintObject[]; skipped_objects?: string[]; current_object?: string;
 }
 export interface PrinterConnections {
