@@ -279,7 +279,7 @@ function editedByAgent({ project: id, revision, meta }: AgentEdit) {
     const [{ showAgentEdit }, { refreshLibrary }] = await Promise.all([import('./agent-edits'), import('../profiles/transactions')]);
     await refreshLibrary();
     if (await showAgentEdit(agentRuntime, id) || id !== project.get().context.id || versionShown() || hasUnsavedProject()) return;
-    await openProject(id, { reload: true });
+    if (urlProject() === id && getState().tab === 'prepare') await openProject(id, { reload: true });
   }).catch((error: unknown) => console.warn('Agent edit not shown', error));
 }
 const agentRuntime: AgentEditRuntime = {
@@ -346,6 +346,7 @@ function followTabs() {
     } else if (pageTab(from) && project.get().value !== 'opening') {
       routeVersion++; routing = false;
       writeProjectRoute();
+      if (journal && tab === 'prepare' && project.get().value === 'blank') void route();
     }
   });
 }
