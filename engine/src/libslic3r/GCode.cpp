@@ -926,6 +926,8 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
         return Point(scale_(wipe_tower_pt.x() - gcodegen.origin()(0)), scale_(wipe_tower_pt.y() - gcodegen.origin()(1)));
     }
 
+    static double purge_flow(double max_volumetric_speed) { return max_volumetric_speed > 0. ? max_volumetric_speed : 4.; }
+
     static float get_outer_wall_volumetric_speed(const FullPrintConfig& config, const Print& print, int filament_id, int filament_variant_idx, int extruder_id) {
         float outer_wall_volumetric_speed = 0;
         float filament_max_volumetric_speed = config.filament_max_volumetric_speed.get_at(filament_variant_idx);
@@ -1530,7 +1532,7 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
                         size_t fi = gcodegen.get_filament_config_index(idx);
                         flush_v_speed[idx] = m_print_config->filament_flush_volumetric_speed.get_at(fi);
                         if (flush_v_speed[idx] == 0)
-                            flush_v_speed[idx] = m_print_config->filament_max_volumetric_speed.get_at(fi);
+                            flush_v_speed[idx] = purge_flow(m_print_config->filament_max_volumetric_speed.get_at(fi));
                         flush_temps[idx] = use_fast_flush ? m_print_config->filament_flush_temp_fast.get_at(fi)
                                                           : m_print_config->filament_flush_temp.get_at(fi);
                         if (flush_temps[idx] == 0)
@@ -14577,7 +14579,9 @@ void GCode::update_placeholder_parser_with_variant_params()
         return dst;
     };
 
-    this->placeholder_parser().set("filament_max_volumetric_speed",       new ConfigOptionFloats(remap_by_filament(m_config.filament_max_volumetric_speed)));
+    auto filament_max_v = remap_by_filament(m_config.filament_max_volumetric_speed);
+    std::transform(filament_max_v.begin(), filament_max_v.end(), filament_max_v.begin(), purge_flow);
+    this->placeholder_parser().set("filament_max_volumetric_speed",       new ConfigOptionFloats(filament_max_v));
     this->placeholder_parser().set("filament_pre_cooling_temperature",    new ConfigOptionInts(remap_by_filament(m_config.filament_pre_cooling_temperature)));
     this->placeholder_parser().set("filament_pre_cooling_temperature_nc", new ConfigOptionInts(remap_by_filament(m_config.filament_pre_cooling_temperature_nc)));
     this->placeholder_parser().set("filament_cooling_before_tower",       new ConfigOptionFloats(remap_by_filament(m_config.filament_cooling_before_tower)));
@@ -14603,7 +14607,6 @@ void GCode::update_placeholder_parser_with_variant_params()
     {
         bool use_fast_flush = m_config.prime_volume_mode == PrimeVolumeMode::pvmFast;
         auto flush_v_speed  = remap_by_filament(m_config.filament_flush_volumetric_speed);
-        auto filament_max_v = remap_by_filament(m_config.filament_max_volumetric_speed);
         auto flush_temps    = remap_by_filament(use_fast_flush ? m_config.filament_flush_temp_fast
                                                                : m_config.filament_flush_temp);
         for (size_t i = 0; i < num_filaments; ++i) {
@@ -14884,7 +14887,7 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
             size_t fi = get_filament_config_index(idx);
             flush_v_speed[idx] = m_print->config().filament_flush_volumetric_speed.get_at(fi);
             if (flush_v_speed[idx] == 0)
-                flush_v_speed[idx] = m_print->config().filament_max_volumetric_speed.get_at(fi);
+                flush_v_speed[idx] = purge_flow(m_print->config().filament_max_volumetric_speed.get_at(fi));
             flush_temps[idx] = use_fast_flush ? m_print->config().filament_flush_temp_fast.get_at(fi)
                                               : m_print->config().filament_flush_temp.get_at(fi);
             if (flush_temps[idx] == 0)
