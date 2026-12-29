@@ -454,7 +454,7 @@ func (c *Catalog) Job(lib *Library, in Request) (*SliceConfig, error) {
 		}
 	} else if len(filamentConfigs) == 1 {
 		out.target = nil
-		out.put("flush_volumes_matrix", must(json.Marshal(strings.TrimSuffix(strings.Repeat("0,", len(printer.Nozzles)), ","))), "record")
+		out.put("flush_volumes_matrix", SingleFlush(len(printer.Nozzles)), "record")
 	}
 	out.target = out.printer
 	swapConfig(out, printer, machine, len(keptNozzle))

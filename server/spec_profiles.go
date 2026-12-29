@@ -372,6 +372,8 @@ func (s *Server) directProfiles(req *JobRequest, spec *SliceSpec, settings map[s
 	}
 	if spec.embeddedProfiles {
 		clear(values)
+	} else if len(req.Filaments) == 1 {
+		values["flush_volumes_matrix"] = resolve.SingleFlush(max(1, len(resolve.ConfigList(s.catalog.Machine(req.Printer).Config["nozzle_diameter"]))))
 	}
 	maps.Copy(values, settings)
 	raw, err := json.Marshal(values)
