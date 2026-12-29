@@ -775,7 +775,7 @@ function restrictNetwork(target: Electron.Session, appContents?: Electron.WebCon
     if (fromPrinter) {
       const http = deviceHttpUrl(details.url);
       const allow = resourceType !== 'mainFrame' && (http?.origin === selected.origin
-        || (resourceType === 'xhr' && http?.origin === selected.apiOrigin)
+        || (['xhr', 'image'].includes(resourceType) && http?.origin === selected.apiOrigin)
         || (resourceType === 'webSocket' && selected.sockets.includes(url.origin))
         || url.protocol === 'data:' || (url.protocol === 'blob:' && url.origin === selected.origin));
       callback({ cancel: !allow });
@@ -801,7 +801,8 @@ function restrictNetwork(target: Electron.Session, appContents?: Electron.WebCon
     const headers = { ...details.responseHeaders };
     const key = Object.keys(headers).find((name) => name.toLowerCase() === 'content-security-policy') ?? 'Content-Security-Policy';
     const endpoints = [...new Set([selected.origin, selected.apiOrigin, ...selected.sockets])];
-    headers[key] = [...(headers[key] ?? []), `connect-src ${endpoints.join(' ')}; frame-src 'self'; form-action 'self'; object-src 'none'; frame-ancestors ${origin} 'self'`];
+    const own = (headers[key] ?? []).map((policy) => policy.replace(/frame-ancestors[^;,]*/gi, ''));
+    headers[key] = [...own, `connect-src ${endpoints.join(' ')}; frame-src 'self'; form-action 'self'; object-src 'none'; frame-ancestors ${origin} 'self'`];
     callback({ responseHeaders: headers });
   });
   target.setPermissionCheckHandler((_contents, _permission, requestingOrigin, details) =>
