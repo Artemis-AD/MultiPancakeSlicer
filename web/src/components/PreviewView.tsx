@@ -157,7 +157,7 @@ export function PreviewView() {
   const sceneRef = useRef<PreviewScene | null>(null);
   const [, bump] = useReducer((x: number) => x + 1, 0);
   const { gcodeWindow } = useViewOptions();
-  const dropped = useStore((s) => s.previewFile?.file);
+  const openedFile = useStore((s) => s.previewFile), dropped = openedFile?.file;
   const [extendTick, setExtendTick] = useState(0);
   const [data, setData] = useState<PreviewData | null>(current?.data ?? null);
   const [ui, setUi] = useState<PreviewUi>({
@@ -438,11 +438,11 @@ export function PreviewView() {
     setMovePos(move - data.layers[layer].first + 1);
   };
   useEffect(() => {
-    const preview = getState().previewFile;
-    if (!preview || current?.file !== preview.file || current.data !== data) return;
-    const ready = data.done && !data.error && data.loaded > 0 && /\.(gcode|gco|g|3mf)$/i.test(preview.file.name);
-    if (preview.ready !== ready) setState({ previewFile: { ...preview, ready } });
-  }, [dropped, data, data?.done, data?.error]);
+    const opened = getState().previewFile;
+    if (!opened || current?.file !== opened.file || current.data !== data) return;
+    const ready = data.done && !data.error && data.loaded > 0 && /\.(gcode|gco|g|3mf)$/i.test(opened.file.name);
+    if (opened.ready !== ready) setState({ previewFile: { ...opened, ready } });
+  }, [openedFile, data, data?.done, data?.error]);
   const jumpToStop = (kind: StopKind, forward: boolean) => {
     if (!data?.done) return;
     const move = nextStop(previewStops(data)[kind], topFirst + pos - 1, forward);

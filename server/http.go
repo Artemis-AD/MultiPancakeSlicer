@@ -93,7 +93,7 @@ func newServer(c Config, jobs *JobManager, catalog *resolve.Catalog) (*Server, h
 	s.reconcileStoredConnections("startup")
 	c.Live.onChange(func(before, after *Config) {
 		s.sends.retune(before, after)
-		if before.PrinterNetwork != after.PrinterNetwork {
+		if before.printerNetwork() != after.printerNetwork() {
 			go s.reconcileStoredConnections("printer network change")
 		}
 		if before.UploadCacheMB != after.UploadCacheMB {
@@ -186,8 +186,10 @@ func newServer(c Config, jobs *JobManager, catalog *resolve.Catalog) (*Server, h
 	mux.HandleFunc("GET /api/events", s.liveEvents)
 	mux.HandleFunc("GET /api/printer-connections/{printer}/camera", s.printerCameras)
 	mux.HandleFunc("GET /api/printer-connections/{printer}/cfs", s.crealityFilaments)
+	mux.HandleFunc("GET /api/printer-connections/{printer}/qidi-box", s.qidiFilaments)
 	mux.HandleFunc("GET /api/printer-connections/{printer}/job-thumbnail", s.printerJobThumbnail)
 	mux.HandleFunc("GET /api/printer-connections/{printer}/camera/{camera}", s.printerCamera)
+	mux.HandleFunc("POST /api/printer-connections/{printer}/camera/{camera}", s.printerCameraOffer)
 	mux.HandleFunc("POST /api/printer-connections/test", s.testConnection)
 	mux.HandleFunc("POST /api/printer-connections/discover", s.discoverPrinters)
 	mux.HandleFunc("PUT /api/printer-connections/{printer}", s.putConnection)
@@ -213,6 +215,7 @@ func newServer(c Config, jobs *JobManager, catalog *resolve.Catalog) (*Server, h
 	s.mcpRoutes(mux)
 	s.libraryRoutes(mux)
 	s.libraryIORoutes(mux)
+	s.shareRoutes(mux)
 	mux.HandleFunc("POST /api/resolve", s.postResolve)
 	registerOptions(mux, c.Options, s.catalog, devResetEnabled())
 	if devResetEnabled() {
@@ -277,11 +280,12 @@ func pageBase(p string) string {
 }
 
 func (s *Server) indexPage(r *http.Request, page []byte) []byte {
-	if shape, workspace := s.pageShape(r); shape != nil {
-		page = withBoot(page, shape, s.workspacePage(workspace))
+	if shape := s.pageShape(r); shape != nil {
+		page = withBoot(page, shape)
 	}
-	if clean := path.Clean("/" + r.URL.Path); clean == "/projects" {
-		page = bytes.Replace(page, []byte("<html "), []byte(`<html data-page="projects" `), 1)
+	switch clean := path.Clean("/" + r.URL.Path); clean {
+	case "/projects", "/device", "/library", "/settings":
+		page = bytes.Replace(page, []byte("<html "), []byte(`<html data-page="`+clean[1:]+`" `), 1)
 	}
 	return bytes.Replace(page, []byte("<head>"), []byte(`<head><base href="`+pageBase(r.URL.EscapedPath())+`">`), 1)
 }
@@ -674,7 +678,7 @@ func spaFiles(dir, resources string, page func(*http.Request, []byte) []byte) ht
 			}
 		}
 		if err != nil {
-			if strings.HasPrefix(clean, "/images/") || strings.HasPrefix(clean, "/profiles/") || filepath.Ext(clean) != "" {
+			if strings.HasPrefix(clean, "/images/") || strings.HasPrefix(clean, "/profiles/") || (filepath.Ext(clean) != "" && pageProject(r.URL.EscapedPath()) == "") {
 				http.NotFound(w, r)
 				return
 			}

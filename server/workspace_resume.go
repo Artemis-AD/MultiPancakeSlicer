@@ -1,13 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"html"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,12 +16,10 @@ import (
 )
 
 const (
-	resumeFile         = "resume.json"
+	resumeFile         = "views.json"
 	resumeProjectLimit = 200
 	resumePlateLimit   = 64
 	resumeCameraLimit  = 2 << 10
-	resumeInlineLimit  = 512 << 10
-	resumeAssetHints   = 12
 	draftLiveWindow    = 5 * time.Second
 )
 
@@ -32,7 +27,6 @@ var (
 	resumeTabs      = []string{"prepare", "preview", "device", "library"}
 	resumeJobID     = regexp.MustCompile(`^[A-Za-z0-9._-]{1,160}$`)
 	resumeSignature = regexp.MustCompile(`^[0-9a-f]{1,8}-[0-9a-f]{1,8}$`)
-	contentAsset    = regexp.MustCompile(`^sha256-[0-9a-f]{64}$`)
 )
 
 type resumePlate struct {
@@ -48,9 +42,7 @@ type resumeView struct {
 }
 
 type resumeTable struct {
-	Project string                 `json:"project"`
-	At      int64                  `json:"at"`
-	Views   map[string]*resumeView `json:"views"`
+	Views map[string]*resumeView `json:"views"`
 }
 
 type resumedSlice struct {
@@ -115,27 +107,6 @@ func (st *workspaceStore) saveResume(d *workspaceData) error {
 	return writeFileAtomic(filepath.Join(st.root, resumeFile), raw)
 }
 
-func (st *workspaceStore) currentProject(d *workspaceData) string {
-	t := st.resumeTable()
-	id, err := canonicalWorkspaceProject(d, t.Project)
-	if p, ok := d.Projects[id]; err != nil || !ok || p.Archived || p.Record == nil {
-		return ""
-	}
-	for _, draft := range d.Drafts {
-		var meta struct {
-			ProjectID string `json:"projectId"`
-			Base      uint64 `json:"baseRevision"`
-		}
-		if json.Unmarshal(draft.Metadata, &meta) != nil || meta.Base != 0 || draft.UpdatedAt <= t.At {
-			continue
-		}
-		if _, saved := d.Projects[meta.ProjectID]; !saved {
-			return ""
-		}
-	}
-	return id
-}
-
 func listedRecord(p workspaceProject) json.RawMessage {
 	var record map[string]json.RawMessage
 	if json.Unmarshal(p.Record, &record) != nil {
@@ -196,9 +167,6 @@ func (s *Server) workspaceBootstrap(r *http.Request, id string) *workspaceBootst
 		st.mu.Unlock()
 		return nil
 	}
-	if id == "" {
-		id = st.currentProject(d)
-	}
 	id, err = canonicalWorkspaceProject(d, id)
 	p, ok := d.Projects[id]
 	if err != nil || !ok || p.Archived || p.Record == nil {
@@ -218,37 +186,6 @@ func (s *Server) workspaceBootstrap(r *http.Request, id string) *workspaceBootst
 	return out
 }
 
-func (s *Server) workspacePage(boot *workspaceBootstrap) []byte {
-	if boot == nil {
-		return nil
-	}
-	var out bytes.Buffer
-	if raw, err := json.Marshal(boot); err == nil && len(raw) <= resumeInlineLimit {
-		out.WriteString(`<script id="pancake-workspace" type="application/json">`)
-		out.Write(raw)
-		out.WriteString("</script>")
-	} else {
-		out.WriteString(`<link rel="preload" as="fetch" crossorigin href="./api/workspace?project=` + html.EscapeString(url.QueryEscape(boot.Project)) + `">`)
-	}
-	var record struct {
-		Doc struct {
-			Files map[string]string `json:"files"`
-		} `json:"doc"`
-	}
-	json.Unmarshal(boot.Record, &record)
-	hints := 0
-	for _, key := range sortedKeys(record.Doc.Files) {
-		if hints == resumeAssetHints {
-			break
-		}
-		if contentAsset.MatchString(key) {
-			out.WriteString(`<link rel="preload" as="fetch" crossorigin href="./api/assets/` + key + `">`)
-			hints++
-		}
-	}
-	return out.Bytes()
-}
-
 func validResumeCamera(raw json.RawMessage) bool {
 	var camera struct {
 		Position []float64 `json:"position"`
@@ -259,12 +196,12 @@ func validResumeCamera(raw json.RawMessage) bool {
 
 func (s *Server) getWorkspace(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("project")
+	if id == "" {
+		writeJSON(w, 200, map[string]any{"project": ""})
+		return
+	}
 	boot := s.workspaceBootstrap(r, id)
 	if boot == nil {
-		if id == "" {
-			writeJSON(w, 200, map[string]any{"project": ""})
-			return
-		}
 		workspaceFailure(w, 404, "project_missing", "Project not found.", "open_projects", 0)
 		return
 	}
@@ -291,38 +228,42 @@ func (s *Server) patchWorkspace(w http.ResponseWriter, r *http.Request) {
 		workspaceFailure(w, 400, "workspace_invalid", "That workspace view can't be saved.", "reload", 0)
 		return
 	}
+	if in.Project == "" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	st := s.workspace
 	st.locked(w, func(d *workspaceData) {
-		t, now := st.resumeTable(), time.Now().UnixMilli()
-		if in.Project == "" {
-			t.Project, t.At = "", now
-		} else {
-			id, err := canonicalWorkspaceProject(d, in.Project)
-			if p, ok := d.Projects[id]; err != nil || !ok || p.Archived || p.Record == nil {
-				workspaceFailure(w, 404, "project_missing", "Project not found.", "open_projects", 0)
-				return
-			}
-			view := t.Views[id]
-			if view == nil {
-				view = &resumeView{}
-				t.Views[id] = view
-			}
-			if in.Tab != "" {
-				view.Tab = in.Tab
-			}
-			if len(in.Camera) > 0 {
-				view.Camera = in.Camera
-			}
-			for index, plate := range in.Plates {
-				if view.Plates == nil {
-					view.Plates = map[string]resumePlate{}
-				}
-				if view.Plates[index] != plate && (len(view.Plates) < resumePlateLimit || view.Plates[index].Job != "") {
-					view.Plates[index] = plate
-				}
-			}
-			t.Project, t.At, view.At = id, now, now
+		id, err := canonicalWorkspaceProject(d, in.Project)
+		if p, ok := d.Projects[id]; err != nil || !ok || p.Archived || p.Record == nil {
+			workspaceFailure(w, 404, "project_missing", "Project not found.", "open_projects", 0)
+			return
 		}
+		if in.Tab == "" && len(in.Camera) == 0 && len(in.Plates) == 0 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		t := st.resumeTable()
+		view := t.Views[id]
+		if view == nil {
+			view = &resumeView{}
+			t.Views[id] = view
+		}
+		if in.Tab != "" {
+			view.Tab = in.Tab
+		}
+		if len(in.Camera) > 0 {
+			view.Camera = in.Camera
+		}
+		for index, plate := range in.Plates {
+			if view.Plates == nil {
+				view.Plates = map[string]resumePlate{}
+			}
+			if view.Plates[index] != plate && (len(view.Plates) < resumePlateLimit || view.Plates[index].Job != "") {
+				view.Plates[index] = plate
+			}
+		}
+		view.At = time.Now().UnixMilli()
 		if err := st.saveResume(d); err != nil {
 			workspaceFailure(w, storageStatus(err), "workspace_write_failed", "Couldn't save the workspace view ("+storageCause(err)+").", storageStep(err), 0)
 			return
@@ -337,5 +278,3 @@ func (s *Server) projectChanged(id string, p workspaceProject, session string) {
 	}
 	s.live.announce("project", id, map[string]any{"project": id, "revision": p.Revision, "meta": projectMeta(p)})
 }
-
-func rootPage(path string) bool { return strings.Trim(path, "/") == "" }

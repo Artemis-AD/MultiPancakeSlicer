@@ -14,6 +14,7 @@ import { dropStandby, prepareMoves } from '../preview/standby';
 import { clearLiveFrame, liveFocus, showLiveFrame } from '../preview/live-frame';
 import { loadPreviewView } from '../components/preview-loader';
 import { createMachine, useMachine } from './fsm';
+import { untouchedProject } from './project';
 import { lease } from './project-lease';
 import { summarize, type SliceSummary } from './slice';
 import { versionView } from './version-view';
@@ -58,7 +59,7 @@ export const autoSlice = createMachine<AutoState, AutoEvent, AutoContext>({
 });
 
 export const autoSliceOn = () => preferenceText(AUTO_SLICE) !== '0';
-const following = (s = getState()) => s.tab === 'preview' && s.job.state === 'done' && !!s.job.id && !s.job.calib && !methodsOpen();
+const following = (s = getState()) => s.tab === 'preview' && !s.previewFile && s.job.state === 'done' && !!s.job.id && !s.job.calib && !methodsOpen();
 
 const heavy = new Map<string, number[]>();
 const plateKey = (s: State, generation = documentGeneration()) => `${generation}:${s.plateIndex}`;
@@ -72,7 +73,7 @@ export function sliceCost(s: State): NonNullable<JobSink['spent']> {
 const heavyPlate = (s: State) => heavy.get(plateKey(s))?.every((id) => s.objects.some((o) => o.id === id)) ?? false;
 
 const allowed = (s: State) => !DEMO && !!s.api && !s.api.mock && savedPreferencesSnapshot().hydrated && autoSliceOn()
-  && s.profileLibraryLoad.state === 'ready' && (s.tab === 'prepare' || s.tab === 'preview') && !document.hidden
+  && s.profileLibraryLoad.state === 'ready' && (s.tab === 'preview' ? !s.previewFile : s.tab === 'prepare' && !untouchedProject()) && !document.hidden
   && s.job.state !== 'running' && s.job.state !== 'submitting' && hasPrintableObjects(s) && printerReady(s) && !heavyPlate(s)
   && !methodsOpen() && !['viewing', 'lost'].includes(lease.get().value) && versionView.get().value === 'latest';
 

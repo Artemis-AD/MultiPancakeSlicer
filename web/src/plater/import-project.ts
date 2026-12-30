@@ -63,7 +63,7 @@ function objectsPatch(state: State, imported: ImportedPlate[], area: THREE.Vecto
 export async function importObjects(file: File, allowNew = false, sourceUrl?: string, canImport = () => true, direct = false): Promise<number> {
   if (!canImport()) return 0;
   const generation = documentGeneration();
-  const task = importing.begin('loading');
+  let task = importing.begin('loading');
   const busy = beginBusy(`Reading ${file.name}`, task.signal);
   const plates = new Map<number, ImportedPlate>();
   let items: ProjectItem[] = [], skipped: string[] = [];
@@ -122,8 +122,8 @@ export async function importObjects(file: File, allowNew = false, sourceUrl?: st
     if (choice === 'new') {
       task.done();
       if (!await newProject(true)) return 0;
+      task = importing.begin('loading');
     }
-    if (choice !== 'new' && !task.current()) return 0;
     const placing = documentGeneration();
     const report = project ? applyProjectProfiles(project, byItem, turned) : [];
     const area = await printerBed();

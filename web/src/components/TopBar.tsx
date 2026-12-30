@@ -44,6 +44,7 @@ import { compareStrength, sliceAllMethods, useMethods } from '../methods';
 import { settingsChangedSinceSlice } from '../compare-settings';
 import { useMachine } from '../flow/fsm';
 import { choicePending, OFFER_UNDECIDED, projectSlots } from '../flow/project-slots';
+import { bootShare } from '../boot-shape';
 
 const shownOutputKind = (s: State) => !s.printer && s.profileLibraryLoad.state === 'loading' && bootShape()?.picker?.vendor === 'BBL' ? 'gcode.3mf' : outputKind(s);
 function useShownExport() {
@@ -51,10 +52,17 @@ function useShownExport() {
   return { native, kind: format === 'gcode' ? format : native };
 }
 
+function useSendBlocked() {
+  const opened = useStore(activePreviewFile), exportable = useStore(canExport);
+  const undecided = useMachine(projectSlots, (m) => choicePending(m.value, m.context.offer));
+  return { blocked: opened ? !opened.ready : !exportable || undecided, tip: opened ? 'Send this file to a printer' : undecided ? OFFER_UNDECIDED : 'Upload the sliced file to a printer' };
+}
+
 type MenuItem = MenuEntry;
 function Menu({title, items}: {title: string; items: MenuItem[]}) { return <MenuButton label={title} items={items} className="menu-title" />; }
 
 const exportStl = (multi: boolean) => import('../exportStl').then((m) => m.exportStl(false, multi));
+const sharedFolder = () => import('../shared-folder');
 
 const ArchiveDialog = preloadable(() => import('./ArchiveDialog'));
 
@@ -68,9 +76,8 @@ export const TopBar = memo(function TopBar() {
   const [archive, setArchive] = useState<File[] | null>(null);
   useSyncExternalStore(subscribeHistory, historyVersion);
   const undoLabel = undoName(), redoLabel = redoName();
-  const undecided = useMachine(projectSlots, (m) => choicePending(m.value, m.context.offer));
+  const sending = useSendBlocked();
   const exportEnabled = useStore(canExport);
-  const sendEnabled = useStore(activePreviewFile)?.ready ?? exportEnabled;
   const plates = useStore((s) => s.projectPlates.length > 1);
   const plateTools = useStore(canAddPlate);
   const exportAllEnabled = useStore((s) => s.projectPlates.length > 1 && s.job.state !== 'running' && s.job.state !== 'submitting' && exportablePlates(s).length > 0);
@@ -106,6 +113,13 @@ export const TopBar = memo(function TopBar() {
           { label: 'Import ZIP archive…', action: () => void import('./ArchiveDialog').then((m) => m.importZipArchive(setArchive)), tip: 'Load models contained within a ZIP archive' },
           { label: 'Open G-code…', action: () => openGcode(), tip: 'Open a G-code file' },
           { label: 'Import profiles…', action: () => setState({ presetUx: { kind: 'import' } }), tip: 'Load printer, filament and process profiles' },
+          ...(bootShare() ? [{ label: 'Shared folder', sub: [
+            { label: 'Open project…', action: () => void sharedFolder().then((m) => m.openFromShare('project')), tip: 'Open a project file from the shared folder' },
+            { label: 'Import models…', action: () => void sharedFolder().then((m) => m.openFromShare('models')), tip: 'Load models from the shared folder' },
+            'sep' as const,
+            { label: 'Save project…', action: () => void sharedFolder().then((m) => m.saveProjectToShare()), disabled: !hasProjectObjects, tip: 'Save current project to the shared folder' },
+            { label: `${exportLabel}…`, output: true, action: () => void sharedFolder().then((m) => m.exportToShare()), disabled: !exportEnabled, tip: stale ? STALE_RESULT_TIP : 'Save the sliced file to the shared folder' },
+          ] } satisfies MenuItem] : []),
           'sep',
           { label: exportLabel, shortcut: `${MOD}+G`, action: () => void download(), disabled: !exportEnabled, tip: stale ? STALE_RESULT_TIP : exportTip },
           ...(native === 'gcode.3mf' ? [kind === 'gcode'
@@ -114,7 +128,7 @@ export const TopBar = memo(function TopBar() {
           { label: 'Export sequential copies…', output: true, action: () => void exportPrintChain(false), disabled: !exportEnabled || !!mock },
           ...(plates ? [{ label: 'Export sliced files for all plates', output: true, action: () => void exportAll(), disabled: !exportAllEnabled, tip: 'Export sliced files for all plates' }] : []),
           ...(plates && native === 'gcode.3mf' ? [{ label: 'Export all plates as PrintChain…', output: true, action: () => void exportPrintChain(true), disabled: !chainAllEnabled }] : []),
-          ...(hasPrinters ? [{ label: 'Send…', output: true, action: () => setState({ appDialog: 'send' }), disabled: !sendEnabled || undecided, tip: undecided ? OFFER_UNDECIDED : 'Upload the sliced file to a printer' }] : []),
+          ...(hasPrinters ? [{ label: 'Send…', output: true, action: () => setState({ appDialog: 'send' }), disabled: sending.blocked, tip: sending.tip }] : []),
           { label: 'Export all objects as one STL', output: true, action: () => void exportStl(false), disabled: !hasMeshes, tip: 'Export all objects as one STL' },
           { label: 'Export all objects as STLs', output: true, action: () => void exportStl(true), disabled: !hasMeshes, tip: 'Export all objects as STLs' },
           { label: 'Export all objects as one DRC', output: true, action: () => void import('../plater/exportModel').then((m) => m.exportModel('drc')), disabled: !hasMeshes, tip: 'Export all objects as one DRC' },
@@ -227,8 +241,7 @@ export function TabBar() {
   const hasObjects = useStore(hasPrintableObjects);
   const outside = useStore(outsideVolumeWarning);
   const busy = job.state === 'running' || job.state === 'submitting';
-  const exportEnabled = useStore(canExport);
-  const sendEnabled = useStore(activePreviewFile)?.ready ?? exportEnabled;
+  const exportEnabled = useStore(canExport), sending = useSendBlocked();
   const { native, kind } = useShownExport();
   const exportLabel = kind === 'gcode.3mf' ? 'Export sliced file' : 'Export G-code';
   const chainAllEnabled = useStore(canChainPlates);
@@ -261,7 +274,7 @@ export function TabBar() {
     ...(folded ? [{label: exportLabel, action: () => void download(), disabled: !exportEnabled, tip: job.stale ? STALE_RESULT_TIP : 'Slice the plate first'},
       {label: 'Export sequential copies…', action: () => void exportPrintChain(false), disabled: !exportEnabled || !!mock}] : []),
     ...(folded && native === 'gcode.3mf' ? [exportOther] : []),
-    ...(!wide && hasPrinters ? [{label: 'Send to printer', action: () => setState({appDialog: 'send'}), disabled: !sendEnabled || undecided}] : []),
+    ...(!wide && hasPrinters ? [{label: 'Send to printer', action: () => setState({appDialog: 'send'}), disabled: sending.blocked}] : []),
     ...(tier === 'phone' && saved ? [{label: 'Version history', action: toggleHistory} satisfies MenuEntry] : []),
     ...(!wide && plates ? [{label: 'Slice all plates', action: () => void sliceAll(), disabled: !printer || busy}, {label: 'Export all plates', output: true, action: () => void exportAll(), disabled: !exportAllEnabled}] : []),
     ...(!wide && plates && native === 'gcode.3mf' ? [{label: 'Export all plates as PrintChain…', action: () => void exportPrintChain(true), disabled: !chainAllEnabled}] : []),
@@ -313,7 +326,7 @@ export function TabBar() {
           actions={native === 'gcode.3mf' ? [exportOther] : []}
           disabled={!exportEnabled && !(wide && plates && exportAllEnabled)} />}
         {wide && hasPrinters && (
-          <button className="btn slant" disabled={!sendEnabled || undecided} onClick={() => setState({ appDialog: 'send' })}>
+          <button className="btn slant" disabled={sending.blocked} onClick={() => setState({ appDialog: 'send' })}>
             Send
           </button>
         )}

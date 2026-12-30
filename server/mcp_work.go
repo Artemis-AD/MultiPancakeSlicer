@@ -1272,8 +1272,8 @@ func mcpWorkTools() []mcpTool {
 		{"projects", "Saved projects: list, read, slice, rename, copy, trash, and their version history.", "danger", []mcpArg{
 			arg("action", "string", "Default list", "list", "get", "slice", "versions", "layers", "seal", "attach_slice", "open_slice", "rename", "duplicate", "move", "archive", "restore"), arg("project", "string", "Id or name"), arg("query", "string", "Name filter"), arg("name", "string", "New name"),
 			arg("version", "integer", "Number from versions"), arg("job_id", "string", "Slice to attach"), arg("folder", "string", "Folder id, empty for none"), arg("archived", "boolean", "List the trash"), arg("limit", "integer", "Default 20"), arg("wait_seconds", "integer", "0-55, default 25"), confirm, verbose}, mcpProjects},
-		{"workspace", "The plate open in the app right now. Read it, or edit it live: add, move, scale or remove objects, change settings or profiles, then slice it. Edits show up on the user's screen.", "danger", []mcpArg{
-			arg("action", "string", "Default get", "get", "edit", "open", "slice"), arg("project", "string", "Default: the open one"),
+		{"workspace", "Read, edit or slice a saved project by name or ID.", "danger", []mcpArg{
+			arg("action", "string", "Default get", "get", "edit", "open", "slice"), arg("project", "string", "Project name or ID"),
 			arg("edits", "objects", mcpEditText), arg("take_over", "boolean", "Edit although someone has it open; ask first"), arg("wait_seconds", "integer", "0-55, default 25"), verbose}, mcpWorkspace},
 		{"library", "Profiles and folders: add printers and filaments, change, import, export or remove profiles, fetch models from a link.", "danger", []mcpArg{
 			arg("action", "string", "Default get", "get", "add_printer", "add_filament", "record", "update", "archive", "restore", "import", "export", "import_url", "folders", "create_folder", "rename_folder", "delete_folder"),

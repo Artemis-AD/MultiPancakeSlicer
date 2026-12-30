@@ -503,13 +503,17 @@ func TestMCPWorkspace(t *testing.T) {
 	}
 	api("POST", "/api/project-leases/bracket", "browser-tab", map[string]any{"session": "browser-tab", "label": "Firefox", "take": true})
 	talk.works(t, "workspace", map[string]any{"action": "open", "project": "bracket"})
+	if status := api("PATCH", "/api/workspace", "browser-tab", map[string]any{"project": "bracket", "tab": "device"}); status != 204 {
+		t.Fatalf("workspace view = %d", status)
+	}
+	talk.fails(t, "workspace", nil, "workspace_empty", "projects")
 	model := base64.StdEncoding.EncodeToString([]byte("solid x\nendsolid x\n"))
 	add := []any{map[string]any{"op": "add", "content_base64": model, "filename": "part.stl", "x": 50, "y": 60}}
-	talk.fails(t, "workspace", map[string]any{"action": "edit", "edits": add}, "lease_held", "take_over=true")
-	talk.works(t, "workspace", map[string]any{"action": "edit", "edits": add, "take_over": true})
-	talk.works(t, "workspace", map[string]any{"action": "edit", "edits": []any{map[string]any{"op": "update", "object": "part", "x": 70, "rot_z": 90, "scale": 2, "copies": 2, "settings": map[string]any{"wall_loops": 4}},
+	talk.fails(t, "workspace", map[string]any{"project": "bracket", "action": "edit", "edits": add}, "lease_held", "take_over=true")
+	talk.works(t, "workspace", map[string]any{"project": "bracket", "action": "edit", "edits": add, "take_over": true})
+	talk.works(t, "workspace", map[string]any{"project": "bracket", "action": "edit", "edits": []any{map[string]any{"op": "update", "object": "part", "x": 70, "rot_z": 90, "scale": 2, "copies": 2, "settings": map[string]any{"wall_loops": 4}},
 		map[string]any{"op": "settings", "process": map[string]any{"brim_width": nil, "wall_loops": 3}}}})
-	bad := talk.fails(t, "workspace", map[string]any{"action": "edit", "edits": []any{map[string]any{"op": "remove", "object": 1}, map[string]any{"op": "remove", "object": 1}}}, "object_unknown", "object id")
+	bad := talk.fails(t, "workspace", map[string]any{"project": "bracket", "action": "edit", "edits": []any{map[string]any{"op": "remove", "object": 1}, map[string]any{"op": "remove", "object": 1}}}, "object_unknown", "object id")
 	if !strings.HasPrefix(bad.fields["error"].(string), "edit 2") {
 		t.Errorf("a bad edit = %v", bad.fields)
 	}
@@ -518,12 +522,12 @@ func TestMCPWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	fromDisk := []any{map[string]any{"op": "add", "file_path": local, "x": 10, "y": 10}}
-	talk.fails(t, "workspace", map[string]any{"action": "edit", "edits": fromDisk}, "no_shared_files", "/api/v1/files")
+	talk.fails(t, "workspace", map[string]any{"project": "bracket", "action": "edit", "edits": fromDisk}, "no_shared_files", "/api/v1/files")
 	near := mcpOverStdio(t, rig.server.URL, "")
-	near.works(t, "workspace", map[string]any{"action": "edit", "edits": fromDisk})
-	near.works(t, "workspace", map[string]any{"action": "edit", "edits": []any{map[string]any{"op": "remove", "object": "local.stl"}}})
+	near.works(t, "workspace", map[string]any{"project": "bracket", "action": "edit", "edits": fromDisk})
+	near.works(t, "workspace", map[string]any{"project": "bracket", "action": "edit", "edits": []any{map[string]any{"op": "remove", "object": "local.stl"}}})
 	near.fails(t, "slice_model", map[string]any{"printer": "x"}, "model_missing", "file_path")
-	view := talk.works(t, "workspace", nil)
+	view := talk.works(t, "workspace", map[string]any{"project": "bracket"})
 	if text := view.Content[0].Text; !strings.Contains(text, `{"x":70,"y":60,"rot_z":90}`) || !strings.Contains(text, `"scale":[2,2,2]`) || !strings.Contains(text, `"process":{"wall_loops":3}`) {
 		t.Errorf("workspace = %s", text)
 	}

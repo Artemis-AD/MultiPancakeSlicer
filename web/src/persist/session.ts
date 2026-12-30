@@ -139,8 +139,10 @@ export async function decode(doc: StoredDoc, get: (key: string) => Promise<Blob 
   const { files: _files, ...fields } = doc;
   const { filamentSlots: _f, slotColours: _c, mixes: _m, projectSlots: _p, ...state } = fields as typeof fields & { filamentSlots?: unknown; slotColours?: unknown; mixes?: unknown; projectSlots?: unknown };
   const own = documentStrip(doc as Parameters<typeof documentStrip>[0]);
-  const { plateSetup, ...moved } = movePlateSetup(state as typeof state & { bedType?: string; flush?: { matrix?: number[] | null } });
-  void import('../profiles/plate-setup-move').then((m) => m.adoptStoredPlateSetup(plateSetup, String(doc.printer ?? ''), doc.projectName ?? 'This project'));
-  return { ...moved, processVariant: doc.processVariant ?? null, projectProfileContexts: doc.projectProfileContexts ?? {}, objects, projectPlates, project: doc.project ? (blobs.get(doc.project) as File) : null,
+  const { plateSetup: _plateSetup, ...moved } = movePlateSetup(state as typeof state & { bedType?: string; flush?: { matrix?: number[] | null } });
+  return { ...moved, printer: doc.printer ?? '', process: doc.process ?? '', profileSnapshots: doc.profileSnapshots ?? null,
+    projectPresets: doc.projectPresets ?? null, filamentEdits: doc.filamentEdits ?? {}, projectSlotValues: doc.projectSlotValues ?? null,
+    projectMaterials: doc.projectMaterials ?? null, wipeTowerPos: doc.wipeTowerPos ?? {}, events: doc.events ?? [], selected: doc.selected ?? null,
+    processVariant: doc.processVariant ?? null, projectProfileContexts: doc.projectProfileContexts ?? {}, objects, projectPlates, project: doc.project ? (blobs.get(doc.project) as File) : null,
     projectSlots: own ? { filaments: own.filaments, colours: own.colours, mixes: own.mixes } : null };
 }

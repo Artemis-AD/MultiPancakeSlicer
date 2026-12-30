@@ -1,22 +1,8 @@
 import { useRef } from 'react';
-import { saveProject } from '../actions';
-import { useMachine } from '../flow/fsm';
-import { keepProjectVersion, project, reloadProject, restoreAndSave, retryProject, saveAsNewProject, showProjects, useProject } from '../flow/project';
+import { newProject, saveProject } from '../actions';
+import { keepProjectVersion, reloadProject, restoreAndSave, retryProject, saveAsNewProject, showProjects, useProject } from '../flow/project';
 import { useLeaseHeld } from '../flow/project-lease';
-import { bootConflict } from '../boot-shape';
-import { DRAFT_CONFLICT_MESSAGE } from '../flow/project-recovery';
 import { inNoticeLane, useNoticeLane, useTokenAsked } from '../components/Notices';
-
-export function HeldProjectBanner() {
-  const opening = useMachine(project, (p) => p.value === 'blank' || p.value === 'opening');
-  const conflict = opening && bootConflict();
-  const lane = useNoticeLane(conflict);
-  if (!conflict) return null;
-  return inNoticeLane(<div role="alert" className="toast toast-error" aria-busy="true">
-    <div className="toast-text"><div>{DRAFT_CONFLICT_MESSAGE}</div></div>
-    {['Reload latest', 'Keep mine'].map((label) => <button key={label} type="button" className="btn" disabled>{label}</button>)}
-  </div>, lane);
-}
 
 export function ProjectBanner() {
   const { value, context: now } = useProject();
@@ -26,7 +12,14 @@ export function ProjectBanner() {
   else if (value !== 'saving') stopped.current = null;
   const token = useTokenAsked();
   const shown = !held && !token && stopped.current?.context.failure?.name !== 'ProjectInterruptedError' ? stopped.current : null;
-  const lane = useNoticeLane(!!shown);
+  const missing = value === 'missing';
+  const lane = useNoticeLane(!!shown || missing);
+  if (missing) return inNoticeLane(
+    <div role="alert" className="toast toast-error">
+      <div className="toast-text">Project not found</div>
+      <button type="button" className="btn" onClick={showProjects}>Projects</button>
+      <button type="button" className="btn" onClick={() => void newProject()}>New project</button>
+    </div>, lane);
   if (!shown) return null;
   const { context } = shown, conflict = shown.conflict || /another tab/.test(context.error ?? '');
   return inNoticeLane(

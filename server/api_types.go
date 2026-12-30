@@ -75,7 +75,11 @@ type cameraView struct {
 }
 
 type cfsView struct {
-	Slots []crealityCFSSlot `json:"slots"`
+	Slots []spoolSlot `json:"slots"`
+}
+
+type qidiBoxView struct {
+	Slots []spoolSlot `json:"slots"`
 }
 
 type trayView struct {
@@ -165,7 +169,7 @@ type valueSave struct {
 }
 
 type workspaceViewSave struct {
-	Project string                 `json:"project" doc:"Project to resume, or empty for none"`
+	Project string                 `json:"project" doc:"Project whose view to update"`
 	Tab     string                 `json:"tab,omitempty" doc:"prepare, preview, device or library"`
 	Camera  json.RawMessage        `json:"camera,omitempty"`
 	Plates  map[string]resumePlate `json:"plates,omitempty"`

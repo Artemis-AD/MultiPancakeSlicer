@@ -9,7 +9,6 @@ import { DEMO } from '../demo/config';
 import { setExportFormat, useExportFormat } from '../export-format';
 import { pickFiles } from '../file-picker';
 import { AUTO_SLICE, autoSliceOn } from '../flow/auto-slice';
-import { setLanding, useLanding } from '../landing';
 import { toggleViewOption, useViewOptions, type ViewOptions } from '../plater/viewOptions';
 import { savePreferences, usePreference } from '../saved-preferences';
 import { setState, toast, useStore } from '../state/store';
@@ -31,10 +30,6 @@ export function Canvas() {
 export function UnitsChoice() {
   return <ChoiceRow id="units" label="Measurements" value={useUnits()} options={[['mm', 'Millimeters'], ['in', 'Inches']]} onChange={setUnits} />;
 }
-export function LandingChoice() {
-  return <ChoiceRow id="landing" label="Open on" value={useLanding()} options={[['prepare', 'Prepare'], ['projects', 'Projects'], ['device', 'Device'], ['library', 'Library']]} onChange={setLanding} />;
-}
-
 const viewToggle = (key: keyof ViewOptions, label: string) => function ViewToggle() {
   return <ToggleRow id={key} label={label} checked={useViewOptions()[key]} onChange={() => toggleViewOption(key)} />;
 };

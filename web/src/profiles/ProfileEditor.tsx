@@ -190,7 +190,7 @@ export function ProfileEditor({type, name, draft, initialAux, update: writeDraft
     return e.lifted ? [[`${side}_shell_layers`, `${e.effective} at ${height} mm to keep ≥ ${e.thickness} mm`]] : [];
   })), [type, shown, height]);
   const swap = type === 'machine' ? (source as PrinterRecord | undefined)?.swap : undefined;
-  const swapText = swap === 'manual' ? 'On because this printer swaps filament by hand' : swap === 'ams' ? 'Off because this printer swaps filament with an AMS' : undefined;
+  const swapText = swap === 'manual' && !('manual_filament_change' in {...ownValues(type, source), ...changes}) && String([shown.manual_filament_change].flat()[0]) === '1' ? 'On because this printer swaps filament by hand' : swap === 'ams' ? 'Off because this printer swaps filament with an AMS' : undefined;
   const sourceText = useMemo(() => ({...Object.fromEntries(scales.map((r) => [r.key, r.basis === 'nozzle' ? `${r.factor} × nozzle ${nozzle}` : r.basis === 'layer' ? `${r.factor} × layer height ${height}` : `⌈ ${r.factor} mm ÷ layer height ${height} ⌉`])), ...Object.fromEntries(Object.keys(fromPrinter).map((k) => [k, `Set by ${printerName}`])), ...lifted, ...Object.fromEntries(Object.entries(speedResolution.details).map(([key, d]) => [key, joinParts([`${d.speed} mm/s`, d.override && 'Absolute override', d.limit && `capped by ${d.limit.toLowerCase()}`])])), ...(swapText ? {manual_filament_change: swapText} : {})}), [scales, nozzle, height, fromPrinter, printerName, lifted, speedResolution, swapText]);
   const sources = useMemo(() => {
     const base = settingSources(getState(), type, name);

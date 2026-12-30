@@ -31,7 +31,6 @@ export const SECTIONS: readonly Section[] = [
     own('theme', 'Theme', panels.Theme, 'dark light system colour color mode appearance'),
     own('canvas', '3D background', panels.Canvas, 'canvas viewport dark light grey gray'),
     own('units', 'Measurements', panels.UnitsChoice, 'units millimeters inches mm in metric imperial'),
-    own('landing', 'Open on', panels.LandingChoice, 'start page default tab landing projects prepare device library'),
   ] },
   { category: 'general', title: '3D view', rows: [
     own('gridlines', 'Gridlines', panels.Gridlines, 'bed plate grid show'),
@@ -67,6 +66,7 @@ export const SECTIONS: readonly Section[] = [
   ] },
   { category: 'printers', title: 'Network', rows: [
     server('printer_network', 'Printer connections', 'lan network off disable send', { on: 'lan', off: 'off' }),
+    server('printer_hosts', 'Also allow these addresses', 'printer ip host name hostname cidr range public ipv6 octoprint not allowed whitelist', { placeholder: 'octoprint.local', needs: 'printer_network' }),
     server('printer_discovery', 'Find printers on the network', 'discovery search scan ssdp mdns', { needs: 'printer_network' }),
     server('discovery_subnets', 'Also search these subnets', 'discovery vlan docker cidr range ip address', { placeholder: '192.168.20.0/24', needs: 'printer_discovery' }),
     server('printer_timeout_s', 'Connection timeout', 'wait slow network', { unit: 'seconds', needs: 'printer_network' }),

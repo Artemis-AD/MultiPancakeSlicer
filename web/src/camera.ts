@@ -1,4 +1,3 @@
-import type { CameraPose } from './persist/workspace';
 import { observePreference, preferenceJson, savePreferences } from './saved-preferences';
 export const CAMERA_VIEWS = ['Default View', 'Top', 'Bottom', 'Front', 'Rear', 'Left', 'Right'] as const;
 export type CameraView = 'plate' | 'top' | 'bottom' | 'front' | 'rear' | 'left' | 'right';
@@ -17,17 +16,6 @@ export function cameraCommand(command: CameraCommand) {
   if (command === 'auto') { autoPerspective = !autoPerspective; listeners.forEach((fn) => fn()); }
   if (command === 'perspective' || command === 'orthogonal') cameraProjection(command === 'perspective');
   window.dispatchEvent(new CustomEvent('camera-command', { detail: command }));
-}
-
-const poseListeners = new Set<(pose: CameraPose) => void>();
-let wanted: CameraPose | null = null;
-export const onCameraMoved = (fn: (pose: CameraPose) => void) => { poseListeners.add(fn); };
-export const cameraMoved = (pose: CameraPose) => { wanted = null; poseListeners.forEach((fn) => fn(pose)); };
-export const wantedCamera = () => wanted;
-export function showCamera(pose: CameraPose) {
-  wanted = pose;
-  window.dispatchEvent(new Event('camera-show'));
-  setTimeout(() => { if (wanted === pose) wanted = null; }, 15_000);
 }
 
 export type CameraPrefs = { style: 'default' | 'touchpad'; orbitMult: number; zoomToMouse: boolean; reverseZoom: boolean };

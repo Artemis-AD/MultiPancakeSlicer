@@ -16,7 +16,7 @@ import { Tabs } from 'radix-ui';
 import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { preloadable } from '../preloadable';
 import type { Config, ConfigValue, PresetType } from '../api/types';
-import { isHidden, modeVisible, OPTIONS, splitKey, loadTab, useTab, type TabDesc, type TabLine, type OptionDef, type OptionMode } from '../options';
+import { canOverride, isHidden, modeVisible, OPTIONS, splitKey, loadTab, useTab, type TabDesc, type TabLine, type OptionDef, type OptionMode } from '../options';
 import { plateSlots } from '../printers/slot-check';
 import { slotExtruder } from '../printers/feeds';
 import { effectiveConfig, effectiveMode, getState, presetEdits, resetOption, setOption, setState, useStore, type State } from '../state/store';
@@ -206,11 +206,12 @@ export function SettingsTab({ type, slot = 0, compact, hidePreset, editor, overr
         const key = splitKey(keys[0])[0], def = { ...OPTIONS[key], ...definition(key, line) } as Partial<OptionDef>;
         if (def.full_width || def.multiline) return;
         const given = labels?.[0] ?? line.label, full = given ?? (def.label || def.full_label || key), shown = given === undefined ? displayLabel(key, full) : full;
-        widest = Math.max(widest, text(shown) + (def.nullable ? box : 0));
+        const overrideBox = canOverride(key) && (!dynamicSpeeds || !SPEED_KEYS.has(key));
+        widest = Math.max(widest, text(shown) + (overrideBox ? box : 0));
       });
     }
     flow.style.setProperty('--label-w', `${Math.min(240, Math.ceil(widest) + 4)}px`);
-  }, [!!editor, rowKeys, auxiliaryOn, pageIdx, !!env.silent_mode]);
+  }, [!!editor, rowKeys, auxiliaryOn, pageIdx, !!env.silent_mode, !!dynamicSpeeds]);
   useEffect(() => {
     if (!focus || !desc) return;
     const i = pages.findIndex((p) => p.title === focus.page);
