@@ -272,89 +272,6 @@ static bool has_nonplanar_source(const ExtrusionEntity &entity)
     return nonplanar_emission_key(entity).is_nonplanar;
 }
 
-static void compensate_nonplanar_slope(Polyline3 &polyline, double raise, double lower, double tip_radius)
-{
-    if (polyline.points.size() < 2)
-        return;
-    {
-        Points3 dense { polyline.points.front() };
-        for (size_t i = 1; i < polyline.points.size(); ++ i) {
-            const Point3 &a = polyline.points[i - 1], &b = polyline.points[i];
-            const double  length = std::hypot(unscale<double>(b.x() - a.x()), unscale<double>(b.y() - a.y()));
-            std::vector<double> ts;
-            for (double d : { 0.25, 0.5, 1.0 })
-                if (length > 4. * d) {
-                    ts.push_back(d / length);
-                    ts.push_back(1. - d / length);
-                }
-            std::sort(ts.begin(), ts.end());
-            for (double t : ts)
-                dense.emplace_back(Point3((a.cast<double>() + t * (b - a).cast<double>()).cast<coord_t>()));
-            dense.push_back(b);
-        }
-        polyline.points = std::move(dense);
-    }
-    Points3 &pts = polyline.points;
-    const size_t n = pts.size();
-    std::vector<double> dxy(n - 1), dz(n - 1), seg(n - 1, 0.);
-    for (size_t i = 0; i + 1 < n; ++ i) {
-        dxy[i] = std::hypot(unscale<double>(pts[i + 1].x() - pts[i].x()), unscale<double>(pts[i + 1].y() - pts[i].y()));
-        dz[i]  = unscale<double>(pts[i + 1].z() - pts[i].z());
-        if (dxy[i] > 1e-3) {
-            const double slope = dz[i] / dxy[i];
-            seg[i] = slope < 0. ? raise * tip_radius * (- slope) : - lower * tip_radius * slope;
-        }
-    }
-    std::vector<double> off(n);
-    off.front() = seg.front();
-    off.back()  = seg.back();
-    for (size_t i = 1; i + 1 < n; ++ i)
-        off[i] = dxy[i - 1] + dxy[i] > 0. ? (dxy[i - 1] * seg[i - 1] + dxy[i] * seg[i]) / (dxy[i - 1] + dxy[i]) : 0.;
-    const double max_gradient = std::tan(11.5 * M_PI / 180.);
-    const double share = raise > 0. && lower > 0. ? 0.5 : 1.;
-    std::vector<double> lo(n - 1), hi(n - 1);
-    for (size_t i = 0; i + 1 < n; ++ i) {
-        const double allowed = std::max(max_gradient * dxy[i], std::abs(dz[i]));
-        lo[i] = share * (- allowed - dz[i]);
-        hi[i] = share * (  allowed - dz[i]);
-    }
-    auto envelope = [n](const std::vector<double> &target, const std::vector<double> &l, const std::vector<double> &h) {
-        std::vector<double> e(target);
-        for (size_t i = 1; i < n; ++ i)
-            e[i] = std::max(e[i], e[i - 1] + l[i - 1]);
-        for (size_t i = n - 1; i > 0; -- i)
-            e[i - 1] = std::max(e[i - 1], e[i] - h[i - 1]);
-        return e;
-    };
-    std::vector<double> up(n), down(n), neg_lo(n - 1), neg_hi(n - 1);
-    for (size_t i = 0; i < n; ++ i) {
-        up[i]   = std::max(off[i], 0.);
-        down[i] = std::max(- off[i], 0.);
-    }
-    for (size_t i = 0; i + 1 < n; ++ i) {
-        neg_lo[i] = - hi[i];
-        neg_hi[i] = - lo[i];
-    }
-    auto end_cap = [n](std::vector<double> e, const std::vector<double> &l, const std::vector<double> &h) {
-        std::vector<double> from_start(n), from_end(n);
-        from_start.front() = 0.;
-        for (size_t i = 1; i < n; ++ i)
-            from_start[i] = from_start[i - 1] + h[i - 1];
-        from_end.back() = 0.;
-        for (size_t i = n - 1; i > 0; -- i)
-            from_end[i - 1] = from_end[i] - l[i - 1];
-        for (size_t i = 0; i < n; ++ i)
-            e[i] = std::max(0., std::min({ e[i], from_start[i], from_end[i] }));
-        return e;
-    };
-    const std::vector<double> raised  = end_cap(envelope(up, lo, hi), lo, hi);
-    const std::vector<double> lowered = end_cap(envelope(down, neg_lo, neg_hi), neg_lo, neg_hi);
-    for (size_t i = 0; i < n; ++ i)
-        off[i] = raised[i] - lowered[i];
-    for (size_t i = 0; i < n; ++ i)
-        pts[i].z() += coord_t(std::lround(scale_(off[i])));
-}
-
 static bool path_has_absolute_z(const ExtrusionPath &path)
 {
     return path.nonplanar_source ||
@@ -12700,7 +12617,11 @@ void GCode::_extrude(std::string &gcode, const ExtrusionPath &path, const std::s
         constexpr double downhill_raise = 0.25;
         constexpr double uphill_lower   = 0.;
         ExtrusionPath compensated(path);
-        compensate_nonplanar_slope(compensated.polyline, downhill_raise, uphill_lower, m_nonplanar_clearance.tip_radius_mm);
+        const double  shell_speed = 0.01 * m_config.nonplanar_curved_shell_speed.value;
+        const double  top_speed   = (speed > 0. ? speed : NOZZLE_CONFIG(top_surface_speed)) * std::max(1., shell_speed);
+        const double  rate        = 0.99 * this->conformal_segment_rate();
+        Nonplanar::compensate_top_slope(compensated.polyline, downhill_raise, uphill_lower, m_nonplanar_clearance.tip_radius_mm,
+                                        rate > 0. ? top_speed / rate : 0.);
         m_slope_compensating = true;
         try {
             this->_extrude(gcode, compensated, path_description, speed);

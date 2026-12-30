@@ -15,6 +15,7 @@ class ExtrusionPath;
 class ExtrusionPathConformal;
 class MaterialColumns;
 class GCodeWriter;
+class Polyline3;
 
 namespace Nonplanar {
 
@@ -123,6 +124,10 @@ void deposit_material_path(MaterialColumns &columns, const ExtrusionPath &path, 
                            const std::function<double(double)> &z_at_fraction = {});
 
 bool densify_conformal_path(const ExtrusionPathConformal &path, double max_segment, ExtrusionPathConformal &out);
+
+constexpr double TopSlopeMinRamp     = 0.25;
+constexpr double TopSlopeZTolerance  = 0.002;
+void compensate_top_slope(Polyline3 &polyline, double raise, double lower, double tip_radius, double min_piece);
 
 struct RotaryRun
 {

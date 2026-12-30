@@ -8,6 +8,7 @@
 #include "libslic3r/GCodeReader.hpp"
 #include "libslic3r/GCodeWriter.hpp"
 #include "libslic3r/Nonplanar/BeadModel.hpp"
+#include "libslic3r/Polyline.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "test_utils.hpp"
 
@@ -112,6 +113,69 @@ std::vector<ConformalPoint> dome_raster(double half_width)
     return pts;
 }
 
+constexpr double TipRadius  = 1.;
+constexpr double MinPiece   = 117.647 / (0.99 * 120.);
+
+Polyline3 top_line(const std::vector<Vec3d> &points)
+{
+    Polyline3 line;
+    for (const Vec3d &p : points)
+        line.points.emplace_back(Point3::new_scale(p));
+    return line;
+}
+
+std::vector<double> piece_lengths(const Polyline3 &line)
+{
+    std::vector<double> out;
+    for (size_t i = 1; i < line.points.size(); ++i)
+        out.push_back((unscale(line.points[i]) - unscale(line.points[i - 1])).norm());
+    return out;
+}
+
+}
+
+TEST_CASE("A level curved-top line keeps its two ends and nothing between", "[Nonplanar][NonplanarEmit]")
+{
+    for (const double rise : { 0., 0.4 }) {
+        Polyline3 line = top_line({ Vec3d(110., 107.454, 8.413), Vec3d(139.207, 107.454, 8.413 + rise) });
+        const Polyline3 original = line;
+        compensate_top_slope(line, 0.25, 0., TipRadius, MinPiece);
+        INFO("rise " << rise);
+        CHECK(line.points == original.points);
+    }
+}
+
+TEST_CASE("Downhill slope compensation ramps over pieces the segment rate runs at full speed", "[Nonplanar][NonplanarEmit]")
+{
+    const double drop = 30. * std::tan(10. * M_PI / 180.);
+    Polyline3    line = top_line({ Vec3d(100., 100., 10.), Vec3d(130., 100., 10. - drop) });
+    compensate_top_slope(line, 0.25, 0., TipRadius, MinPiece);
+    REQUIRE(line.points.size() == 4);
+    for (const double l : piece_lengths(line))
+        CHECK(l >= MinPiece - 1e-3);
+    CHECK(line.points.front() == Point3::new_scale(Vec3d(100., 100., 10.)));
+    CHECK(line.points.back() == Point3::new_scale(Vec3d(130., 100., 10. - drop)));
+    const double t       = (unscale<double>(line.points[1].x()) - 100.) / 30.;
+    const double surface = 10. - t * drop;
+    CHECK_THAT(unscale<double>(line.points[1].z()) - surface, WithinAbs(0.25 * TipRadius * std::tan(10. * M_PI / 180.), 1e-3));
+}
+
+TEST_CASE("Slope compensation never drops or adds points on a densely sampled curved line", "[Nonplanar][NonplanarEmit]")
+{
+    std::vector<Vec3d> points;
+    for (double x = -8.; x <= 8. + 1e-9; x += 0.25)
+        points.emplace_back(100. + x, 100., 20. + std::sqrt(60. * 60. - x * x) - 60.);
+    Polyline3       line     = top_line(points);
+    const Polyline3 original = line;
+    compensate_top_slope(line, 0.25, 0., TipRadius, MinPiece);
+    REQUIRE(line.points.size() == original.points.size());
+    double raised = 0.;
+    for (size_t i = 0; i < line.points.size(); ++i) {
+        CHECK(line.points[i].head<2>() == original.points[i].head<2>());
+        CHECK(line.points[i].z() >= original.points[i].z());
+        raised = std::max(raised, unscale<double>(line.points[i].z() - original.points[i].z()));
+    }
+    CHECK(raised > 0.01);
 }
 
 TEST_CASE("Conformal extrusion charges the bead area over the projected length", "[Nonplanar][NonplanarEmit]")

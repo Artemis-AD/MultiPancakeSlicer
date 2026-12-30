@@ -11,6 +11,7 @@
 #include "libslic3r/GCode/ToolKinematics.hpp"
 #include "libslic3r/GCodeWriter.hpp"
 #include "libslic3r/Nonplanar/TiltBudget.hpp"
+#include "libslic3r/Polyline.hpp"
 #include "libslic3r/libslic3r.h"
 
 #include <Eigen/Geometry>
@@ -783,6 +784,115 @@ bool densify_conformal_path(const ExtrusionPathConformal &path, double max_segme
             axes.emplace_back(path.tool_axis[i]);
     }
     return true;
+}
+
+void compensate_top_slope(Polyline3 &polyline, double raise, double lower, double tip_radius, double min_piece)
+{
+    if (polyline.points.size() < 2)
+        return;
+    std::vector<char> knot { 0 };
+    {
+        const double ramp = std::max(TopSlopeMinRamp, min_piece);
+        Points3      dense { polyline.points.front() };
+        for (size_t i = 1; i < polyline.points.size(); ++ i) {
+            const Point3 &a = polyline.points[i - 1], &b = polyline.points[i];
+            const double  length = std::hypot(unscale<double>(b.x() - a.x()), unscale<double>(b.y() - a.y()));
+            std::vector<double> ts;
+            if (length > 4. * ramp)
+                ts = { ramp / length, 1. - ramp / length };
+            else if (length > 4. * TopSlopeMinRamp)
+                ts = { 0.5 };
+            for (double t : ts) {
+                dense.emplace_back(Point3((a.cast<double>() + t * (b - a).cast<double>()).cast<coord_t>()));
+                knot.emplace_back(1);
+            }
+            dense.push_back(b);
+            knot.emplace_back(0);
+        }
+        polyline.points = std::move(dense);
+    }
+    Points3 &pts = polyline.points;
+    const size_t n = pts.size();
+    std::vector<double> dxy(n - 1), dz(n - 1), seg(n - 1, 0.);
+    for (size_t i = 0; i + 1 < n; ++ i) {
+        dxy[i] = std::hypot(unscale<double>(pts[i + 1].x() - pts[i].x()), unscale<double>(pts[i + 1].y() - pts[i].y()));
+        dz[i]  = unscale<double>(pts[i + 1].z() - pts[i].z());
+        if (dxy[i] > 1e-3) {
+            const double slope = dz[i] / dxy[i];
+            seg[i] = slope < 0. ? raise * tip_radius * (- slope) : - lower * tip_radius * slope;
+        }
+    }
+    std::vector<double> off(n);
+    off.front() = seg.front();
+    off.back()  = seg.back();
+    for (size_t i = 1; i + 1 < n; ++ i)
+        off[i] = dxy[i - 1] + dxy[i] > 0. ? (dxy[i - 1] * seg[i - 1] + dxy[i] * seg[i]) / (dxy[i - 1] + dxy[i]) : 0.;
+    const double max_gradient = std::tan(11.5 * M_PI / 180.);
+    const double share = raise > 0. && lower > 0. ? 0.5 : 1.;
+    std::vector<double> lo(n - 1), hi(n - 1);
+    for (size_t i = 0; i + 1 < n; ++ i) {
+        const double allowed = std::max(max_gradient * dxy[i], std::abs(dz[i]));
+        lo[i] = share * (- allowed - dz[i]);
+        hi[i] = share * (  allowed - dz[i]);
+    }
+    auto envelope = [n](const std::vector<double> &target, const std::vector<double> &l, const std::vector<double> &h) {
+        std::vector<double> e(target);
+        for (size_t i = 1; i < n; ++ i)
+            e[i] = std::max(e[i], e[i - 1] + l[i - 1]);
+        for (size_t i = n - 1; i > 0; -- i)
+            e[i - 1] = std::max(e[i - 1], e[i] - h[i - 1]);
+        return e;
+    };
+    std::vector<double> up(n), down(n), neg_lo(n - 1), neg_hi(n - 1);
+    for (size_t i = 0; i < n; ++ i) {
+        up[i]   = std::max(off[i], 0.);
+        down[i] = std::max(- off[i], 0.);
+    }
+    for (size_t i = 0; i + 1 < n; ++ i) {
+        neg_lo[i] = - hi[i];
+        neg_hi[i] = - lo[i];
+    }
+    auto end_cap = [n](std::vector<double> e, const std::vector<double> &l, const std::vector<double> &h) {
+        std::vector<double> from_start(n), from_end(n);
+        from_start.front() = 0.;
+        for (size_t i = 1; i < n; ++ i)
+            from_start[i] = from_start[i - 1] + h[i - 1];
+        from_end.back() = 0.;
+        for (size_t i = n - 1; i > 0; -- i)
+            from_end[i - 1] = from_end[i] - l[i - 1];
+        for (size_t i = 0; i < n; ++ i)
+            e[i] = std::max(0., std::min({ e[i], from_start[i], from_end[i] }));
+        return e;
+    };
+    const std::vector<double> raised  = end_cap(envelope(up, lo, hi), lo, hi);
+    const std::vector<double> lowered = end_cap(envelope(down, neg_lo, neg_hi), neg_lo, neg_hi);
+    for (size_t i = 0; i < n; ++ i)
+        pts[i].z() += coord_t(std::lround(scale_(raised[i] - lowered[i])));
+
+    const double        tolerance = scale_(TopSlopeZTolerance);
+    std::vector<size_t> dropped;
+    auto chord_holds = [&](const Point3 &a, const Point3 &b) {
+        const Vec2d  d  = (b - a).head<2>().cast<double>();
+        const double l2 = d.squaredNorm();
+        for (size_t k : dropped) {
+            const double t = l2 > 0. ? std::clamp((pts[k] - a).head<2>().cast<double>().dot(d) / l2, 0., 1.) : 0.;
+            if (std::abs(double(pts[k].z()) - (double(a.z()) + t * double(b.z() - a.z()))) > tolerance)
+                return false;
+        }
+        return true;
+    };
+    Points3 kept { pts.front() };
+    for (size_t i = 1; i < n; ++ i) {
+        if (knot[i]) {
+            dropped.push_back(i);
+            if (chord_holds(kept.back(), pts[i + 1]))
+                continue;
+            dropped.pop_back();
+        }
+        kept.push_back(pts[i]);
+        dropped.clear();
+    }
+    pts = std::move(kept);
 }
 
 std::vector<RotaryRun> plan_rotary_runs(const ToolKinematics &kinematics, const std::vector<ConformalPoint> &points,
