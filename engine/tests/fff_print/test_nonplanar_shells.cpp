@@ -386,3 +386,117 @@ TEST_CASE("Curved top shells follow the saddle", "[Nonplanar][ConformalShells]")
     }
     CHECK(checked > 10);
 }
+
+namespace {
+
+TriangleMesh make_rounded_bar(double length, double width, double radius, double height, int strips = 40)
+{
+    indexed_triangle_set its;
+    auto top_z = [&](double y) { return height + std::sqrt(radius * radius - y * y) - std::sqrt(radius * radius - 0.25 * width * width); };
+    for (double x : { 0., length })
+        for (int i = 0; i <= strips; ++i) {
+            const double y = -0.5 * width + width * i / strips;
+            its.vertices.emplace_back(float(x), float(y), float(top_z(y)));
+            its.vertices.emplace_back(float(x), float(y), 0.f);
+        }
+    const int row = 2 * (strips + 1);
+    auto top = [row](int end, int i) { return end * row + 2 * i; };
+    auto bot = [row](int end, int i) { return end * row + 2 * i + 1; };
+    for (int i = 0; i < strips; ++i) {
+        its.indices.emplace_back(top(0, i), top(1, i), top(1, i + 1));
+        its.indices.emplace_back(top(0, i), top(1, i + 1), top(0, i + 1));
+        its.indices.emplace_back(bot(0, i), bot(0, i + 1), bot(1, i + 1));
+        its.indices.emplace_back(bot(0, i), bot(1, i + 1), bot(1, i));
+        its.indices.emplace_back(bot(0, i), top(0, i + 1), bot(0, i + 1));
+        its.indices.emplace_back(bot(0, i), top(0, i), top(0, i + 1));
+        its.indices.emplace_back(bot(1, i), bot(1, i + 1), top(1, i + 1));
+        its.indices.emplace_back(bot(1, i), top(1, i + 1), top(1, i));
+    }
+    its.indices.emplace_back(bot(0, 0), bot(1, 0), top(1, 0));
+    its.indices.emplace_back(bot(0, 0), top(1, 0), top(0, 0));
+    its.indices.emplace_back(bot(0, strips), top(0, strips), top(1, strips));
+    its.indices.emplace_back(bot(0, strips), top(1, strips), bot(1, strips));
+    return TriangleMesh(std::move(its));
+}
+
+}
+
+TEST_CASE("Curved top lines on a narrow rounded bar keep one speed to their ends", "[Nonplanar][CurvedTops]")
+{
+    BundledHeads heads;
+    REQUIRE(HeadLibrary::instance().find("prusa-core-one") != nullptr);
+    constexpr double TopSpeed = 117.647;
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "gcode_flavor", "marlin2" },
+        { "nozzle_diameter", "0.6" },
+        { "layer_height", "0.25" },
+        { "initial_layer_print_height", "0.25" },
+        { "line_width", "0.68" },
+        { "top_surface_line_width", "0.68" },
+        { "wall_loops", "2" },
+        { "top_shell_thickness", "0.8" },
+        { "sparse_infill_density", "15%" },
+        { "skirt_loops", "0" },
+        { "brim_type", "no_brim" },
+        { "enable_support", "0" },
+        { "top_surface_speed", std::to_string(TopSpeed) },
+        { "filament_max_volumetric_speed", "40" },
+        { "slow_down_for_layer_cooling", "0" },
+        { "nonplanar_mode", "nonplanar_top" },
+        { "nonplanar_head", "prusa-core-one" },
+        { "nonplanar_curved_max_angle", "30" },
+        { "nonplanar_segment_rate", "0" },
+    });
+    const std::string gcode = slice({ make_rounded_bar(30., 8., 12., 8.) }, config);
+
+    std::istringstream in(gcode);
+    std::string        line, type;
+    bool               nonplanar = false;
+    Vec3d              at        = Vec3d::Zero(), last_dir = Vec3d::Zero();
+    double             feed = 0., last_length = 0.;
+    size_t             moves = 0, full_speed = 0, split = 0;
+    while (std::getline(in, line)) {
+        if (line.rfind(";TYPE:", 0) == 0)
+            type = line.substr(6);
+        else if (line.rfind(";_NONPLANAR_BEGIN", 0) == 0)
+            nonplanar = true;
+        else if (line.rfind(";_NONPLANAR_END", 0) == 0)
+            nonplanar = false;
+        if (line.rfind("G1 ", 0) != 0 && line.rfind("G0 ", 0) != 0)
+            continue;
+        std::istringstream words(line.substr(0, line.find(';')));
+        std::string        word;
+        Vec3d              to = at;
+        double             e  = 0.;
+        words >> word;
+        while (words >> word) {
+            const double v = std::stod(word.substr(1));
+            switch (word[0]) {
+            case 'X': to.x() = v; break;
+            case 'Y': to.y() = v; break;
+            case 'Z': to.z() = v; break;
+            case 'E': e = v; break;
+            case 'F': feed = v; break;
+            default: break;
+            }
+        }
+        const double length = (to - at).norm();
+        const bool   top    = nonplanar && type == "Top surface" && e > 0. && length > 1e-6;
+        if (top) {
+            const Vec3d dir = (to - at) / length;
+            ++moves;
+            full_speed += feed >= 60. * TopSpeed - 1.;
+            if (dir.dot(last_dir) > 1. - 1e-6 && std::min(length, last_length) < 0.6)
+                ++split;
+            last_dir    = dir;
+            last_length = length;
+        } else if (length > 1e-6 || e != 0.)
+            last_dir = Vec3d::Zero();
+        at = to;
+    }
+    INFO(moves << " curved top moves, " << full_speed << " at full speed, " << split << " short pieces continuing a straight line");
+    REQUIRE(moves > 20);
+    CHECK(full_speed >= 10);
+    CHECK(split == 0);
+}
