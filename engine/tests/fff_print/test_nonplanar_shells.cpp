@@ -4,12 +4,15 @@
 #include "libslic3r/Config.hpp"
 #include "libslic3r/ExPolygon.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
+#include "libslic3r/ExtrusionEntityCollection.hpp"
+#include "libslic3r/GCodeReader.hpp"
 #include "libslic3r/Geometry.hpp"
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Nonplanar/ConformalBottom.hpp"
 #include "libslic3r/Nonplanar/ConformalShells.hpp"
 #include "libslic3r/Nonplanar/HeadEnvelope.hpp"
+#include "libslic3r/Nonplanar/PlanarClip.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/DynamicPrintConfig.hpp"
 #include "libslic3r/TriangleMesh.hpp"
@@ -146,6 +149,80 @@ double footprint_area(const ConformalResult &result)
     return a * SCALING_FACTOR * SCALING_FACTOR;
 }
 
+}
+
+TEST_CASE("Clipping a curved shell keeps only printable planar remainders", "[Nonplanar][Deferred]")
+{
+    const coord_t mm = scale_(1.);
+    const ExPolygons area{ ExPolygon(Polygon{ {0, 0}, {mm, 0}, {mm, mm}, {0, mm} }) };
+    ExtrusionPath path(erTopSolidInfill, 0.12, 0.68f, 0.2f);
+    path.polyline.points = { Point3::new_scale(-0.000006, 0.5, 0.), Point3::new_scale(1.28, 0.5, 0.) };
+    ExtrusionEntityCollection paths;
+    paths.append(path);
+    clip_planar_remainder(paths, area, get_extents(area));
+    REQUIRE(paths.entities.size() == 1);
+    CHECK_THAT(unscale<double>(paths.entities.front()->length()), WithinAbs(0.28, 1e-6));
+}
+
+TEST_CASE("Four curved layers deposit material after scheduled touchdowns", "[Nonplanar][CurvedTops][Deferred]")
+{
+    BundledHeads heads;
+    indexed_triangle_set wedge = its_make_cube(22., 38., 1.);
+    for (stl_vertex &v : wedge.vertices) {
+        v.x() -= 0.9f * v.y();
+        if (v.z() > 0.f)
+            v.z() = 5.46f + 0.1f * v.y();
+    }
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "nozzle_diameter", "0.6" },
+        { "layer_height", "0.25" },
+        { "initial_layer_print_height", "0.25" },
+        { "line_width", "0.68" },
+        { "wall_loops", "2" },
+        { "top_shell_layers", "6" },
+        { "sparse_infill_density", "20%" },
+        { "skirt_loops", "0" },
+        { "brim_type", "no_brim" },
+        { "nonplanar_mode", "nonplanar_top" },
+        { "nonplanar_head", "prusa-core-one" },
+        { "nonplanar_curved_max_angle", "30" },
+        { "nonplanar_curved_top_layers", "4" },
+    });
+    const std::string gcode = slice({ TriangleMesh(std::move(wedge)) }, config);
+    GCodeReader reader;
+    reader.apply_config(config);
+    bool deferred = false, deposited = false, landed = false, task = false;
+    size_t blocks = 0;
+    reader.parse_buffer(gcode, [&](GCodeReader &state, const GCodeReader::GCodeLine &line) {
+        if (line.raw().rfind(";PATH_DEFERRED ", 0) == 0) {
+            REQUIRE_FALSE(deferred);
+            deferred = true;
+            deposited = false;
+        } else if (line.raw() == ";PATH_DEFERRED_END") {
+            REQUIRE(deferred);
+            REQUIRE(deposited);
+            ++blocks;
+            deferred = false;
+        }
+        if (line.raw().rfind(";PATH_TASK ", 0) == 0 || line.raw() == ";PATH_DEFERRED_END") {
+            REQUIRE_FALSE(landed);
+            task = line.raw() != ";PATH_DEFERRED_END";
+        }
+        if (!task || !line.cmd_is("G1"))
+            return;
+        if (line.dist_XY(state) > 0 && line.extruding(state)) {
+            deposited = true;
+            landed = false;
+            task = false;
+        } else if (line.dist_Z(state) < 0 && line.dist_XY(state) == 0)
+            landed = true;
+        else if (landed)
+            REQUIRE_FALSE((line.dist_Z(state) > 0 || line.retracting(state)));
+    });
+    REQUIRE_FALSE(landed);
+    REQUIRE_FALSE(deferred);
+    REQUIRE(blocks > 0);
 }
 
 TEST_CASE("Curved top shells off leave the G-code unchanged whatever the other non-planar settings", "[Nonplanar][ConformalShells]")

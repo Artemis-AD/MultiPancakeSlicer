@@ -1024,7 +1024,7 @@ void clip_extrusions(ExtrusionEntityCollection &collection, const AreaEdges &edg
             }
             cut = true;
             for (Polyline &pl : diff_pl(src, area))
-                if (pl.is_valid() && (keep_short || pl.length() >= scale_(2. * path.width)) &&
+                if (pl.is_valid() && pl.length() >= (keep_short ? SCALED_EPSILON : scale_(2. * path.width)) &&
                     (seam == nullptr || !diff_pl(Polylines{ pl }, *seam).empty()))
                     pieces.entities.emplace_back(new ExtrusionPath(Polyline3(pl), path));
         };
