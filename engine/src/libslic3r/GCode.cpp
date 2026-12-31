@@ -9452,9 +9452,11 @@ std::string GCode::emit_deferred_material(int slot, unsigned int extruder_id)
         DeferredExtrusion &d = now[index];
         if (d.region != nullptr)
             m_config.apply(d.region->config());
+        const size_t block_start = gcode.size();
         char buf[160];
         sprintf(buf, ";PATH_DEFERRED from_layer=%zu from_layer_z=%.3f min_z=%.3f emitted_layer=%zu slot=%d\n", d.source_layer, d.source_layer_z, d.z, m_deferral_layer_id, slot);
         gcode += buf;
+        const size_t content_start = gcode.size();
         const NonplanarDeferral *plan = m_deferral_plan;
         m_deferral_plan = nullptr;
         m_loop_seam_placed = true;
@@ -9476,7 +9478,10 @@ std::string GCode::emit_deferred_material(int slot, unsigned int extruder_id)
                 this->extrude_path(gcode, path, is_perimeter(path.role()) ? "perimeter" : "infill");
         } else this->extrude_entity(gcode, *d.entity, d.description, d.speed);
         m_emitting_deferred = false;
-        gcode += ";PATH_DEFERRED_END\n";
+        if (gcode.size() == content_start)
+            gcode.resize(block_start);
+        else
+            gcode += ";PATH_DEFERRED_END\n";
         m_loop_seam_placed = false;
         m_deferral_plan = plan;
     }
@@ -12712,6 +12717,15 @@ void GCode::_extrude(std::string &gcode, const ExtrusionPath &path, const std::s
         }
         m_slope_compensating = false;
         return;
+    }
+    if (curved_tops_mode(m_config.nonplanar_mode.value)) {
+        const Points3 &points = path.polyline.points;
+        auto printable = [this](const Point3 &a, const Point3 &b) {
+            return (a.to_point() - b.to_point()).cast<double>().squaredNorm() >= sqr(SCALED_EPSILON) &&
+                   this->point_to_gcode_quantized(a.to_point()) != this->point_to_gcode_quantized(b.to_point());
+        };
+        if (std::adjacent_find(points.begin(), points.end(), printable) == points.end())
+            return;
     }
     if (!path.continuous_top && (path.z_contoured || (path.role() == erTopSolidInfill && Nonplanar::requests_conformal_shells(*m_print))) &&
         path.polyline.length() < scale_(0.05))
